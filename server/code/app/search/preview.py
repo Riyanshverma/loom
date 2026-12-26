@@ -151,8 +151,14 @@ def _card(u: CodeUnit) -> CodeUnit:
     )
 
 
-def _locations(
-    org: str, ns: str, units: list[CodeUnit], budget: int, result: CodeSearchResult, limit: int
+async def _locations(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    units: list[CodeUnit],
+    budget: int,
+    result: CodeSearchResult,
+    limit: int,
 ) -> tuple[list[CodeUnit], int]:
     extra = 2 if result.preview_locations else int(bool(result.preview_terms))
     ranked = _distinct_files(org, ns, units, limit + extra)
@@ -169,7 +175,11 @@ def _locations(
     if not others:
         return cards, spent
     delegate = (
-        delegate_slot(files, others[0], result.preview_terms) if result.preview_terms else None
+        await delegate_slot(
+            repo, org, ns, files, others[0], result.preview_terms, result.preview_model
+        )
+        if result.preview_terms
+        else None
     )
     swaps = (
         [(delegate, others[0])]
@@ -262,10 +272,11 @@ async def serve_preview(
     paths_only: bool,
 ) -> None:
     # A file shortlist is not a contiguous page of the unit pool.
-    res.units, res.tokens_returned = _locations(
-        org, ns, ranked, token_budget, res, _MAX_PATHS if paths_only else _MAX_FILES
+    res.units, res.tokens_returned = await _locations(
+        repo, org, ns, ranked, token_budget, res, _MAX_PATHS if paths_only else _MAX_FILES
     )
     res.preview_terms = frozenset()
+    res.preview_model = None
     res.preview_locations = 0
     if len(res.units) < max(len(ranked), len(res.pool)):
         res.retrieval_work["paths_omitted" if paths_only else "preview_omitted"] = 1

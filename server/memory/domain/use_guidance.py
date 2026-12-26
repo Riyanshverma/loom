@@ -181,7 +181,7 @@ class DiscussionFacts:
     (`decision_trust.facts_of`). Each fact names its own reason, so a guidance decided
     again reads them back from its reasons (`_discussion_in`)."""
 
-    unconfirmed: bool  # mined from a meeting or chat, and no person stands behind it
+    unconfirmed: bool  # mined from a discussion, and no person stands behind it
     flags_open: bool  # a check flag that no confirm or edit reviewed
     source_gone: bool  # its document left through a removal the cascade recorded
 

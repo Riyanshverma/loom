@@ -452,8 +452,8 @@ def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     than a write accepts or a read parses (`refuse_unreadable_value`): checked before the
     restore writes anything. Under Postgres, text and floats the authority cannot store are
     refused too (`pg_memory.encode_row`); a duplicate_of that is not an id stays as
-    ClickHouse keeps it. The JSON column of an object it cannot hold becomes `{}`
-    (`_json_object`).
+    ClickHouse keeps it. The JSON column of an object it cannot hold becomes `{}`, or the
+    row is refused where `value` holds no object to serve (`_json_object`).
     """
     out = []
     for row in rows:
@@ -532,8 +532,9 @@ def _json_object(column: Any, *, value: str, memory_id: str, memory_key: str) ->
     """The text the JSON column stores for `column`. It holds an object, the value's own
     text for an object value, so it nests no deeper than a value, and one that does is
     refused naming its memory; NaN and Infinity are not JSON to it. A row whose object gives
-    one path two values, or a value and members, is served from `value` (`json_column`): in
-    the column of a row an earlier build stored, such an object has one name twice."""
+    one path two values, or a value and members, is served from `value` (`json_column`), and
+    refused when `value` holds no object."""
+    # ClickHouse renders such an object, stored by an earlier build, with one name twice.
     named_twice = False
 
     def members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

@@ -11481,8 +11481,9 @@ in ClickHouse as before.
      `server/memory/domain/decision_schema.py`): the migration adds the
      `loom.decision_sources` columns `said_at`, `speaker`, `speaker_keys`, `record_ids`,
      `scope` and `stance`, each with a default, and the table `loom.decision_proposals`;
-     N-1 inserts the defaults and reads past them, and no writer of N sets a column or
-     writes a proposal. N's `SCHEMA_FIELDS` holds the decision record's people and version
+     N-1 inserts the defaults and reads past them; N's extractor sets the columns and
+     writes proposals once every live server keeps one record per mined decision (rule
+     923). N's `SCHEMA_FIELDS` holds the decision record's people and version
      keys as optional fields, which N's next decision write adds to a namespace's schema
      and writes `absent`. From this build on, N keeps a head's tags under
      `decision:owner:` and `decision:maker:` in exact case through every write that sets
@@ -22388,9 +22389,10 @@ in ClickHouse as before.
      is gated. N-1 serves such a row from its text, as it does an object whose only member
      is null. On N-1 a write of the first form still answers 500, and one of the second
      stores a column whose text both builds serve a value short on ClickHouse, until N
-     writes the key's value again or restores the row. Under Postgres a row of the first
-     form N-1 commits keeps the column text ClickHouse refuses, so its delivery fails on
-     both builds until N writes the key's value again. A rollback needs no step.
+     writes the key's value again, or a `namespace.restore` or an instance import on N
+     stores the row. Under Postgres a row of the first form N-1 commits keeps the column
+     text ClickHouse refuses, so its delivery fails on both builds until N writes the
+     key's value again. A rollback needs no step.
      `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
      check N; the mixed-version gate does not check this rule.
 920. **A cited ad hoc statement is kept as a proven query only once every live process
@@ -22454,7 +22456,58 @@ in ClickHouse as before.
      that the staging gate changes the staging table. The mixed-version gate does not
      check this rule: it runs every build with its workers off, so no chunk build of N
      begins beside N-1.
-923. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+
+923. **A mined decision is placed among the extractor's decisions only once every live
+     build keeps one record per mined decision** (`459_decision_versions_gate.sql`, no
+     statement; `decision_versions.DECISION_VERSIONS_MIGRATION`). N's extractor adds a
+     document that restates a decision as an edge, writes a change as a version by said
+     time or as a proposal, folds sources past the lineage cap, writes an edge's
+     `said_at`, `speaker` and `stance`, and marks a thread's origin `email` or `issue`.
+     N-1 reads an extractor row as mined from the one document its edge or citation
+     names: it revises the row in place from any one of its sources, so an older source
+     would take the current version back, and deletes the row when one source stops
+     stating it, after which a later source's live edge reads the tombstone as a
+     person's delete; its wire model lists neither origin. So N places a candidate,
+     writes those columns and widens an origin only once `decision_gates.versions_ready`
+     holds: the people marks (rules 537 and 887) and migration 459 on every live
+     process. Before that every candidate is new and a thread's origin is `chat` or
+     `document`, as N-1 writes them. N-1's edge rewrite takes its own column list from
+     its copy of the edge and keeps the rest of the stored head, so a placed edge's said
+     time, speaker, stance, versions and scope survive it; N's rewrite takes the same
+     list until the gate holds, so a re-mine made while an older build is back keeps
+     them too. N's per-edge retire waits for no gate: while another document's live or
+     kept edge supports a version the decision holds, it drops only this document's edge
+     and keeps the decision, which N-1 deletes; otherwise it deletes the decision as N-1
+     does, first dropping every live edge of the decision, another document's naming a
+     proposal included, so no edge left live reads the tombstone as a person's delete.
+     **Rollback**: the versions, edges and proposals stay; N-1 serves the current version,
+     and its next mining of a source of a decision with several sources acts on that
+     decision as on one with a single source. N-1's world-time `memory.record.query`
+     reads as applying at `as_of` the record first written last among those started by
+     then, and serves it only while its interval holds: a version N placed in a
+     decision's history was written after the versions said after it, so from the end
+     of its interval onward, now included, N-1 serves nothing for that decision. An edge
+     N wrote with origin `email` or `issue` keeps it, and N-1 copies the stored origin
+     onto the decision's rows as it reads it (its models take the value unchecked and
+     serialize it as stored), so its answers name an origin its wire model does not
+     list: a typed SDK of N-1 refuses such a row, N-1's dashboard has no words for it and
+     does not render the decision's panel, and N-1's review queue, which lists meeting
+     and chat decisions, leaves the decision out. Roll forward to read those decisions
+     again; nothing stored is lost.
+     `tests/integration/test_mixed_version_decision_lineage.py` checks the gate and an
+     older rewrite; the mixed-version gate does not check this rule.
+
+924. **A label or adjudication with a pointer to an item whose document is gone answers
+     409 `item_changed`** (no migration, nothing stored, no wire field added or removed):
+     nothing is gated. N names each such item in `items`, as it names a drifted one. N-1
+     answers a pointer to a gone plain document 422 `invalid_labels`, its span outside
+     the item, and accepts one to a gone meeting or chat by its pinned turn map, so the
+     label it stores can leave that gold out of every figure while the item stays gone. A
+     client that points to another item of the set that states the decision is answered
+     the same by both builds. A rollback needs no step.
+     `tests/unit/test_decision_strata_label.py` checks N; the mixed-version gate does not
+     check this rule.
+925. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new

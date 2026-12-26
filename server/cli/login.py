@@ -32,9 +32,9 @@ SDK_COMMANDS = {
     "proposals": "List a namespace's pending proposals, read one whole, accept or reject by "
     "the hash of the text that was read, and read or set the namespace's review rule "
     "(`loom proposals --help`).",
-    "review": "List the meeting and Slack decisions that wait for review, read one with the "
-    "quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the "
-    "text you read (`loom review --help`).",
+    "review": "List the decisions of meetings and chat, email and issue threads that wait "
+    "for review, read one with the quote it was mined from, and confirm, edit, mark wrong or "
+    "withdraw by the hash of the text you read (`loom review --help`).",
     "history": "Read what a memory key or a namespace held at another time, or what a run "
     "was served, with what the answer covers (`loom history --help`).",
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "

@@ -22,8 +22,8 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { setViewParam, useIdentity, useStore } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 
-// The Review queue's Meetings and chat tab: the meeting and Slack decisions that wait for a
-// person (decision.review_queue), newest meeting or conversation first, and in the Marked
+// The Review queue's Meetings and chat tab: the decisions of meetings and threads that wait for
+// a person (decision.review_queue), newest meeting or conversation first, and in the Marked
 // wrong view the decisions whose mark stands. Every filter is the server's: the list is never
 // filtered here, so a page, its count and its cursor agree.
 
@@ -49,7 +49,7 @@ const WORDS: Record<Origin, { mine: string; noneMine: string; none: string; none
   all: {
     mine: "From conversations I was in",
     noneMine: "Nothing from conversations you were in.",
-    none: "No meeting or Slack decisions wait for review.",
+    none: "No decisions of meetings or threads wait for review.",
     noneMarked: "No decision is marked wrong.",
   },
   meeting: {
@@ -66,7 +66,7 @@ const WORDS: Record<Origin, { mine: string; noneMine: string; none: string; none
   },
 };
 export const MARKED_CAPTION =
-  "Decisions marked wrong in a review, newest mark first, from meetings, Slack, documents and recorded decisions.";
+  "Decisions marked wrong in a review, newest mark first, from meetings, chat, email and issue threads, documents and recorded decisions.";
 export const ACTIONS_UNREAD =
   "Couldn't check which reviews you may make on some of these decisions. Reload to try again.";
 const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: roles_unread"];

@@ -610,9 +610,9 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
 ) -> None:
     import asyncio
 
-    from server.assistant.app.service import current_definition
+    from server.assistant.app.agent import _named
     from server.assistant.app.tools import Tools
-    from server.assistant.domain.instructions import INSTRUCTIONS
+    from server.assistant.domain import context, instructions
     from server.core.errors import AnalysisUnavailableError
     from server.insights.api.models_analysis import InsightsQueryInput
     from server.insights.app import analysis
@@ -624,12 +624,14 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
                 InsightsQueryInput(org="o", namespace="n", sql="SELECT 1")
             )
         )
-    assert "insights.query" not in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" not in {op.name for op in tools.operations.values()}
     # Nor told to call it: a model that did would fail the whole answer.
-    assert "loom_insights_query" not in current_definition().instructions
+    assert "loom_insights_query" not in instructions.for_tools(_named(tools, context.ROSTER))
     monkeypatch.setattr(analysis.settings, "storage", "clickhouse")
-    assert "insights.query" in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
-    assert current_definition().instructions == INSTRUCTIONS
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" in {op.name for op in tools.operations.values()}
+    assert "loom_insights_query" in instructions.for_tools(_named(tools, context.ROSTER))
 
 
 _REAL_ENGINE = pytest.mark.skipif(

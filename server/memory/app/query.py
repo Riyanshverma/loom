@@ -1000,9 +1000,10 @@ async def handle_memory_aggregate(
     for k in input.filter:
         _assert_safe_ident(k, "filter key")
 
-    # A field is read from the stored text, a string as written: the value_json path of a
-    # row stored with date inference on holds a string that reads as a date as a Date.
-    # The path serves a field of the object an import keeps beside a string value.
+    # A group or filter field is read from the stored text, a string as written: the
+    # value_json path of a row stored with date inference on holds a string that reads as a
+    # date as a Date. The path serves a field of the object an import keeps beside a string
+    # value. `agg_field` is read from the path, and from the text where the column has none.
     select_parts: list[str] = []
     group_aliases: list[str] = []
 

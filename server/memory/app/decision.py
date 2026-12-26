@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, datetime
 from typing import Any, Final, NamedTuple
 
@@ -23,6 +23,7 @@ from server.auth.sessions import is_primary_session
 from server.core import pg, pg_lease, scan_slots
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now as _now
+from server.core.datetimes import to_naive_utc, utc_now
 from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
@@ -39,7 +40,7 @@ from server.knowledge.app.resting_documents import (
     RestingDocuments,
     resting_documents,
 )
-from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_decision import (
     DecisionOutcomeInput,
     DecisionOutcomeOutput,
@@ -112,6 +113,7 @@ from server.memory.domain.decision_schema import (
     Basis,
 )
 from server.memory.domain.decision_statement import alternatives, memory_value
+from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
 from server.memory.domain.provenance import (
     DeclaredSourceClass,
     copied_of,
@@ -439,19 +441,6 @@ async def _write_decision(
 
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
-    people = people_tags(read_people(payload, writer_agent=agent))
-    tags = [*(t for t in tags if not t.lower().startswith(PEOPLE_FAMILY)), *people]
-    # The stage rides the row's tag, not the record.
-    statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
-    sensitivity, added = await checked_text(
-        org,
-        namespace,
-        statement,
-        # Every field: the statement leaves out the category, maker and run.
-        blacklist_text="\n".join(svc.blacklist_fields(payload)),
-        labels=svc.label_fields(payload),
-        tags=tags,
-    )
 
     async def check_revised() -> None:
         if revises is None:
@@ -462,38 +451,29 @@ async def _write_decision(
         if live != revises:
             raise _decision_changed()
 
-    await check_revised()
     # Before the row write, which adds no record: a read that fails writes nothing.
     with own_write_reads():
         if await decision_gates.revision_ready():
             payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
-    conf = payload.get("confidence")
-    row = MemorySetInput(
+    stored = await set_decision_row(
         org=org,
         namespace=namespace,
         agent=agent,
-        user_id=user_id or "-",
-        session_id=session_id or "-",
-        run_id=run_id or "-",
-        memory_key=key,
-        memory_type="decision",
-        value=statement,
-        tags=[*tags, *added],
-        confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
-        source_trace=f"run:{run_id}" if named(run_id) else "decision",
+        user_id=user_id,
+        session_id=session_id,
+        run_id=run_id,
+        key=key,
+        payload=payload,
+        tags=tags,
         valid_at=valid_at,
         files=files,
         source_class=source_class,
         source_resource_id=source_resource_id,
-        sensitivity=sensitivity,
         if_match_sha256=if_match_sha256,
-        pinned=carried_pin is not None,
-        entities=[] if sensitivity == "high" else list(entities),
+        carried_pin=carried_pin,
+        entities=entities,
+        before=check_revised,
     )
-    row._carried_pin = carried_pin
-    with state_writer(PEOPLE_FAMILY):
-        stored = await set_kind_row(row)
-    count_attribute_tags(added)
     await check_revised()
     with own_write_reads():
         rec_out = await write_record(
@@ -536,6 +516,236 @@ async def _write_decision(
         except Exception as e:  # noqa: BLE001 — the decision is written
             log.warning("decision: closing record check failed for %s: %s", key, e)
     return WrittenDecision(record_id, stored._row)
+
+
+async def set_decision_row(
+    *,
+    org: str,
+    namespace: str,
+    agent: str,
+    user_id: str,
+    session_id: str,
+    run_id: str,
+    key: str,
+    payload: Mapping[str, Any],
+    tags: list[str],
+    valid_at: datetime | None,
+    files: list[str] | None,
+    source_class: DeclaredSourceClass | None,
+    source_resource_id: str,
+    if_match_sha256: str = "",
+    carried_pin: str | None = None,
+    entities: Sequence[str] = (),
+    before: Callable[[], Awaitable[None]] | None = None,
+) -> MemorySetOutput | None:
+    """The memory row of a decision whose record is `payload`, written through memory.set
+    (`set_kind_row`, so under Postgres its authority first) and answered as it stores it
+    (None while its publication is pending):
+    its statement, its sensitivity and attribute labels, and the people tags of `payload`
+    in place of any `tags` holds under their prefixes, written as their one writer.
+    `carried_pin` and `entities` are `_write_decision`'s. `before` runs once the text is
+    checked, right before the write."""
+    people = people_tags(read_people(dict(payload), writer_agent=agent))
+    tags = [*(t for t in tags if not t.lower().startswith(PEOPLE_FAMILY)), *people]
+    # The stage rides the row's tag, not the record.
+    statement = memory_value(dict(payload), proposed=PROPOSED_TAG in tags)
+    sensitivity, added = await checked_text(
+        org,
+        namespace,
+        statement,
+        # Every field: the statement leaves out the category, maker and run.
+        blacklist_text="\n".join(svc.blacklist_fields(dict(payload))),
+        labels=svc.label_fields(dict(payload)),
+        tags=tags,
+    )
+    if before is not None:
+        await before()
+    conf = payload.get("confidence")
+    row = MemorySetInput(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id or "-",
+        session_id=session_id or "-",
+        run_id=run_id or "-",
+        memory_key=key,
+        memory_type="decision",
+        value=statement,
+        tags=[*tags, *added],
+        confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
+        source_trace=f"run:{run_id}" if named(run_id) else "decision",
+        valid_at=valid_at,
+        files=files,
+        source_class=source_class,
+        source_resource_id=source_resource_id,
+        sensitivity=sensitivity,
+        if_match_sha256=if_match_sha256,
+        pinned=carried_pin is not None,
+        entities=[] if sensitivity == "high" else list(entities),
+    )
+    row._carried_pin = carried_pin
+    with state_writer(PEOPLE_FAMILY):
+        stored = await set_kind_row(row)
+    count_attribute_tags(added)
+    return stored
+
+
+def _made_at(at: datetime | None) -> str:
+    """A record's `made_at`: when the decision was made, now when unknown, in naive UTC as
+    the record's own times read."""
+    return (to_naive_utc(at) if at else _now()).isoformat()
+
+
+def version_payload(
+    inp: DecisionRecordInput,
+    people: People | None,
+    target: Mapping[str, Any],
+    *,
+    said_at: datetime,
+) -> dict[str, Any]:
+    """The record of a version a source stated of the decision `target` (its current
+    record): the target's category and scenario, which name the key, the input's other
+    fields and the `people` the extractor checked, and the target's scope and item."""
+    payload: dict[str, Any] = {
+        "category": str(target.get("category") or inp.category).strip(),
+        "scenario": str(target.get("scenario") or inp.scenario).strip(),
+        "reasoning": inp.reasoning.strip(),
+        "outcome": inp.outcome.strip(),
+        "alternatives": svc.clean_alternatives(inp.alternatives),
+        "confidence": float(inp.confidence) if inp.confidence > 0 else None,
+        "decision_maker": (people.decision_maker.name if people and people.decision_maker else ""),
+        "run_id": None,
+        "made_at": _made_at(said_at),
+        "scope": target.get("scope") or None,
+        "origin_item": target.get("origin_item") or None,
+    }
+    if people is not None:
+        payload |= to_record(people)
+    return payload
+
+
+async def check_version_blacklist(org: str, namespace: str, payload: Mapping[str, Any]) -> None:
+    """The blacklist check `set_decision_row` runs on a current version's record, for the
+    record `payload` of a version that writes no memory row (a history version or a
+    proposal): a match raises 422 `BLACKLISTED` before anything is written. Its
+    sensitivity level is a memory row's label, which neither writes."""
+    await check_blacklist(org, namespace, "\n".join(svc.blacklist_fields(dict(payload))))
+
+
+async def write_version(
+    row: MemoryRow,
+    writer: WriterRecord,
+    inp: DecisionRecordInput,
+    people: People | None,
+    *,
+    said_at: datetime,
+    history: bool,
+    names: Sequence[str] = (),
+) -> str:
+    """Write a version of the decision `row`, whose live record is `writer`, as a source
+    stated it at `said_at`; its record id. The current version (`history` False) is a
+    decision write: the row takes the version's statement and people tags with `valid_at`
+    = `said_at`, conditional on the hash of `row`, and the record supersedes `writer`'s at
+    that time; a moved row or record refuses as `rewrite_decision` does. The row's entities
+    are the version's `names` (those its quotes name), then the row's names the new text
+    keeps (`svc.kept_names`), at most MAX_ROW_ENTITIES. A history version (said before the
+    current one) writes no memory row: a closed record whose interval runs to the next
+    version by said time, the one before it closed at `said_at` (moved since its read, it
+    refuses), and the key's revision kept, read inside the write's own consistency."""
+    from server.memory.app.write import served_sha256
+
+    target = svc.parse_record_json(writer.record_json)
+    payload = version_payload(inp, people, target, said_at=said_at)
+    if history:
+        return await _write_history(row, writer, payload, said_at, inp.source_class)
+    kept = svc.kept_names(row.entities, svc.label_fields(target), svc.label_fields(payload))
+    caller_tags = [t for t in inp.tags if t and t.strip().lower() != PROPOSED_TAG]
+    repo_tags = [t for t in row.tags if t.startswith("repo:") and t not in caller_tags]
+    stage_tags = [PROPOSED_TAG] if inp.stage == "proposed" else []
+    written = await _write_decision(
+        org=row.org,
+        namespace=row.namespace,
+        agent=writer.agent,
+        user_id=writer.user_id,
+        session_id=writer.session_id,
+        run_id="-",
+        key=row.memory_key,
+        payload=payload,
+        tags=[*_decision_tags(payload["category"]), *caller_tags, *repo_tags, *stage_tags],
+        valid_at=said_at,
+        files=inp.files if inp.files is not None else svc.decision_files(payload),
+        source_class=inp.source_class,
+        source_resource_id=inp.source_resource_id,
+        if_match_sha256=served_sha256(row),
+        revises=writer,
+        entities=canonical_entities([*names, *kept])[:MAX_ROW_ENTITIES],
+    )
+    if written.pending is not None:
+        log.warning(
+            "decision: a version of %s is written; its publication is pending", row.memory_key
+        )
+    return written.record_id
+
+
+async def _write_history(
+    row: MemoryRow,
+    writer: WriterRecord,
+    payload: dict[str, Any],
+    said_at: datetime,
+    source_class: DeclaredSourceClass | None,
+) -> str:
+    """The closed record of a version said before the key's current one (`write_version`),
+    stored as a current version's record is: with its class (`source_class`, a declared
+    downgrade) and no memory id. A record the blacklist refuses raises first. The version
+    said just before it is closed at `said_at` first, over the version read, so the
+    intervals never overlap; one that moved since its read refuses, writing nothing, and
+    the caller reads the decision again."""
+    from server.memory.app.records import RecordChange, restamp_records, write_closed_record
+    from server.memory.domain.decision_versions import (
+        VersionStamp,
+        place_between,
+        stamp_of,
+        start,
+    )
+
+    org, namespace, key = row.org, row.namespace, row.memory_key
+    await check_version_blacklist(org, namespace, payload)
+    ident = (key, writer.agent, writer.user_id, writer.session_id)
+    with own_write_reads():
+        await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
+        held = await records.kind_record_history(org, namespace, SCHEMA_NAME, [ident])
+        payload = {**payload, "revision": await _revision(org, namespace, key)}
+        stamps = [stamp_of(r) for r in held if r.identity == ident[1:]]
+        before, after = place_between(stamps, VersionStamp("", said_at, utc_now()))
+        prior = next((r for r in held if before and r.record_id == before.record_id), None)
+        if prior is not None:
+            closed = RecordChange(
+                svc.parse_record_json(prior.record_json),
+                read_version=prior.version,
+                valid_to=to_naive_utc(said_at),
+            )
+            if not await restamp_records(
+                org, namespace, SCHEMA_NAME, key, {prior.record_id: closed}
+            ):
+                raise PreconditionFailedError(
+                    f"decision {key!r} changed while a version was placed in its history; "
+                    "mine it again"
+                )
+        return await write_closed_record(
+            MemoryRecordWriteInput(
+                org=org,
+                namespace=namespace,
+                schema_name=SCHEMA_NAME,
+                memory_key=key,
+                agent=writer.agent,
+                user_id=writer.user_id,
+                session_id=writer.session_id,
+                fields=svc.record_fields(payload),  # type: ignore[arg-type]
+                valid_at=said_at,
+                valid_to=start(after) if after else None,
+                source_class=source_class,
+            )
+        )
 
 
 async def _revision(org: str, namespace: str, key: str) -> int:
@@ -661,7 +871,7 @@ async def handle_decision_record(
         maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
         if maker == MINING_PROCESS == input.agent:
             maker = ""  # the extractor is no person, so it never stands in for one
-    made_at = (input.valid_at or _now()).isoformat()
+    made_at = _made_at(input.valid_at)
     payload: dict[str, Any] = {
         "category": input.category.strip(),
         "scenario": input.scenario.strip(),

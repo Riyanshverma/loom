@@ -99,6 +99,16 @@ def test_exact_named_linked_and_topic_decisions_win():
         assert local.shortlist(question, expected_commit=_COMMIT) == expected
 
 
+def test_an_exact_definition_question_needs_no_passage_support():
+    catalog = _catalog(_SOURCES)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist("Where is process_order defined?", expected_commit=_COMMIT) == (
+        "src/jobs.py",
+    )
+    assert not local.shortlist("Where is process_order defined?", expected_commit="b" * 40)
+
+
 def test_source_and_name_lookups_both_check_the_callers_revision():
     catalog = _catalog(_SOURCES)
     assert catalog.with_sources(_SOURCES, expected_commit="b" * 40) is None

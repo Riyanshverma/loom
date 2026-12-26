@@ -499,10 +499,11 @@ def holds_sql(text: str) -> bool:
 
 def prompt_sql(post: Post, org: str, namespace: str) -> str:
     """What holds a SQL statement an answer could copy instead of writing its own: this
-    checkout's instructions with every counting tool named, or the namespace's guide;
-    '' when neither does."""
-    named = {op: op for op in ("search.query", "knowledge.get", *COUNTING_OPS)}
-    if holds_sql(instructions.INSTRUCTIONS) or holds_sql(instructions.corpus_block(named)):
+    checkout's instructions with every tool they may name offered, counting tools included,
+    or the namespace's guide; '' when neither does."""
+    offered = ("search.query", "knowledge.get", "namespace.worklist", *COUNTING_OPS)
+    named = {op: op for op in offered}
+    if holds_sql(instructions.for_tools(named)) or holds_sql(instructions.corpus_block(named)):
         return "the instructions hold a SQL statement"
     guide = post("/v1/namespace.guide_get", {"org": org, "namespace": namespace})
     if holds_sql(str(guide.get("content") or "")):

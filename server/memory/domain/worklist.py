@@ -59,7 +59,7 @@ ENTITY_SUGGESTION = "entity_suggestion"
 # The kind of the agents' document drafts waiting for a person, listed by the knowledge
 # plane.
 DOCUMENT_DRAFT = "document_draft"
-# The kind of the meeting and chat decisions no person confirmed yet, listed as
+# The kind of the decisions of meetings and threads no person confirmed yet, listed as
 # `decision.review_queue` lists them by default.
 DISCUSSION_DECISION = "discussion_decision"
 # The kind of the rows stored as a duplicate of another live row.

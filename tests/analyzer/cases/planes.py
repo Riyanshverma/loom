@@ -3206,7 +3206,10 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the lineage edge store (`server.memory.store.decision_sources`),
     the document head read the lineage takes (`documents.head_facts`) and the head's
-    labels a decision's quote links from (`documents.head_labels`)."""
+    labels a decision's quote links from (`documents.head_labels`). `rewrite` is the
+    edge rewrite's form: a re-mine's before the versions gate (`plain`), one past it that
+    also writes the lineage columns (`lineage`), or a placement's, which also writes the
+    versions its edge supports and its stance (`placed`)."""
     from server.knowledge.store import documents
     from server.memory.domain.lineage import LineageEdge
     from server.memory.store import decision_sources as store
@@ -3242,7 +3245,9 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
     await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
-    await store.rewrite_edges([(edge, 5)], ch=ch)
+    await store.rewrite_edges([(edge, 5)], form=c["rewrite"], ch=ch)
+    await store.fold_edges(ORG, [edge], ch=ch)
+    await store.pin_edges(ORG, [edge], _UUID, ch=ch)
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
@@ -3289,12 +3294,33 @@ _DECISION_EDGE_ROWS = rows_by_substring(
 
 
 async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads of the proposals a source stated (`server.memory.store.decision_proposals`):
-    a key's pending ones and a document's."""
+    """The statements on the proposals a source stated
+    (`server.memory.store.decision_proposals`): a key's pending ones, every one it stores
+    and a document's, a new proposal, and a state change over the version read with its
+    read-back."""
     from server.memory.store import decision_proposals as store
 
     await store.pending_of(ORG, NS, ["k1"], ch=ch)
+    await store.stored_of(ORG, NS, ["k1"], ch=ch)
     await store.of_document(ORG, NS, ["a.md"], ch=ch)
+    proposal = store.Proposal(
+        key=(NS, "loom-decisions", "-", "-", "k1"),
+        proposal_id=_UUID,
+        base_record_id=_UUID,
+        record_json='{"outcome": "x"}',
+        said_at=_DT,
+        doc_namespace=NS,
+        source_uri="a.md",
+        doc_user_id="-",
+        quotes=(),
+        state="pending",
+        decided_by="",
+        decided_at=None,
+        created_at=_DT,
+        version=5,
+    )
+    await store.insert(ORG, proposal, ch=ch)
+    await store.set_state(ORG, proposal, "superseded", ch=ch)
 
 
 async def _decision_versions(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3341,7 +3367,11 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     ids, names = [_UUID], ["outcome", "owner"]
     await store.stored(*key, ids, names, ch=ch)
     change = store.Restamp(
-        record_json='{"outcome": "x"}', status="superseded", valid_to=_DT, tombstoned_at=None
+        record_json='{"outcome": "x"}',
+        status="superseded",
+        valid_to=_DT,
+        tombstoned_at=None,
+        valid_at=_DT,
     )
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
     await store.delete_below(*key, ids, names, version=6, ch=ch)
@@ -3353,7 +3383,8 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     (`past_time_records.query_at`): the records statement, with a filter and a predicate
     of each value kind so every term renders over both the field rows and the record JSON,
     then the erasure fence and the start of the record history. In the `at_fenced` case
-    the fence holds a user, and the history start leaves that user's records out."""
+    the fence holds a user, and the history start leaves that user's records out. The
+    decision schema picks the record that applied by its interval, any other by its start."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -3361,7 +3392,7 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     query = MemoryRecordQueryInput(
         org=ORG,
         namespace=NS,
-        schema_name="decision",
+        schema_name=c["schema_name"],
         filters={"outcome": "x"},
         predicates=[
             RecordPredicate(field="cost", op="gt", number=1),
@@ -3374,6 +3405,9 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time_records.query_at(query, Instants("record", record_ns))
     await past_time_records.query_at(query, Instants("world", record_ns, world=_DT))
 
+
+# The decision schema and one other: `query_at` picks each one's decider by its schema.
+_RECORD_SCHEMAS = ("decision", "vendor")
 
 # An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
 _USER_ERASURE_ROWS = rows_by_substring(
@@ -4902,7 +4936,7 @@ def cases() -> list[Case]:
             "decision_sources",
             "server.memory.store.decision_sources",
             _decision_sources,
-            {},
+            {"rewrite": ("plain", "lineage", "placed")},
             rows=_DECISION_EDGE_ROWS,
         )
     )
@@ -4924,13 +4958,20 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
-    out.append(Case("record_query.at", "server.memory.store.record_query", _record_query_at, {}))
+    out.append(
+        Case(
+            "record_query.at",
+            "server.memory.store.record_query",
+            _record_query_at,
+            {"schema_name": _RECORD_SCHEMAS},
+        )
+    )
     out.append(
         Case(
             "record_query.at_fenced",
             "server.memory.store.record_query",
             _record_query_at,
-            {},
+            {"schema_name": _RECORD_SCHEMAS},
             rows=_USER_ERASURE_ROWS,
         )
     )

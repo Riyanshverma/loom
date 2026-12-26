@@ -983,9 +983,10 @@ class World:
                 w.kept_changes.append(("scrub", key, {r: list(v) for r, v in scrub.items()}))
             return w.stamp_left
 
-        async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> None:
+        async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> int:
             if ids:
                 w.kept_changes.append(("proposals", key, list(ids)))
+            return 0
 
         async def clear_people(org: str, key: MemoryKey, person_keys: Any) -> int:
             w.kept_changes.append(("clear", key, sorted(person_keys)))

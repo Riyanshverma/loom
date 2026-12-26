@@ -507,7 +507,9 @@ async def _authority_heads(
     shadows the request reads, inside `scope`, the one a read by key serves, as the heads
     leg keeps it (`_HEAD_BY_KEY`)."""
     label = await label_scope.scope(org, [namespace])
-    found = await pg_memory.served_key_heads(org, ids, label=label, scope=scope)
+    found = await pg_memory.served_key_heads(
+        org, ids, label=label, scope=scope, include_tombstoned=True
+    )
     out: dict[KeyId, Head] = {}
     for key, raw in found.items():
         row = _hydrate(raw)

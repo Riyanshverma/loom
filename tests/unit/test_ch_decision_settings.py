@@ -255,6 +255,8 @@ from server.memory.api.models_records import MemoryRecordWriteInput, RecordField
 from server.memory.app import (
     curation,
     decision_cascade_acts,
+    decision_current,
+    decision_lineage_write,
     decision_people_read,
     decision_purge,
     decision_versions_read,
@@ -266,6 +268,7 @@ from server.memory.app import (
     run_reads,
     speaker_decisions,
 )
+from server.memory.domain.decision_scope import scope_of
 from server.memory.store import (
     Identity,
     MemoryRow,
@@ -2173,6 +2176,24 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
 
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
+# A mined decision of the extractor, and a document placing a candidate onto it.
+_DECISION = ("team", "loom-decisions", "-", "-", "decision:" + "a" * 32)
+_PLACING = decision_lineage_write.PlaceContext(
+    org="acme",
+    scope=scope_of("team"),
+    doc_namespace="docs",
+    source_uri="design/retries.md",
+    section="",
+    doc_revision=1,
+    doc_metadata={},
+    doc_user_id="-",
+    item_time=None,
+    texts=(),
+    cited=(),
+    classify=None,
+    widened=True,
+)
+
 
 async def _content_placement(client: _SettingsRecorder) -> None:
     """A content shard's `placement` reads, which decide what a read serves, whether `place`
@@ -3388,6 +3409,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
             [("org-identity", "g1")],
             ch=c,  # type: ignore[arg-type]
         )
+    ),
+    # A placement decides on its target read again under the decision's lease, and a new
+    # proposal supersedes the pending ones this reads.
+    "decision placement target": lambda c: decision_lineage_write._reread(
+        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0)
+    ),
+    "pending proposals a placement supersedes": lambda c: decision_lineage_write._pending(
+        "acme", _DECISION
+    ),
+    # A placement folds the edges this reads, and a retire counts them as other sources.
+    "decision edges a placement or a retire decides on": lambda c: decision_current.key_edges(
+        "acme", _DECISION, None
+    ),
+    # A retire tombstones the versions this reads.
+    "decision versions a retire tombstones": lambda c: decision_current.held_versions(
+        "acme", "team", _DECISION[4]
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(

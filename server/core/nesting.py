@@ -4,8 +4,8 @@ paths, give one path two values.
 An array or an object is one level, what it holds is one level deeper, and a scalar is
 level 0. Each dot in an object's key is one more level for what the key holds: the JSON
 column holds a dotted key as a path, one object per part. Each walk keeps its own stack, so
-it reads a value of any depth without recursion. The first two descend a `dict`, a `list`
-and a wire model (its instance dict): nothing else holds a parsed value.
+it reads a value of any depth without recursion. `nests_past` and `cut_copy` descend a
+`dict`, a `list` and a wire model (its instance dict): nothing else holds a parsed value.
 """
 
 from __future__ import annotations

@@ -590,19 +590,32 @@ def marks_for(
     return out
 
 
-def _served_at(pos: int, cuts: Sequence[tuple[int, int]]) -> int:
-    """`pos`, an offset into the stored text, in the text a read serves with `cuts` (sorted
-    ranges of the stored text) left out: moved left by what the cuts before it removed."""
-    return pos - sum(max(0, min(pos, end) - start) for start, end in cuts)
+def _served_at(cuts: Sequence[tuple[int, int]]) -> Callable[[int], int]:
+    """The map of an offset into the stored text to the text a read serves with `cuts`
+    (ranges of the stored text, in order and apart) left out: moved left by what the cuts
+    before it removed, so an offset inside a cut lands where the cut was made. Each offset
+    bisects the cuts, so a page of offsets reads them once."""
+    starts = [a for a, _ in cuts]
+    removed = list(accumulate((b - a for a, b in cuts), initial=0))  # before each cut, and all
+
+    def at(pos: int) -> int:
+        i = bisect_right(starts, pos) - 1  # the last cut that starts at or before `pos`
+        if i < 0:
+            return pos
+        start, end = cuts[i]
+        return start - removed[i] if pos < end else pos - removed[i + 1]
+
+    return at
 
 
 def served_ranges(
     ranges: Sequence[tuple[int, int]], cuts: Sequence[tuple[int, int]]
 ) -> list[tuple[int, int]]:
-    """`ranges` over the text a read serves, with `cuts` (sorted ranges of the stored text)
-    left out: each edge moves left by what the cuts before it removed, so a range a cut
-    overlaps shrinks by the overlap."""
-    return [(_served_at(a, cuts), _served_at(b, cuts)) for a, b in ranges]
+    """`ranges` over the text a read serves, with `cuts` (ranges of the stored text, in
+    order and apart) left out: each edge moves left by what the cuts before it removed,
+    so a range a cut overlaps shrinks by the overlap."""
+    at = _served_at(cuts)
+    return [(at(a), at(b)) for a, b in ranges]
 
 
 def served_json(row: Any, text: str, cuts: Sequence[tuple[int, int]]) -> str:
@@ -613,7 +626,8 @@ def served_json(row: Any, text: str, cuts: Sequence[tuple[int, int]]) -> str:
     sections = Sections.from_json(getattr(row, "unfurl_json", ""), row.content)
     if sections is None:
         return ""
-    moved = sections.remapped(lambda pos, _side: _served_at(pos, cuts), text)
+    at = _served_at(cuts)
+    moved = sections.remapped(lambda pos, _side: at(pos), text)
     return moved.json(row_sha256=row.content_sha256)
 
 

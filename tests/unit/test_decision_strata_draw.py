@@ -207,9 +207,9 @@ def test_a_document_reads_the_same_origin_cut_to_its_origin_keys(
     metadata: dict[str, Any],
 ) -> None:
     cut = {k: metadata[k] for k in ds.ORIGIN_KEYS if k in metadata}
-    assert origin_of(cut) == origin_of(metadata)
+    assert origin_of(cut, widened=True) == origin_of(metadata, widened=True)
     row = {k: str(metadata.get(k, "")) for k in ds.ORIGIN_KEYS}
-    assert app._origin(row) == origin_of(metadata)
+    assert app._origin(row) == origin_of(metadata, widened=True)
 
 
 # --- the sources drawn ----------------------------------------------------------------------

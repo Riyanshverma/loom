@@ -14,6 +14,7 @@ from loom.file_selection import (
     _complete,
     _locations,
     _ordered_anchors,
+    definition_reference,
     looks_named,
     repository_path,
 )
@@ -103,8 +104,13 @@ class FileCatalog:
         query = query.strip()
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
-        if looks_named(query):
-            paths = {d.path for d in self._matches(query.replace("::", "."))}
+        name, implementation = definition_reference(query)
+        if looks_named(name):
+            matches = self._matches(name.replace("::", "."))
+            # A contract and the code implementing it can live in different files.
+            if implementation and any(d.kind != "function" for d in matches):
+                return ()
+            paths = {d.path for d in matches}
             return tuple(paths) if len(paths) == 1 else ()
         if anchors := _ordered_anchors(query):
             named = self._linked(anchors)

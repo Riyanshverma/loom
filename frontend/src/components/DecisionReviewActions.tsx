@@ -5,7 +5,7 @@ import type { DecisionCheckFlag, DecisionConfirmation, DecisionOrigin } from "..
 import { readDecision } from "../api/decisions";
 import { reviewDecision, type CorrectedFields, type ReviewAction } from "../api/decisionReview";
 import { chipLabel, flagGroups } from "../lib/checkFlags";
-import { ORIGIN_WORDS } from "../lib/decisionWords";
+import { ORIGIN_WORDS, isDiscussion } from "../lib/decisionWords";
 import { ApiError } from "../lib/errors";
 import { navigationHref } from "../lib/state";
 import { CopyButton } from "./CopyButton";
@@ -27,11 +27,10 @@ const LABELS: Record<ReviewAction, string> = {
   withdraw: "Withdraw my confirmation",
 };
 const ICONS = { confirm: "check", correct: "pencil", reject: "cross", withdraw: "cross" } as const;
-const DISCUSSION: readonly DecisionOrigin[] = ["meeting", "chat"];
 export const CHANGED_LINE = "Someone changed this decision since you opened it. Reload it to review the current text.";
 export const WITHDRAWN = "Confirmation withdrawn.";
 // A correction's withdraw keeps the edit, and names how the drawer changes it: Edit and
-// confirm… on a meeting or chat decision, the drawer's own Edit elsewhere.
+// confirm… on a conversation's decision, the drawer's own Edit elsewhere.
 export const WITHDRAWN_EDIT_STAYS = {
   discussion: "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it.",
   other: "Confirmation withdrawn. Your edit stays; use Edit to change it.",
@@ -112,9 +111,9 @@ export function DecisionReviewActions({
   const notice = reviewNotice(fields.degraded);
   if (notice) return <p className="mt-2 mb-0 text-xs text-text-muted">{notice.line}</p>;
   const offered = new Set(fields.review_actions);
-  const discussion = DISCUSSION.includes(origin);
+  const discussion = isDiscussion(origin);
   // A document-origin or recorded decision keeps the drawer's own Edit, which changes
-  // every part of the value; Edit and confirm… is for meeting and chat decisions only.
+  // every part of the value; Edit and confirm… is for a conversation's decisions only.
   const shown = ORDER.filter(
     (a) =>
       (a !== "correct" || discussion) &&

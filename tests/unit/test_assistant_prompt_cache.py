@@ -18,8 +18,8 @@ from typing import Any
 import httpx
 import pytest
 
-from server.assistant.app import agent, ledger_facts, prompt_cache, routes, runtime, service, tools
-from server.assistant.domain import context, corpus_context
+from server.assistant.app import agent, ledger_facts, prompt_cache, routes, runtime, tools
+from server.assistant.domain import context, corpus_context, instructions
 from server.core import request_work, ttl_cache
 from server.llm import agent as model
 from server.llm import agent_bedrock, agent_http, traits
@@ -389,7 +389,9 @@ def test_the_asker_line_opens_the_question_and_leaves_the_system_block(
     ((v,), (a,)) = (viewer.bodies, admin.bodies)
     assert v["system"] == a["system"]
     # No catalogue is served here, so the block says it could not be read.
-    instructed = service.current_definition().instructions
+    offered = {t["name"] for t in v["tools"]}
+    named = {op: OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER}
+    instructed = instructions.for_tools({op: n for op, n in named.items() if n in offered})
     assert v["system"][0]["text"] == f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}"
     question, now = v["messages"][0]["content"][0]["text"].rsplit("\n\n", 1)
     assert question == f"Caller context: Loom: a token whose role is viewer.\n\n{QUESTION}"

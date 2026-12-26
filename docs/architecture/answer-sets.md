@@ -137,9 +137,10 @@ An answer under an audience offers the model only the tools and inputs that audi
 gate serves. An op whose answer holds content and cannot keep it inside the audience's
 read scope (`insights.query`, `namespace.summary` and `facts.traverse` among them) is
 refused under an audience, so the answer neither offers it nor reads it for the host's
-context. Nor does a tool whose answer holds content offer `user_id`: the gate serves no
-one user's rows under an audience, so such a call naming it is refused before it is sent
-(`server.assistant.app.tools.Tools`).
+context, and its instructions do not name it
+(`server.assistant.domain.instructions.for_tools`). Nor does a tool whose answer holds
+content offer `user_id`: the gate serves no one user's rows under an audience, so such a
+call naming it is refused before it is sent (`server.assistant.app.tools.Tools`).
 
 ## Tools over the set
 

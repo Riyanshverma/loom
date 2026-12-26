@@ -199,8 +199,8 @@ const LabelledOutputsPanel = lazy(() => import("./LabelledOutputs").then((m) => 
  *                  changed upstream, each settled by edge
  *   - Entity suggestions: the pairs of entity addresses that may name one entity, each
  *                  with its evidence, decided by a namespace admin after a dry run
- *   - Meetings and chat: the meeting and Slack decisions no person confirmed yet, newest
- *                  meeting first, and those marked wrong
+ *   - Meetings and chat: the decisions of meetings and threads no person confirmed yet,
+ *                  newest meeting first, and those marked wrong
  *   - Link audits: samples of a source extractor's links, labelled correct or incorrect by
  *                  an admin until the extractor's links may be read as strong
  *   - Learnings:   the candidates the seeders proposed for promotion, with the curator's

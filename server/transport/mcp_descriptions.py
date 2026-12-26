@@ -273,11 +273,11 @@ FACET_COUNTS_SENTENCE = (
     "predicates, whatever the ranking. "
 )
 
-# On every text that serves decisions: a meeting or chat decision no person confirmed is a
-# lead, and the person confirms it from the decision itself (a queue page of the default
-# 30 days need not hold it).
+# On every text that serves decisions: a decision mined from a conversation (a meeting, a
+# chat, an email or an issue thread) no person confirmed is a lead, and the person confirms
+# it from the decision itself (a queue page of the default 30 days need not hold it).
 UNCONFIRMED_LEADS = (
-    "Present unconfirmed meeting and chat decisions as leads to check, cite the speaker and "
+    "Present unconfirmed conversation decisions as leads to check, cite the speaker and "
     "time, and suggest that the person confirm each one in Loom from the decision itself (its "
     "Unconfirmed label) or with `loom review show <memory_id>`."
 )
@@ -2739,7 +2739,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "stale, reviews that need a person, conversation decisions, proposals, "
         "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A kind gives its total, why its "
@@ -3373,7 +3373,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "stale, reviews that need a person, conversation decisions, proposals, "
         "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "

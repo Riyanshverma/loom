@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from server.core import label_scope, pg, request_work
 from server.core.datetimes import naive_utc_now
+from server.core.errors import OverloadedError
 from server.knowledge.store import pg_documents
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -196,13 +197,34 @@ async def test_under_postgres_the_label_rows_of_a_head_read_again_are_read_again
     assert [i.state for i in (await _list()).items] == ["missing"]
 
 
+@pytest.mark.parametrize("form", ["shadow", "removal"])
+async def test_an_assignment_notes_the_label_on_a_head_published_during_the_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """A new memory can become visible after the audit read found no row."""
+    _reads(label=True)
+    postgres = Postgres(monkeypatch)
+    (_, head) = postgres.heads.popitem()
+    read = pg_memory.label_heads_by_identity_keys
+
+    async def publish_after_read(keys: Any, **kwargs: Any) -> Any:
+        found = await read(keys, **kwargs)
+        copied = {**head, **LABEL[form]}
+        postgres.heads[(ORG, copied["namespace"], "-", "-", "-", SLA[0])] = copied
+        return found
+
+    monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", publish_after_read)
+    target: Target = ("memory", *SLA)
+    assert await _assigned(target, steward=ANA, review_every_days=90) == [LABEL[form]]
+
+
 async def test_under_postgres_an_assign_of_a_memory_moved_to_the_shadow_carries_its_label(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Put under stewardship while every reader read it, the memory is then written again
-    by a labelled write, which stores it in the shadow. Under Postgres `live_revisions`
-    serves no shadow row, so the item reads `missing` to a reader of the label, whose
-    admin may still change it. Fails when the shadow's live head goes unnoted."""
+    by a labelled write, which stores it in the shadow. The old version cannot answer
+    during publication. The caller who reads the label sees the live item and the
+    assignment takes the label of the new head."""
     _reads(label=True)
     postgres = Postgres(monkeypatch)
     target: Target = ("memory", *SLA)
@@ -216,7 +238,10 @@ async def test_under_postgres_an_assign_of_a_memory_moved_to_the_shadow_carries_
         "namespace": SHADOW,
         "label_set_id": SET_ID,
     }
-    assert [i.state for i in (await _list()).items] == ["missing"]
+    with pytest.raises(OverloadedError, match="changed while its state was read"):
+        await _list()
+    postgres.published = 10
+    assert [i.state for i in (await _list()).items] == ["never_reviewed"]
     assert await _assigned(target, review_every_days=60) == [SHADOWED]
 
 

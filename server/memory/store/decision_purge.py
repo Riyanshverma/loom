@@ -175,6 +175,10 @@ DECISION_PURGE_TABLES: Final = {
 NOT_PURGED: Final = {
     "loom.agent_events": "event log rows name a key hash (decision:<hex>), never decision text",
     "loom.agent_events_private": "as agent_events: key hashes, never decision text",
+    "loom.decision_strata": (
+        "a measurement task's item names a sampled decision by key and id, never its text,"
+        " and is served only while the reader reads an active decision record of its key; TTL"
+    ),
     "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
     "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",
     "loom.knowledge_suite_results": "a regression suite's record of a key, no memory text",
@@ -248,6 +252,10 @@ DERIVED_PURGE_TABLES: Final = {
 DERIVED_NOT_PURGED: Final = {
     "loom.agent_events": "event log rows name a key or its hash, never a memory's text",
     "loom.agent_events_private": "as agent_events: keys and hashes, never a memory's text",
+    "loom.decision_strata": (
+        "a measurement task's item names a sampled decision by key and id, never its text,"
+        " and is served only while the reader reads an active decision record of its key; TTL"
+    ),
     "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
     "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",
     "loom.knowledge_suite_results": "a regression suite's record of a key, no memory text",
@@ -1368,8 +1376,9 @@ async def scrub_left(
     version, in both record tables; a field row of a scrubbed text holding a value, or
     below its record's highest version; a conflict row naming one (as
     `redaction.kind_record_scrubs` selects them); an edge with a quote supporting only
-    them; one of the memory versions not redacted; a proposal still stored. One count()
-    each, however many decisions, sequential; a table with none is absent."""
+    them or the deleted proposals; one of the memory versions not redacted; a proposal
+    still stored. One count() each, however many decisions, sequential; a table with none
+    is absent."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -1378,6 +1387,8 @@ async def scrub_left(
         "vers": sorted({(*k[1:], v) for k, v in memory_versions}),
         "props": sorted({(*k[1:], p) for k, p in proposals}),
         "texts": list(SCRUBBED_FIELDS),
+        "stamped": sorted({*record_ids, *(p for _k, p in proposals)}),
+        "stamped_keys": sorted({*keys, *(k[4] for k, _p in proposals)}),
     }
     counts: dict[str, str] = {}
     if record_ids:
@@ -1389,15 +1400,17 @@ async def scrub_left(
         counts["loom.memory_record_conflicts"] = (
             f"SELECT count() AS n FROM loom.memory_record_conflicts WHERE {_UNSETTLED_CONFLICTS}"
         )
+    if params["stamped"]:
         # A quote tagged one, or tagged none on an edge naming only them, as
-        # `decision_sources.stamp_versions` empties them; every state, as it reads them.
-        # Record ids are unique to their key, so one list serves every key.
+        # `decision_sources.stamp_versions` empties them, a deleted proposal's as
+        # `speaker_decisions.delete_proposals` stamps it; every state, as it reads them.
+        # Record and proposal ids are unique to their key, so one list serves every key.
         counts["loom.decision_sources"] = (
             "SELECT count() AS n FROM loom.decision_sources FINAL WHERE"
-            f" {_NS} AND memory_key IN {{keys:Array(String)}} AND arrayExists(q ->"
-            " JSONExtractString(q, 'record_id') IN {rids:Array(String)}"
+            f" {_NS} AND memory_key IN {{stamped_keys:Array(String)}} AND arrayExists(q ->"
+            " JSONExtractString(q, 'record_id') IN {stamped:Array(String)}"
             " OR (JSONExtractString(q, 'record_id') = '' AND notEmpty(record_ids)"
-            " AND hasAll({rids:Array(String)}, record_ids)), JSONExtractArrayRaw(quotes))"
+            " AND hasAll({stamped:Array(String)}, record_ids)), JSONExtractArrayRaw(quotes))"
         )
     if memory_versions:
         for table in ("loom.memory", "loom.memory_versions"):

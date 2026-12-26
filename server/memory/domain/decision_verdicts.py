@@ -2,7 +2,7 @@
 one it keeps (docs/architecture/speaker-erasure.md, "Decisions version by version"). Pure:
 no I/O.
 
-A version (or a pending proposal) quotes the person when, through a source the erasure
+A version (or a proposal) quotes the person when, through a source the erasure
 removes the person's words from, one of its quotes is a turn of theirs in the map of the
 revision its edge cites, a quote names one of their labels as its speaker, the source's
 speaker keys hold one of the person's keys, or any of its texts holds a run of the
@@ -10,7 +10,7 @@ person's words (`speaker_match.quoted_runs`). It names them when its owner or de
 maker holds one of the person's keys, or, not quoting, a text or a quoted name names them
 (`speaker_match.names_person`). A decision whose current version quotes the person is
 `quoting`; one named in any version, or by a stored record holding one of their keys, is
-`naming`; one only an earlier version or a pending proposal quotes is `scrub_only`.
+`naming`; one only an earlier version or a proposal quotes is `scrub_only`.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class PersonWords:
 @dataclass(frozen=True, slots=True)
 class Cited:
     """One source a version cites: its address, the revision its quotes were read at (None
-    for a pending proposal's), its speaker keys, and the quotes supporting the version."""
+    for a proposal's), its speaker keys, and the quotes supporting the version."""
 
     namespace: str
     source_uri: str
@@ -80,7 +80,7 @@ def quotes(texts: Sequence[str], cited: Sequence[Cited], words: PersonWords) -> 
     items never counts."""
     erased = [c for c in cited if c.namespace == words.namespace and c.source_uri in words.runs]
     for c in erased:
-        # A pending proposal's quotes cite no revision, so no turn of a map.
+        # A proposal's quotes cite no revision, so no turn of a map.
         turns: frozenset[int] = frozenset()
         if c.revision is not None:
             turns = words.turn_ids.get((c.source_uri, c.revision), frozenset())
@@ -106,7 +106,7 @@ def links(people: People, person_keys: Collection[str]) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Verdict:
-    """One version or pending proposal of a decision, as the erasure judges it."""
+    """One version or proposal of a decision, as the erasure judges it."""
 
     version_id: str
     quotes: bool
@@ -161,7 +161,7 @@ class Judged:
     record version at all (one with none is judged on its row's record by the caller)."""
 
     judgement: Judgement
-    by_field: bool = False  # a stored record or a pending proposal links the person
+    by_field: bool = False  # a stored record or a proposal links the person
     scrub: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     proposals: tuple[str, ...] = ()
     clear: bool = False
@@ -176,7 +176,7 @@ class Judged:
 @dataclass(frozen=True, slots=True)
 class Kept:
     """A kept decision's recorded changes: its earlier versions to scrub (record id -> the
-    memory versions holding its text), its pending proposals to delete, and whether its
+    memory versions holding its text), its proposals to delete, and whether its
     people fields lose the person's keys."""
 
     key: MemoryKey
@@ -267,7 +267,7 @@ def judged_versions(
     person_keys: Collection[str],
     needles: Needles,
 ) -> Judged:
-    """A decision judged over its `versions` (pending proposals included), `quoted` naming
+    """A decision judged over its `versions` (proposals included), `quoted` naming
     the ids that quote the person on any page."""
     return outcome(
         [

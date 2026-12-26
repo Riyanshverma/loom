@@ -6816,6 +6816,13 @@
           "type": "integer",
           "description": "Characters one extraction read takes: a shorter document is read whole, a longer one in windows of whole sections. Sized so a dense window's reply fits the decision_extract cap."
         },
+        "memory_decision_lineage_max_sources": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Sources a mined decision keeps unfolded: past it, the first and latest by said time stay and the earliest restating sources in between fold (their quotes emptied in place)."
+        },
         "memory_digest_listing_max_pages": {
           "default": 256,
           "minimum": 1,

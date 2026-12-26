@@ -1758,7 +1758,10 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
 
     asked: list[Any] = []
 
-    async def _served(org: str, ids: Any, *, label: Any, scope: Any) -> dict[Any, Any]:
+    async def _served(
+        org: str, ids: Any, *, label: Any, scope: Any, include_tombstoned: bool
+    ) -> dict[Any, Any]:
+        assert include_tombstoned
         asked.append((org, list(ids), label, scope))
         return {
             key: {

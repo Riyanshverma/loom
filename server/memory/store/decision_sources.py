@@ -17,10 +17,10 @@ from __future__ import annotations
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from server.core import ch_params, governance_journal, label_scope
 from server.core.ch import own_write_reads
@@ -217,19 +217,24 @@ def _read_copies(edges: Sequence[LineageEdge]) -> None:
 
 
 async def write_edges(
-    edges: Sequence[LineageEdge], *, version: int | None = None, ch: _CHClient | None = None
+    edges: Sequence[LineageEdge],
+    *,
+    version: int | None = None,
+    at_read: bool = False,
+    ch: _CHClient | None = None,
 ) -> None:
-    """New edges, one insert of full rows at `version` (`time_ns()` when None); quotes cut
-    and capped. Only for a key with no stored head at the edge's address (none, or only an
-    address-less `deleted` row): a stored edge is rewritten by `set_edge_state` or
-    `rewrite_edges`. A writer that read the absence a while before passes the time of that
-    read, so an edge another writer added since outranks its own under FINAL."""
+    """New edges, one insert of full rows at `version` (`time_ns()` when None), or with
+    `at_read` each at the version it was read at; quotes cut and capped. Only for a key
+    with no stored head at the edge's address (none, or only an address-less `deleted`
+    row): a stored edge is rewritten by `set_edge_state` or `rewrite_edges`. A writer that
+    read the absence a while before passes the time of that read, and one that writes back
+    edges it dropped passes `at_read`, so an edge another writer added since outranks its
+    own under FINAL."""
     if not edges:
         return
     at = time.time_ns() if version is None else version
-    await (ch or _default_client()).insert(
-        TABLE, [_row(e, at) for e in edges], settings=committed_insert_settings()
-    )
+    rows = [_row(e, e.version if at_read else at) for e in edges]
+    await (ch or _default_client()).insert(TABLE, rows, settings=committed_insert_settings())
 
 
 async def edges_of_decisions(
@@ -563,15 +568,53 @@ _REWRITTEN: Final = (
     ("pass_id", "String"),
     ("judged_version", "UInt64"),
 )
-_AT: Final = {column: n for n, (column, _type) in enumerate(_REWRITTEN, 1)}
-# `v` is the edge's tuple, picked in the inner read beside `i`, so {vals} is bound once.
-_VALS_ROW: Final = (
-    f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in _REWRITTEN)}))}}, i) AS v"
+# The lineage columns, which a rewrite takes from the caller's edge only once every live
+# server keeps one record per mined decision: before then the stored head keeps them, as
+# an older build's rewrite does, so a placed edge's said time and speaker survive a
+# re-mine made while the gate is closed.
+_LINEAGE: Final = (
+    ("said_at", "Nullable(DateTime64(3, 'UTC'))"),
+    ("speaker", "String"),
+    ("speaker_keys", "Array(String)"),
+    ("scope", "String"),
 )
-_REWRITE_VALUES: Final = {
-    **{column: f"tupleElement(v, {n})" for column, n in _AT.items()},
-    "changed_at": f"if(state != tupleElement(v, {_AT['state']}), now64(3), changed_at)",
-    "version": "version + 1",
+# What an edge supports: the versions and its stance. A placement's rewrite writes the
+# caller's. Any other keeps the stored head's when the head names the caller's row, since
+# a re-mine keeps what its edge supports, which only a placement or a version write's pin
+# (`pin_edges`) sets; over an earlier incarnation's edge it writes the caller's, as that
+# edge's versions and stance are of a row that is gone.
+_SUPPORT: Final = (("record_ids", "Array(String)"), ("stance", "String"))
+
+
+def _values_rewrite(columns: Sequence[tuple[str, str]], *, placed: bool) -> str:
+    """The rewrite of each head from its edge's tuple of `columns` in {vals}; without
+    `placed`, a head naming the edge's row keeps what it supports (`_SUPPORT`). `v` is the
+    edge's tuple, picked in the inner read beside `i`, so {vals} is bound once."""
+    at = {column: n for n, (column, _type) in enumerate(columns, 1)}
+    row = f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in columns)}))}}, i) AS v"
+    values = {column: f"tupleElement(v, {n})" for column, n in at.items()}
+    if not placed:
+        own = f"memory_id = {values['memory_id']}"
+        values |= {column: f"if({own}, {column}, {values[column]})" for column, _ in _SUPPORT}
+    values |= {
+        "changed_at": f"if(state != {values['state']}, now64(3), changed_at)",
+        "version": "version + 1",
+    }
+    return _rewrite_sql(values, row=row)
+
+
+# What a rewrite takes from the caller's edge: `plain`, the columns every build writes;
+# `lineage`, those and the lineage columns; `placed`, those and what the edge supports,
+# which every form binds (`_SUPPORT`).
+RewriteForm = Literal["plain", "lineage", "placed"]
+_REWRITE_COLUMNS: Final[Mapping[RewriteForm, tuple[tuple[str, str], ...]]] = {
+    "plain": _REWRITTEN + _SUPPORT,
+    "lineage": _REWRITTEN + _LINEAGE + _SUPPORT,
+    "placed": _REWRITTEN + _LINEAGE + _SUPPORT,
+}
+_REWRITES: Final = {
+    form: _values_rewrite(columns, placed=form == "placed")
+    for form, columns in _REWRITE_COLUMNS.items()
 }
 _REWRITE_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, memory_id, state, cause, doc_revision,
     pass_id
@@ -579,10 +622,10 @@ _REWRITE_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, memory_id, state, cau
     WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
 
 
-def _rewritten(edge: LineageEdge) -> tuple[Any, ...]:
-    """The edge's values in `_REWRITTEN`'s order, as stored."""
+def _rewritten(edge: LineageEdge, columns: Sequence[tuple[str, str]]) -> tuple[Any, ...]:
+    """The edge's values of `columns`, in their order, as stored."""
     row = _row(edge, 0)
-    return tuple(row[column] for column, _type in _REWRITTEN)
+    return tuple(row[column] for column, _type in columns)
 
 
 def _rewrite_widths(item: tuple[LineageEdge, int, tuple[Any, ...]]) -> tuple[int, int, int]:
@@ -596,22 +639,30 @@ def _rewrite_widths(item: tuple[LineageEdge, int, tuple[Any, ...]]) -> tuple[int
 
 
 async def rewrite_edges(
-    pairs: Sequence[tuple[LineageEdge, int]], *, ch: _CHClient | None = None
+    pairs: Sequence[tuple[LineageEdge, int]],
+    *,
+    form: RewriteForm = "plain",
+    ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
     """Rewrite the stored edge at each edge's own address with the edge's values (a fresh
     memory id, quotes, revision, section, state), at `over` + 1, only while its head is
-    still at `over`: one INSERT ... SELECT and one read-back per slice. Answers the edges
-    whose rewrite did not land: the head moved since its read (an erasure stamp, or
-    another writer's rewrite). The address is the sort key and is never rewritten: an
-    edge at another address is another row."""
+    still at `over`: one INSERT ... SELECT and one read-back per slice. The `lineage` form
+    (every live server keeps one record per mined decision) also writes the edge's said
+    time, speaker, person keys and scope, which the stored head keeps otherwise; the
+    `placed` form (a placement's edge, made only then) writes those and the versions the
+    edge supports and its stance, which another form writes only over an earlier
+    incarnation's edge (a head naming another row). Answers the edges whose rewrite did
+    not land: the head moved since its read (an erasure stamp, or another writer's
+    rewrite). The address is the sort key and is never rewritten: an edge at another
+    address is another row."""
     if not pairs:
         return []
     if any(over <= 0 for _edge, over in pairs):
         raise ValueError("a rewrite names the version it lands over")
     org = _one_org([e for e, _over in pairs])
     client = ch or _default_client()
-    sql = _rewrite_sql(_REWRITE_VALUES, row=_VALS_ROW)
-    items = [(e, over, _rewritten(e)) for e, over in pairs]
+    columns, sql = _REWRITE_COLUMNS[form], _REWRITES[form]
+    items = [(e, over, _rewritten(e, columns)) for e, over in pairs]
     missed: list[LineageEdge] = []
     for part in ch_params.chunks_multi(items, widths=_rewrite_widths):
         keys = [edge_key(e) for e, _over, _values in part]
@@ -765,26 +816,92 @@ async def unstamped(
     return sum(1 for e in edges if _unstamped(e, record_ids, active_id, "") is not None)
 
 
+_FOLDED: Final = {**_NO_TEXT, "stance": "'folded'", "version": "version + 1"}
+_PINNED: Final = {"record_ids": "{rids:Array(String)}", "version": "version + 1"}
+_HEAD_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, stance, record_ids
+    FROM loom.decision_sources FINAL
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
+
+
+async def _rewrite_heads(
+    org: str,
+    edges: Sequence[LineageEdge],
+    replaced: Mapping[str, str],
+    landed: Callable[[Mapping[str, Any]], bool],
+    ch: _CHClient | None,
+    **params: Any,
+) -> list[LineageEdge]:
+    """Rewrite each edge's stored head with `replaced` at its read version + 1, its state
+    and address kept, only while that head is still at the version read. Answers the
+    edges whose head reads back at that version and `landed`: one rewritten since its
+    read is left for the next call."""
+    if not edges:
+        return []
+    _read_copies(edges)
+    client = ch or _default_client()
+    sql = _rewrite_sql(replaced)
+    out: list[LineageEdge] = []
+    for part in ch_params.chunks_multi(list(edges), widths=_drop_widths):
+        keys = [edge_key(e) for e in part]
+        bound = {"org": org, "keys": keys, "vers": [e.version for e in part], **params}
+        with own_write_reads():
+            await client.execute(sql, bound)
+            back = await client.query_all(_HEAD_BACK, {"org": org, "keys": keys})
+        heads = {_key_of(r): r for r in back}
+        for e in part:
+            head = heads.get(edge_key(e))
+            if head is not None and int(head["version"]) == e.version + 1 and landed(head):
+                out.append(e)
+    return out
+
+
+async def fold_edges(
+    org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
+) -> list[LineageEdge]:
+    """Fold each edge in place: no quotes, check flags, speaker or person keys and stance
+    `folded`, over its read version. Answers the edges folded, read back."""
+    return await _rewrite_heads(org, edges, _FOLDED, lambda h: str(h["stance"]) == "folded", ch)
+
+
+async def pin_edges(
+    org: str, edges: Sequence[LineageEdge], record_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Name `record_id` as the one version each edge supports, on those of `edges` that
+    name none (they support the key's active version, which a new version is about to
+    replace), each over its read version. Answers how many were pinned, read back."""
+    pinned = await _rewrite_heads(
+        org,
+        [e for e in edges if not e.record_ids],
+        _PINNED,
+        lambda h: [str(i) for i in h["record_ids"]] == [record_id],
+        ch,
+        rids=[record_id],
+    )
+    return len(pinned)
+
+
 def _drop_widths(edge: LineageEdge) -> tuple[int, int]:
     return ch_params.rendered_width(edge_key(edge)), ch_params.rendered_width(edge.version)
 
 
 async def drop_edges(
-    org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
+    org: str, edges: Sequence[LineageEdge], *, wait: bool = False, ch: _CHClient | None = None
 ) -> list[LineageEdge]:
     """Delete the given `live` edges (others are left), each at the version read and every
     older one, by its full sort key and no state: an older `kept` version cannot surface
     under FINAL, and a version written since the read (an erasure stamp) stays. A live
     edge read with its erasure stamp is left too: the stamp is the mark the cascade
     purges the key's versions by. Callers pass own edges: an earlier edge is the record
-    of its incarnation. Answers the live, unstamped edges it asked to delete, whether or
-    not a row was still there."""
+    of its incarnation. Without `wait` the delete applies after the call returns, and a
+    read until then still finds the edges; with it the call returns once it applied, for
+    a caller whose next reader decides on the edges that remain. Answers the live,
+    unstamped edges it asked to delete, whether or not a row was still there."""
     _read_copies(edges)
     live = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
     with governance_journal.not_journalled("store.derived"):
         for part in ch_params.chunks_multi(live, widths=_drop_widths):
             await (ch or _default_client()).execute(
-                f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 0",
+                f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = {2 if wait else 0}",
                 {
                     "org": org,
                     "keys": [edge_key(e) for e in part],
@@ -1334,6 +1451,7 @@ __all__ = [
     "Candidate",
     "CandidateEdge",
     "LastVersion",
+    "RewriteForm",
     "candidates",
     "cascade_counts",
     "clock",

@@ -1,0 +1,8 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- extractor keeps one record per mined decision (DECISION_VERSIONS_MIGRATION in
+-- server/memory/domain/decision_versions.py). Such a build adds a restating document as
+-- an edge, writes a change as a version by said time or a proposal, and marks a thread's
+-- origin `email` or `issue`. An older build revises the row in place from any one of its
+-- sources, deletes it when one source stops stating it, and does not list those two
+-- origins on its reads, so the extractor places a candidate and widens an origin only once
+-- every live process runs this version (machines.fleet_at).

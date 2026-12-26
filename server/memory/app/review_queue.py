@@ -1,6 +1,7 @@
-"""decision.review_queue: the meeting and chat decisions of a namespace that wait for a
-person, newest meeting or conversation first, and with `marked_wrong` the decisions whose
-mark stands, newest mark first (docs/features/tasks-and-decisions.md, "Review queue").
+"""decision.review_queue: the decisions of a namespace mined from a meeting, a chat, an
+email thread or an issue thread that wait for a person, newest discussion first, and with
+`marked_wrong` the decisions whose mark stands, newest mark first
+(docs/features/tasks-and-decisions.md, "Review queue").
 
 A narrow key page orders, filters, counts and pages one row per decision
 (`server/memory/store/review_queue.py`): S-Q1 judges "waits for a person" by the
@@ -69,6 +70,7 @@ from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
 from server.memory.domain.decision_people import People, PeopleAddresses, read_people
 from server.memory.domain.lineage import (
+    DISCUSSION_ORIGINS,
     EXTRACTOR_AGENT,
     LineageEdge,
     MemoryKey,
@@ -78,7 +80,6 @@ from server.memory.domain.lineage import (
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import (
-    DISCUSSION_ORIGINS,
     HASHED_ACTIONS,
     SENSITIVE,
     Confirmation,

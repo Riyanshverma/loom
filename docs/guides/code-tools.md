@@ -142,6 +142,12 @@ can take precedence over a broader filename when the opening repeats the phrase
 and the file ranks first in text search. A question about two declarations can
 match one by name and the other by the words in its name.
 
+A single name cannot settle an exclusion or a separate follow-up.
+A preview can support a question with one condition when its opening
+matches the action and a word specific to the condition. A name such
+as `Query.when` in a definition question still names a method. The preview
+keeps its evidence in every case.
+
 For a topic such as `read frame`, the host can suggest a Go package function
 such as `ReadFrame` or a TypeScript module function such as `readFrame`. The
 function name must match two distinct words in the topic. The host checks the
@@ -205,8 +211,16 @@ whole code namespace.
 The SDK requests `code.files` with `include_declarations=true` and up to
 500 files. An incomplete or stale listing returns `None`. An empty tuple
 means the commit differs or the catalog could not settle the question.
-A name can identify an implementation file, two named endpoints can
-identify two files, and a topic can match a module and its declarations.
+A name can identify an implementation file. A question such as
+“Where is `read_frame` defined?” uses the same local lookup as
+`read_frame`. The name must contain a capital letter or underscore or
+be qualified, and all matching declarations must belong to one file.
+A question that asks for an implementation also requires every match
+to be a function. A declaration alone can point to an interface that
+another file implements. A condition or follow-up in the question
+rules out this shortcut.
+Two named endpoints can identify two files. A topic can match a
+module and its declarations.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.

@@ -1443,25 +1443,75 @@ async def test_a_pointer_to_a_drifted_item_answers_item_changed_naming_it(
     assert linked.of("label", "c2", ANA) == []
 
 
+def _pointing(target: str) -> dict[str, Any]:
+    """A decision with a pointer to `target`, the meeting s1 or the plain document d3."""
+    span = {"turn": 1, "start": 0, "end": 5} if target == "s1" else {"start": 2, "end": 9}
+    return _decision(same_as=[{"item_id": target, "span": span}])
+
+
+@pytest.mark.parametrize("action", ["label", "adjudicate"])
+@pytest.mark.parametrize("target", ["d3", "s1"], ids=["plain document", "meeting"])
+async def test_a_pointer_to_a_gone_item_answers_item_changed_naming_it(
+    linked: World, target: str, action: str
+) -> None:
+    """The plain document d3 or the meeting s1 is gone, so no read serves it: a pointer to
+    it is refused as changed, naming it, not checked against no text (d3) nor accepted by
+    its pinned turn map (s1) to count in no figure for good."""
+    who = ANA
+    if action == "adjudicate":  # Ana's and Bo's labels of c2 name other owners
+        await _call(BO, "claim")
+        await _call(ANA, "label", item_id="c2", decisions=[_decision()])
+        await _call(BO, "label", item_id="c2", decisions=[_decision(owner={"turn": 1})])
+        await _call(CY, "claim")
+        who = CY
+    del linked.live[(NS, f"doc://{target}")]
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(who, action, item_id="c2", decisions=[_pointing(target)])
+    assert (e.value.extra["reason"], e.value.extra["items"]) == ("item_changed", [target])
+    assert linked.of("adjudication") == []
+    assert [r["labeller"] for r in linked.of("label", "c2")] == ([] if who == ANA else [ANA, BO])
+
+
+def test_the_refusal_of_a_pointer_to_a_gone_item_serves_its_items(
+    linked: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from server.main import app as server
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    del linked.live[(NS, "doc://d3")]
+    body = {
+        "org": ORG,
+        "namespace": NS,
+        "action": "label",
+        "item_id": "c2",
+        "decisions": [_pointing("d3")],
+        "revisions": linked.pinned("c2", "d3"),
+    }
+    r = TestClient(server, base_url="http://localhost").post(
+        "/v1/knowledge.suites.decision_label", json=body
+    )
+    assert r.status_code == 409, r.text
+    assert (r.json()["detail"]["reason"], r.json()["detail"]["items"]) == ("item_changed", ["d3"])
+
+
 async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> None:
-    """A hidden passage stands between the two places the plain document names Ana. Ana
-    marks the owner at the first, Bo at the second, each by where the served text,
-    without the passage, holds it."""
+    """A hidden passage stands between the two places the plain document names Ana. A
+    span counts the served text, without the passage: one to its end is checked in, one
+    past it refused. Ana marks the owner at the first place, Bo at the second, each where
+    the served text holds it, so the stored text holds the passage's "Cy," there."""
     stored = "Ana ships.\n\nCy, quietly.\n\nAna owns it."
     passage = "Cy, quietly."
     start = stored.index(passage)
     span = hidden_text.HiddenSpan(
         hidden_text.passage_sha256(passage), "vanish", "", start, start + len(passage)
     )
-    row = _item_row("i1")
-    world.add(row)
+    world.add(_item_row("i1"))
     world.texts[(NS, "doc://i1")] = stored
     world.hidden[(NS, "doc://i1")] = hidden_text.spans_json([span], checked=True)
     served = "Ana ships.\n\nAna owns it."
-    blanked = stored.replace("\n\nCy, quietly.", "\n\n" + " " * len(passage))
-    assert await strata_app.item_texts(ORG, [row]) == {
-        (NS, "doc://i1"): ds.ItemText(served, blanked)
-    }
     for who in (ANA, BO):
         await _call(who, "claim")
     past = {"ref": "d1", "support": [{"start": 0, "end": len(served) + 1}]}
@@ -1472,36 +1522,39 @@ async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> 
     ]
     for who, at in ((ANA, 0), (BO, served.rindex("Ana"))):
         owner = {"start": at, "end": at + 3}
-        decision = {"ref": "d1", "support": [{"start": 0, "end": 10}], "owner": owner}
+        decision = {"ref": "d1", "support": [{"start": 0, "end": len(served)}], "owner": owner}
         out = await _call(who, "label", item_id="i1", decisions=[decision])
     assert _states(out) == {"i1": "agreed"}
 
 
 async def test_a_name_in_a_turn_is_read_at_the_turn_maps_offsets(world: World) -> None:
-    """A hidden comment in Ana's turn comes before Bo's turn, where Ana marks the owner at
-    the first "Ana" and Bo at the second. The turn map's offsets index the stored text,
-    so both are read there, with the comment read as blanks."""
-    stored = "Ana: see <!-- draft --> plan\nBo: Ana owns it. Ana ships."
-    comment = "<!-- draft -->"
+    """Two chats store one text: a hidden comment in Ana's turn, which names Ana, comes
+    before Bo's turn. The turn map's offsets index the stored text, so a name is read
+    there, with the comment read as blanks. In i1 Ana marks the owner at the first "Ana"
+    of Bo's turn and Bo at the second: they agree. In i2 Ana marks the one in the comment,
+    which names no one, and Bo the first of Bo's turn: they disagree."""
+    stored = "Ana: see <!-- Ana --> plan\nBo: Ana owns it. Ana ships."
+    comment = "<!-- Ana -->"
     start = stored.index(comment)
     span = hidden_text.HiddenSpan(
         hidden_text.passage_sha256(comment), "markup_comment", "", start, start + len(comment)
     )
-    row = _item_row("i1", origin="chat")
-    world.add(row)
-    world.maps[(NS, "doc://i1", 3)] = _turn_map(_turn(1, "Ana", 0, 28), _turn(2, "Bo", 29, 56))
-    world.texts[(NS, "doc://i1")] = stored
-    world.hidden[(NS, "doc://i1")] = hidden_text.spans_json([span], checked=True)
-    (text,) = (await strata_app.item_texts(ORG, [row])).values()
-    assert comment not in text.served and comment not in text.blanked
-    assert text.blanked == stored.replace(comment, " " * len(comment))
+    world.add(_item_row("i1", origin="chat"), _item_row("i2", "i1", origin="chat"))
+    for item in ("i1", "i2"):
+        world.maps[(NS, f"doc://{item}", 3)] = _turn_map(
+            _turn(1, "Ana", 0, 26), _turn(2, "Bo", 27, 54)
+        )
+        world.texts[(NS, f"doc://{item}")] = stored
+        world.hidden[(NS, f"doc://{item}")] = hidden_text.spans_json([span], checked=True)
     for who in (ANA, BO):
         await _call(who, "claim")
-    for who, at in ((ANA, 4), (BO, 17)):
-        owner = {"turn": 2, "start": at, "end": at + 3}
-        decision = {"ref": "d1", "support": [{"turn": 2}], "owner": owner}
-        out = await _call(who, "label", item_id="i1", decisions=[decision])
-    assert _states(out) == {"i1": "agreed"}
+    marks = {"i1": ((ANA, 2, 4), (BO, 2, 17)), "i2": ((ANA, 1, start + 5), (BO, 2, 4))}
+    for item, owners in marks.items():
+        for who, turn, at in owners:
+            owner = {"turn": turn, "start": at, "end": at + 3}
+            decision = {"ref": "d1", "support": [{"turn": 2}], "owner": owner}
+            await _call(who, "label", item_id=item, decisions=[decision])
+    assert _states(await _call(ANA, "list")) == {"i1": "agreed", "i2": "needs_adjudication"}
 
 
 async def test_an_adjudication_needs_two_labels_that_disagree(linked: World) -> None:

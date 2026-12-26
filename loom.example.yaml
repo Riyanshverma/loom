@@ -6172,6 +6172,11 @@ settings:
   # restatement under another key (cosine only); the fetch caps at 500 rows. [live]
   # memory_decision_extract_restatement_top_k: 20
 
+  # Sources a mined decision keeps unfolded: past it, the first and latest by said time
+  # stay and the earliest restating sources in between fold (their quotes emptied in
+  # place). [live]
+  # memory_decision_lineage_max_sources: 50
+
   # --- fact-leg reads of memory_embeddings ---
 
   # Seconds a process caches its count of patch parts on loom.memory_embeddings

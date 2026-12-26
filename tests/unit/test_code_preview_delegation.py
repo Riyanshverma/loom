@@ -7,12 +7,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.code.app.search import pipeline, preview
 from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.extract.py_decorated_chunks import python_chunks
 from server.code.domain.index.question_kind import question_kind
 from server.code.domain.units import CodeUnit
+from server.core.errors import BACKEND_NOT_NOW
 
 _QUERY = "how does queued message delivery work"
 _DOC = (
@@ -427,3 +429,148 @@ async def test_preview_keeps_the_first_replacement_when_only_one_fits(queue_page
     result = await run(query=_QUEUE_QUESTION, token_budget=budget)
     assert [u.path for u in result.units] == [units[i].path for i in (0, 1, 3)]
     assert result.tokens_returned == first.tokens_returned <= budget
+
+
+def _indexed(unit):
+    return {
+        "chunk_id": unit.unit_id,
+        "path": unit.path,
+        "scope": unit.symbol,
+        "kind": unit.kind,
+        "start_line": unit.start_line,
+        "end_line": unit.end_line,
+        "content": unit.body,
+    }
+
+
+async def _projected(units, lookup, *, budget=0):
+    from server.code.app.search.state import CodeSearchResult
+
+    repo = SimpleNamespace(chunks_by_keys=lookup)
+    projected = [u.model_copy(update={"body": ""}) for u in units]
+    result = CodeSearchResult(preview_terms=frozenset({"message"}))
+    result.preview_model = "local"
+    await preview.serve_preview(repo, "org", "ns", result, projected, budget, paths_only=False)
+    assert all(not u.body for u in projected + result.units)
+    return result
+
+
+async def test_projected_wrapper_checks_only_the_matching_pair_and_owner(page):
+    units, _ = page
+    needed = [units[i] for i in (0, 1, 3)]
+    lookup = AsyncMock(return_value=[_indexed(u) for u in reversed(needed)])
+    result = await _projected(units, lookup)
+    assert [u.unit_id for u in result.units] == ["sender", "queue", "payload"]
+    assert result.retrieval_work["preview_delegates"] == 1
+    lookup.assert_awaited_once()
+    org, ns, model, keys = lookup.await_args.args
+    assert (org, ns, model) == ("org", "ns", "local")
+    assert sorted(keys) == sorted((u.path, u.unit_id) for u in needed)
+
+
+@pytest.mark.parametrize("case", ["no_pair", "package", "owner", "vector", "tests", "budget"])
+async def test_no_lookup_without_a_viable_wrapper_and_another_owner(page, case):
+    units, _ = page
+    if case == "no_pair":
+        units[1].symbol = "src.public::receive"
+    elif case == "package":
+        units[1].symbol = "external.client::send"
+    elif case == "owner":
+        units[3].symbol = "src.other::Unrelated::run"
+    elif case == "vector":
+        units[0].via = "vector"
+    elif case == "tests":
+        units[1].path = "src/tests/client.py"
+    lookup = AsyncMock(return_value=[])
+    result = await _projected(units, lookup, budget=1 if case == "budget" else 0)
+    assert [u.unit_id for u in result.units] == (
+        [] if case == "budget" else ["sender", "public", "queue"]
+    )
+    lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"chunk_id": "old"},
+        {"path": "other.py"},
+        {"scope": "moved::send"},
+        {"kind": "other"},
+        {"start_line": 9},
+        {"end_line": 91},
+        {"content": ""},
+        {"content": "def send(): pass"},
+        "missing",
+        "duplicate",
+        "no_owner",
+    ],
+)
+async def test_changed_indexed_evidence_cannot_move_a_wrapper(page, change):
+    units, _ = page
+    rows = [_indexed(units[i]) for i in (0, 1, 3)]
+    if change == "missing":
+        del rows[1]
+    elif change == "duplicate":
+        rows.append(dict(rows[0]))
+    elif change == "no_owner":
+        del rows[2]
+    else:
+        rows[1].update(change)
+    lookup = AsyncMock(return_value=rows)
+    result = await _projected(units, lookup)
+    lookup.assert_awaited_once()
+    assert [u.unit_id for u in result.units] == ["sender", "public", "queue"]
+    assert "preview_delegates" not in result.retrieval_work
+
+
+async def test_loaded_chunk_ids_are_compared_as_the_same_strings_used_for_ranking(page):
+    from uuid import UUID
+
+    units, _ = page
+    for i, unit in enumerate(units):
+        unit.unit_id = str(UUID(int=i + 1))
+    rows = [_indexed(units[i]) for i in (0, 1, 3)]
+    for row in rows:
+        row["chunk_id"] = UUID(row["chunk_id"])
+    lookup = AsyncMock(return_value=rows)
+    result = await _projected(units, lookup)
+    assert [u.unit_id for u in result.units] == [units[i].unit_id for i in (0, 2, 3)]
+    assert result.retrieval_work["preview_delegates"] == 1
+
+
+async def test_indexed_wrapper_lookup_cannot_hide_a_refusal(page):
+    units, _ = page
+    lookup = AsyncMock(side_effect=PermissionError("missing grant"))
+    with pytest.raises(PermissionError, match="missing grant"):
+        await _projected(units, lookup)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("transient read failure"),
+        ConnectionError("no answer"),
+        *(kind("busy") for kind in BACKEND_NOT_NOW),
+        DatabaseError("Code: 202. DB::Exception: Too many simultaneous queries."),
+    ],
+)
+async def test_a_failed_optional_read_keeps_the_ranking(page, error, monkeypatch):
+    from unittest.mock import Mock
+
+    from server.code.app.search import preview_delegation
+
+    units, _ = page
+    partial = Mock()
+    monkeypatch.setattr(preview_delegation.degradations, "partial", partial)
+    result = await _projected(units, AsyncMock(side_effect=error))
+    assert [u.unit_id for u in result.units] == ["sender", "public", "queue"]
+    assert "preview_delegates" not in result.retrieval_work
+    partial.assert_called_once_with("code_index", "preview_delegation_unavailable", error)
+
+
+@pytest.mark.parametrize("code", [62, 497])
+async def test_a_refused_statement_is_not_an_unavailable_backend(page, code):
+    units, _ = page
+    error = DatabaseError(f"Code: {code}. DB::Exception: Refused.")
+    with pytest.raises(DatabaseError, match="Refused"):
+        await _projected(units, AsyncMock(side_effect=error))

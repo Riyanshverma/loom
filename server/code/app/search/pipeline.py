@@ -198,8 +198,7 @@ async def search(
         abstain_threshold=abstain_threshold,
         confident_similarity=confident_similarity,
     )
-    # The units are this namespace's code, judged by it: a search over several namespaces
-    # or for a bound index (memory.ask's code grounding) is made for another namespace.
+    # Judge each namespace's code under its own endpoint policy, even in a fan-out.
     with endpoint_posture.carrying([(org, ns)]):
         ranked = await _rank_units(
             repo,
@@ -218,6 +217,7 @@ async def search(
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
+            preview=preview and not track_path,
         )
         ranked = await _order_window(
             repo,

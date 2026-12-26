@@ -466,7 +466,8 @@ class MemoryGetOutput(
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] | None = None
     # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people in the Slack conversation the decision was mined from.
+    # attendees or of the people of the chat, email thread or issue thread the decision was
+    # mined from.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -1910,7 +1911,8 @@ class MemoryGetByIdOutput(
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] | None = None
     # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people in the Slack conversation the decision was mined from.
+    # attendees or of the people of the chat, email thread or issue thread the decision was
+    # mined from.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.

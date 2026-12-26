@@ -37,6 +37,7 @@ from server.auth.fail_closed import (
     marks_unverified,
     note_answered_unverified,
     note_unreadable,
+    noting_failures,
     reset,
     unreadable,
 )
@@ -2217,10 +2218,12 @@ async def _lookup_grant(org: str, namespace: str, subject: str) -> Role | None:
     A service account with no grant of its own reads through its creator's
     when its row says it inherits (`service_accounts.inheriting_creator`) —
     the rule every namespace listing applies, so the gate admits exactly
-    what the listings include.
+    what the listings include. An own grant that could not be read is not
+    one the account lacks: its creator's is not read, and the answer is
+    None with the failure noted.
     """
-    role = await grant_role_for(org, namespace, subject)
-    if role is None:
+    role, unread = await noting_failures(grant_role_for(org, namespace, subject))
+    if role is None and not unread:
         from server.auth.service_accounts import inheriting_creator
 
         creator = await inheriting_creator(org, subject)

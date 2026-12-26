@@ -64,14 +64,14 @@ INSERT INTO loom.memory_records
 SELECT
     record_id, org, namespace, schema_id, schema_name, memory_key,
     memory_id, identity_agent, user_id, session_id, tupleElement(v, 1) AS new_json,
-    tupleElement(v, 2) AS new_status, valid_at, tupleElement(v, 3) AS new_valid_to,
-    {{ver:UInt64}} AS new_version, created_at, {{now:DateTime}} AS new_updated_at,
-    tupleElement(v, 4) AS new_tombstoned_at, input_namespaces, label_set_id,
-    reach_removed, derived_from_run, source_class
+    tupleElement(v, 2) AS new_status, tupleElement(v, 5) AS new_valid_at,
+    tupleElement(v, 3) AS new_valid_to, {{ver:UInt64}} AS new_version, created_at,
+    {{now:DateTime}} AS new_updated_at, tupleElement(v, 4) AS new_tombstoned_at,
+    input_namespaces, label_set_id, reach_removed, derived_from_run, source_class
 FROM (
     SELECT *, indexOf({{ids:Array(UUID)}}, record_id) AS i,
-      arrayElement({{vals:Array(Tuple(String, String, Nullable(DateTime), Nullable(DateTime)))}},
-        i) AS v,
+      arrayElement({{vals:Array(Tuple(String, String, Nullable(DateTime), Nullable(DateTime),
+        Nullable(DateTime)))}}, i) AS v,
       version = arrayElement({{vers:Array(UInt64)}}, i) AS as_read,
       countIf(as_read) OVER () AS held
     FROM loom.memory_records FINAL
@@ -137,6 +137,7 @@ class Restamp(NamedTuple):
     status: str
     valid_to: datetime | None
     tombstoned_at: datetime | None
+    valid_at: datetime | None
 
 
 class StoredRecord(NamedTuple):

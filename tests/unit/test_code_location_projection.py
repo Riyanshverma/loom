@@ -69,7 +69,7 @@ def scans(monkeypatch):
 @pytest.mark.parametrize(
     ("mode", "rerank", "compact_lexical", "compact_vector"),
     [
-        ("preview", "none", False, True),
+        ("preview", "none", True, True),
         ("paths", "none", True, True),
         ("preview", "", False, False),
         ("auto", "none", False, False),
@@ -124,7 +124,9 @@ async def test_preview_checks_the_original_question_when_search_uses_report_pros
     scans, monkeypatch
 ):
     monkeypatch.setattr("server.code.app.search.pipeline._search_text", lambda *_: "public API")
-    _, lexical, vector = await scans(query="message dispatch", report="how queues work")
+    _, lexical, vector = await scans(
+        query="message dispatch", report="how queues work", deadline_ms=60_000
+    )
     assert not lexical and vector
 
 
@@ -169,3 +171,14 @@ async def test_location_projection_changes_only_the_selected_columns(leg):
     assert "content" in full.args[0] and "content" not in lean.args[0]
     assert "symbol_ids" in lean.args[0] and "context_description" not in lean.args[0]
     assert full.args[0].split("FROM", 1)[1] == lean.args[0].split("FROM", 1)[1]
+
+
+async def test_deadline_keeps_a_single_source_read_for_a_possible_wrapper(scans):
+    _, lexical, vector = await scans(deadline_ms=60_000)
+    assert not lexical and vector
+
+
+async def test_a_plain_preview_can_choose_a_wrapper_without_transferring_the_whole_pool(scans):
+    res, lexical, vector = await scans(top_k=4, query="how does queued message delivery work")
+    assert lexical and vector
+    assert [unit.unit_id for unit in res.units] == ["a"]

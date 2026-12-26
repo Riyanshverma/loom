@@ -1563,7 +1563,8 @@ def _wanted(f: speaker_decisions.FoundDecision, include_naming: bool) -> bool:
     """Whether a decision one page found goes whole where that page alone judges it (a
     decision with no record version, the hold release, a decision mined from a held
     document): its current version quotes the person there, or, when asked, it names
-    them. One only an earlier version or a pending proposal quotes is never purged."""
+    them. One only an earlier version or a proposal quotes is never purged: a mining of a
+    held document keeps it and changes it (`_keep_quoting`)."""
     return f.quoting or (include_naming and f.naming)
 
 
@@ -1815,26 +1816,29 @@ async def _kept_pages(run: SpeakerRun) -> AsyncIterator[_KeptPage]:
             yield ns, kept, cleared
 
 
-async def _keep(run: SpeakerRun, kept: Kept, pkeys: frozenset[str]) -> None:
-    """One recorded kept decision changed: its records rewritten once (the scrubbed
+async def _keep(org: str, actor: str, kept: Kept, pkeys: frozenset[str]) -> None:
+    """One kept decision changed by `actor`: its records rewritten once (the scrubbed
     versions emptied, the person's keys out of every record holding them), then its
-    scrubbed versions' edges and memory versions, its proposals, and its row's people
-    tags. A record rewrite that leaves a record raises before the rest, and a scrub that
-    leaves an edge or a memory version (the row's live head) raises after the others: the
-    next run builds them again from storage."""
+    scrubbed versions' edges and memory versions, its proposals with their edges, and its
+    row's people tags. A record rewrite that leaves a record raises before the rest, and a
+    scrub that leaves an edge or a memory version (the row's live head) raises after the
+    others: the next run builds them again from storage."""
     k = kept.key
     matched = pkeys if kept.clear else frozenset()
-    if await speaker_decisions.restamp_kept(run.org, k, kept.scrub, person_keys=matched):
+    if await speaker_decisions.restamp_kept(org, k, kept.scrub, person_keys=matched):
         raise SpeakerPurgeIncomplete(
             f"a record of decision {k[4]} in {k[0]} changed; the erasure retries"
         )
-    if await speaker_decisions.scrub_versions(run.org, k, kept.scrub, redacted_by=run.actor):
+    if await speaker_decisions.scrub_versions(org, k, kept.scrub, redacted_by=actor):
         raise SpeakerPurgeIncomplete(
             f"a quote or memory version of decision {k[4]} in {k[0]} is left; the erasure retries"
         )
-    await speaker_decisions.delete_proposals(run.org, k, kept.proposals)
+    if await speaker_decisions.delete_proposals(org, k, kept.proposals):
+        raise SpeakerPurgeIncomplete(
+            f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
+        )
     if kept.clear:
-        await speaker_decisions.clear_people(run.org, k, pkeys)
+        await speaker_decisions.clear_people(org, k, pkeys)
 
 
 async def _keep_recorded(run: SpeakerRun, pkeys: frozenset[str]) -> tuple[set[str], Counter[str]]:
@@ -1844,7 +1848,7 @@ async def _keep_recorded(run: SpeakerRun, pkeys: frozenset[str]) -> tuple[set[st
     removed: Counter[str] = Counter()
     async for ns, kept, cleared in _kept_pages(run):
         for item in (*kept, *cleared):
-            await _keep(run, item, pkeys)
+            await _keep(run.org, run.actor, item, pkeys)
         if kept or cleared:
             changed.add(ns)
         removed[ns] += len(kept)
@@ -2342,7 +2346,7 @@ async def _purge_found(
         left.update(await speaker_decisions.purge(run.org, sorted(late), erasure_id=run.erasure_id))
     for k in kept:
         if k.key not in left:
-            await _keep(run, k, pkeys)
+            await _keep(run.org, run.actor, k, pkeys)
     await drop_answer_caches(run.org, {ns, *(k[0] for k in late), *(k.key[0] for k in kept)})
 
 
@@ -3252,14 +3256,18 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     """The decisions just mined from a held turn-mapped document (a meeting, a chat or a
     page whose map names its blocks' authors) that quote a person an entry of the namespace
     keeps out, judged at its head by the entry's match there, and in each version below it a
-    decision cites as the release judges them (`_in_reach`, not a mirror's): memory is not
-    held, so they go now. Their keys are written on the document's wait row first, and the
-    keys that row names already, which an earlier purge left unconfirmed and no read finds
-    again, are purged with them. SpeakerPurgeIncomplete when a key is still unconfirmed: the
-    mining try fails, and the next one, or the release, purges the row's keys again. 0, with
-    one keyed read, in a namespace with no entry; 0 for a head that is absent, deleted or
-    not turn-mapped, also when the entries cannot be read (SuppressionUnreadable only for a
-    turn-mapped head)."""
+    decision cites as the release judges them (`_judged_at_head`, not a mirror's): memory is
+    not held, so they go now. Those whose current version quotes the person are purged
+    (`_reached`): their keys are written on the document's wait row first, and the keys
+    that row names already, which an earlier purge left unconfirmed and no read finds
+    again, are purged with them. Those only an earlier version or a proposal of which
+    quotes them (a change the mining placed onto another document's decision) are kept,
+    those versions scrubbed and those proposals deleted (`_keep_quoting`).
+    SpeakerPurgeIncomplete when a key is still unconfirmed or a kept decision's change is
+    left: the mining try fails, and the next one tries again, as the release does for the
+    row's keys. Answers the keys purged: 0, with one keyed read, in a namespace with no
+    entry; 0 for a head that is absent, deleted or not turn-mapped, also when the entries
+    cannot be read (SuppressionUnreadable only for a turn-mapped head)."""
     try:
         sup = await suppression.suppressor(org, namespace)
     except suppression.SuppressionUnreadable:
@@ -3273,7 +3281,9 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
         return 0
     address = address_sha256(source_uri)
     hold_ids: tuple[int, ...] | None = None
-    found: list[tuple[SuppressionEntry, set[MemoryKey], int]] = []
+    # Each entry with the keys it purges, those it keeps changed (`_quoting_earlier`) and
+    # the person's turns.
+    found: list[tuple[SuppressionEntry, set[MemoryKey], dict[MemoryKey, frozenset[str]], int]] = []
     for hit in sup.hits(_item(d)):
         m = match_turn_map(hit.person, d.turn_map, d.text, selected=hit.selected_for(address))
         if not m.turn_ids:
@@ -3291,11 +3301,12 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             return 0
         se = await speaker_entries.entry(org, namespace, hit.entry_id)
         if se is not None:
-            reach = await _in_reach(org, namespace, d, m, se, mirror=False)
-            found.append((se, reach, len(m.turn_ids)))
+            judged = await _judged_at_head(org, namespace, d, m, se, mirror=False)
+            reach = _reached(se, judged)
+            found.append((se, reach, _quoting_earlier(se, judged, reach), len(m.turn_ids)))
     keys: set[MemoryKey] = set()
     left: set[MemoryKey] = set()
-    for se, mine, turns in found:
+    for se, mine, _quoting, turns in found:
         recorded = await hold_waits.waiting_decision_keys(org, namespace, se.erasure_id, source_uri)
         if mine:
             await hold_waits.record_waits(
@@ -3316,25 +3327,76 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
                 await speaker_decisions.purge(org, sorted(wanted), erasure_id=se.erasure_id)
             )
             keys |= wanted
-    if keys:
-        await drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+    changed: set[str] = set()
+    for se, _mine, quoting, _turns in found:
+        changed |= await _keep_quoting(org, se, {k: q for k, q in quoting.items() if k not in keys})
+    if keys or changed:
+        await drop_answer_caches(org, {namespace, *(k[0] for k in keys), *changed})
     if left:
         raise SpeakerPurgeIncomplete(f"{len(left)} decisions wait for a purge to finish")
     return len(keys)
 
 
+def _quoting_earlier(
+    se: SuppressionEntry,
+    judged: Sequence[speaker_decisions.FoundDecision],
+    reach: Collection[MemoryKey],
+) -> dict[MemoryKey, frozenset[str]]:
+    """The decisions of `judged` in the entry's reach that it does not purge (`reach`) but
+    of which a version or a proposal quotes the person, each with those ids."""
+    return {
+        f.key: f.quoted
+        for f in judged
+        if f.versioned and f.quoted and f.key not in reach and se.reaches(f.key[0])
+    }
+
+
+async def _keep_quoting(
+    org: str, se: SuppressionEntry, quoted: Mapping[MemoryKey, frozenset[str]]
+) -> set[str]:
+    """The decisions of `quoted` (key -> the ids of its versions and proposals quoting the
+    person the entry keeps out) judged over every version and proposal, and each the
+    erasure keeps changed as `speaker.decisions` changes one (`_keep`): its earlier
+    versions quoting the person scrubbed and its proposals quoting them deleted. One
+    judged to purge since the read is the next mining's, which finds it again. Answers
+    the namespaces changed."""
+    if not quoted:
+        return set()
+    judged = await speaker_decisions.judge_keys(
+        org,
+        quoted,
+        speaker_decisions.quoted_in(quoted),
+        person_keys=(),
+        needles=se.person.needles,
+    )
+    include_naming = bool(se.include_naming_decisions)
+    changed: set[str] = set()
+    for k, j in sorted(judged.items()):
+        if j.purged(include_naming) or not (j.scrub or j.proposals):
+            continue
+        kept = Kept(k, j.scrub, j.proposals)
+        await _keep(org, speaker_text.SPEAKER_ERASURE_ACTOR, kept, frozenset())
+        changed.add(k[0])
+    return changed
+
+
 async def _in_reach(
     org: str, namespace: str, d: LoadedDoc, m: DocMatch, se: SuppressionEntry, *, mirror: bool
 ) -> set[MemoryKey]:
-    """The decisions mined from `d` that the entry's erasure purges (`_reached`): judged
-    by `m`, the person's turns at the head, and by their turns in the map of each version
-    below it a decision cites (`_entry_below_the_head`). One edge read. One only an
-    earlier version or a pending proposal quotes stays, unrecorded: only
-    `speaker.decisions` changes a kept decision. No writer stores a pending proposal or a
-    version that is not current when mined, so a decision just mined is judged by its
-    current version; a writer that stores either must record such a decision for the
-    erasure."""
-    judged = await _judged_decisions(
+    """The decisions mined from `d` that the entry's erasure purges (`_reached` of
+    `_judged_at_head`). One only an earlier version or a proposal quotes stays: the
+    mining that stored it changed it (`after_mined`), and `speaker.decisions` one stored
+    before the entry."""
+    return _reached(se, await _judged_at_head(org, namespace, d, m, se, mirror=mirror))
+
+
+async def _judged_at_head(
+    org: str, namespace: str, d: LoadedDoc, m: DocMatch, se: SuppressionEntry, *, mirror: bool
+) -> list[speaker_decisions.FoundDecision]:
+    """The decisions mined from `d` that quote or name the person the entry keeps out:
+    judged by `m`, the person's turns at the head, and by their turns in the map of each
+    version below it a decision cites (`_entry_below_the_head`). One edge read."""
+    return await _judged_decisions(
         org,
         namespace,
         se.person,
@@ -3342,7 +3404,6 @@ async def _in_reach(
         below={d.source_uri: d.row.revision},
         theirs=_entry_below_the_head(se, mirror),
     )
-    return _reached(se, judged)
 
 
 async def _headless_reach(

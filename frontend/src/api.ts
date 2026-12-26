@@ -770,9 +770,10 @@ export async function countMemories(id: Identity, opts: RequestOpts = {}): Promi
   return r.total ?? 0;
 }
 
-/** Where a decision came from: a meeting transcript, a Slack thread or channel-day, any
- *  other document, or `decision.record` by an agent or a person. */
-export type DecisionOrigin = "meeting" | "chat" | "document" | "recorded";
+/** Where a decision came from: a meeting transcript, a Slack thread or channel-day, an
+ *  email thread, an issue thread, any other document, or `decision.record` by an agent or
+ *  a person. */
+export type DecisionOrigin = "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
 
 /** A mined decision's outcome quote as the document holds it, with the turn it was said in
  *  (`QuoteOut`). Offsets count from the start of the turn's own recording file. */

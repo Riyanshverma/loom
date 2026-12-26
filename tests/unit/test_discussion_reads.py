@@ -66,7 +66,7 @@ async def test_document_origins_read_the_head_alone(monkeypatch):
         return heads
 
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
-    got = await discussion_reads.document_origins("acme", "team", list(heads))
+    got = await discussion_reads.document_origins("acme", "team", list(heads), widened=True)
     assert got == {
         "zoom://m": ("meeting", "meeting_transcript", T),
         "slack://t": ("chat", "slack_thread", T),

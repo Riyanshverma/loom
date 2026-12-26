@@ -37,7 +37,13 @@ from server.memory.api.models_decision import (
 )
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
-from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
+from server.memory.domain.lineage import (
+    DISCUSSION_ORIGINS,
+    EXTRACTOR_AGENT,
+    LineageEdge,
+    MemoryKey,
+    Quote,
+)
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
@@ -495,7 +501,15 @@ async def test_a_page_lists_the_waiting_rows_newest_first_with_its_counts(queue:
     assert (out.total, out.participant_items, out.older_total, out.next_cursor) == (2, 1, 0, "")
     (f, after, limit), *more = queue.queue_calls
     assert (after, limit, more) == (None, 20, [])
-    assert f.since == NOW - timedelta(days=30) and f.origins == ("meeting", "chat")
+    assert f.since == NOW - timedelta(days=30) and f.origins == DISCUSSION_ORIGINS
+
+
+@pytest.mark.parametrize("origin", ["email", "issue"])
+async def test_the_list_filters_to_the_decisions_of_one_kind_of_thread(
+    queue: _Queue, origin: str
+) -> None:
+    await _list(origin=origin)
+    assert {f.origins for f, _after, _limit in queue.queue_calls} == {(origin,)}
 
 
 async def test_each_row_says_to_validate_its_decision_as_a_lead(queue: _Queue) -> None:

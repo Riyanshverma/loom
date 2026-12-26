@@ -836,6 +836,7 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
 def _revision(key: str, version: int, *, agent: str = "writer", mid: str = "") -> dict[str, Any]:
     # As the citation read returns it: the id under `id`.
     return {
+        "namespace": "ns",
         "memory_key": key,
         "id": mid or _mid(key),
         "version": version,
@@ -1061,7 +1062,6 @@ async def test_a_row_is_cited_with_the_hash_of_the_value_memory_get_serves(
 ) -> None:
     # memory.get hashes the value it serves, decoded: an object from the JSON column, and
     # a string value, which is stored raw (not JSON).
-    ident = {"agent": "writer", "user_id": "-", "session_id": "-"}
     out, ch = await _run(
         monkeypatch,
         {
@@ -1069,8 +1069,8 @@ async def test_a_row_is_cited_with_the_hash_of_the_value_memory_get_serves(
             M_OVER: _value_rows(2, 900, ["a", "b"]),
             M_CITE: [_revision("a", 1), _revision("b", 1)],
             M_VALUE: [
-                {**ident, "memory_key": "a", "version": 1, "value": '{"b": 1}'},
-                {**ident, "memory_key": "b", "version": 1, "value": "Tuesdays."},
+                {**_revision("a", 1), "value": '{"b": 1}'},
+                {**_revision("b", 1), "value": "Tuesdays."},
             ],
         },
     )
@@ -1101,14 +1101,13 @@ async def test_a_value_over_the_hash_bound_is_cited_without_reading_it(
     assert not any(M_VALUE in sql for sql in ch.sqls)
     # A value exactly at the bound is hashed, and the value read carries the bound too.
     at = {**_revision("at", 1), "value_len": 100}
-    ident = {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "at"}
     out, ch = await _run(
         monkeypatch,
         {
             M_LIVE: _live(1, 1),
             M_OVER: _value_rows(1, 100, ["at"]),
             M_CITE: [at],
-            M_VALUE: [{**ident, "version": 1, "value": '"x"'}],
+            M_VALUE: [{**_revision("at", 1), "value": '"x"'}],
         },
     )
     assert [e.content_sha256 for e in _finding(out, "oversized_values").evidence] == [
@@ -1150,14 +1149,13 @@ async def test_a_high_sensitivity_row_is_cited_without_its_hash(
 async def test_a_row_revised_between_the_two_reads_is_cited_without_a_hash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    newer = {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "a"}
     out, _ = await _run(
         monkeypatch,
         {
             M_LIVE: _live(1, 1),
             M_OVER: _value_rows(1, 900, ["a"]),
             M_CITE: [_revision("a", 1)],
-            M_VALUE: [{**newer, "version": 2, "value": '"latte"'}],
+            M_VALUE: [{**_revision("a", 2), "value": '"latte"'}],
         },
     )
     # Version 1 is cited: version 2's value is not its hash, so none is given.
@@ -1882,7 +1880,7 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", published)
     monkeypatch.setattr(pg_memory, "live_keys", held)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", down)
+    monkeypatch.setattr(pg_memory, "served_key_heads", down)
     out, _ = await _run(
         monkeypatch,
         {

@@ -666,9 +666,14 @@ declarations, mirror owners, grants or item values cannot be read answers 503
 stored (a metadata update, a dataset approval, a draft decision, each corrections op but
 `knowledge.corrections.get`) is served instead with each text it would mask reading
 `masked` whole, and `degraded` names `field_classes_unread`, as a 503 would say the write
-failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverified`. No
-class is written until every live replica masks ([rolling upgrades](rolling-upgrades.md),
-rule 777). `loom.read.masked_values` counts what was masked, by class and surface.
+failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverified`. Off
+a collection a role that cannot be read is no admin's: a caller whose check as an admin of
+the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
+role by its grants cannot be read, read the classes the grant maps list and never every
+class, and a service account whose own grant cannot be read takes no role from its
+creator. No class is written until every live replica masks
+([rolling upgrades](rolling-upgrades.md), rule 777). `loom.read.masked_values` counts what
+was masked, by class and surface.
 
 The stored answer of a keyed write is replayed only to the caller it was built for, whose
 key holds the subject, the pinned end user and each party the call runs through

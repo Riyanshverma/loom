@@ -162,8 +162,8 @@ async def _refuse_swept(
 ) -> None:
     """Check again the rows a rollback writes over a head a blacklist sweep deleted: the
     sweep's pattern can be newer than the check before the first write, or than the patterns
-    this process holds. `spent`, the request's regex work before that check, which charged
-    these rows already."""
+    this process holds. `spent` is the request's regex work before the first check, which
+    charged these rows already."""
     from server.memory.app import blacklist_guard
 
     if swept := [p.row for p in batch if is_sweep_tombstone(p.head)]:
@@ -293,11 +293,8 @@ async def apply_rollback(
         served in place of a protected memory its key holds under the other name (`apart`)."""
         leaves = await protection_gate.skipper(org, namespace, "text", ch=ch)
         batch: list[_Planned] = []
-        found = [
-            (h, head)
-            # Without the keys erased since the plan: a rollback never brings one back.
-            for h, head in await _reinstated_in_plan_order(org, namespace, part, ch=ch)
-        ]
+        # Without the keys erased since the plan: a rollback never brings one back.
+        found = await _reinstated_in_plan_order(org, namespace, part, ch=ch)
         reinstated = [
             (h, head)
             for h, head in found
@@ -503,10 +500,10 @@ async def _reinstated(
 async def _reinstated_in_plan_order(
     org: str, namespace: str, actions: list[svc.RollbackAction], *, ch: Any
 ) -> list[tuple[store.MemoryRow, store.MemoryRow]]:
-    """`_reinstated` for an answer that lists rows: the historical rows whose key has a
-    head now, each with that head, in the order of `actions`. The version read answers
-    in its own order. A key erased since the plan has no head, and the apply leaves it
-    too."""
+    """`_reinstated` as the checks and the apply read it: the historical rows whose key has
+    a head now, each with that head, in the order of `actions`, which a refusal lists its
+    rows in. The version read answers in its own order. A key erased since the plan has no
+    head."""
     place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(actions)}
     found = [
         (h, head)

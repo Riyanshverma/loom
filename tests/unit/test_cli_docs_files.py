@@ -730,7 +730,7 @@ def test_a_continuation_a_server_ignores_stops_the_read_where_it_got(
     assert (code, json.loads(out) if as_json else out) == (2, [first] if as_json else "one\n")
     assert err == (
         "loom docs cat: a.md: stopped at character 3 of 7: this server does not support "
-        "reply_offset\n"
+        "reply_offset, reply_set\n"
     )
 
 

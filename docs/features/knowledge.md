@@ -4889,7 +4889,7 @@ never from the model. A document read without its hidden passages stores its quo
 without a turn or character range, since the text read no longer lines up with the
 revision's. The decision is written with `valid_at` set to when its outcome quote was
 said, else to the conversation's time. Every read serves where a decision came
-from in `origin` (`meeting`, `chat`, `document` or `recorded`), and the single-row reads
+from in `origin` (`meeting`, `chat`, `email`, `issue`, `document` or `recorded`), and the single-row reads
 and the decision reads its outcome quote in `quote`
 ([where a decision came from](tasks-and-decisions.md#where-a-decision-came-from)).
 A meeting decision's edge also holds its check flags: the numbers, names and glossary

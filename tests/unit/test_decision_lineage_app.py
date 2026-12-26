@@ -86,6 +86,7 @@ class _Store:
         self.writes: list[LineageEdge] = []
         self.rewrites: list[tuple[LineageEdge, int]] = []
         self.landed = True
+        self.forms: list[str] = []  # each rewrite's form
         monkeypatch.setattr(decision_sources, "edges_of_decisions", self.edges_of_decisions)
         monkeypatch.setattr(decision_sources, "write_edges", self.write_edges)
         monkeypatch.setattr(decision_sources, "rewrite_edges", self.rewrite_edges)
@@ -104,6 +105,7 @@ class _Store:
 
     async def rewrite_edges(self, pairs: Any, **kw: Any) -> list[LineageEdge]:
         self.rewrites.extend(pairs)
+        self.forms.append(kw.get("form", "plain"))
         return [] if self.landed else [e for e, _over in pairs]
 
 
@@ -170,6 +172,26 @@ async def test_record_mined_replaces_only_what_it_may(
         assert st.rewrites == []
 
 
+@pytest.mark.parametrize(
+    ("stored", "row", "left"),
+    [
+        ({"state": "refused"}, {}, True),
+        ({"cause": "erasure"}, {}, True),
+        ({"state": "kept", "kept_by": "pinned"}, {}, True),
+        ({"state": "retired", "cause": "deleted"}, {"tombstoned_at": "2026-01-01"}, True),
+        ({"state": "retired", "cause": "deleted"}, {}, False),
+        ({"state": "kept", "kept_by": "pinned", "memory_id": M1}, {}, False),
+        ({}, {}, False),
+    ],
+    ids=["refused", "erasure", "kept", "retired, row gone", "retired", "earlier kept", "live"],
+)
+def test_a_fresh_edge_leaves_as_stored_only_what_it_never_replaces(
+    stored: dict[str, Any], row: dict[str, Any], left: bool
+) -> None:
+    mined = _row(**row)
+    assert decision_lineage.left_as_stored(_edge(mined, **stored), mined) is left
+
+
 async def test_the_edges_of_a_run_are_one_read_and_one_insert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -231,6 +253,22 @@ async def test_record_mined_answers_the_rewrites_that_did_not_land(
     st.landed = False
     fresh = _fresh(row)
     assert await decision_lineage.record_mined("o", [(row, fresh)]) == [fresh]
+
+
+async def test_a_placement_rewrites_an_edge_that_differs_in_what_it_supports_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a placement onto a decision this document is a source of leaves its
+    stored edge naming the version and stance it stored because its words read alike, or
+    when a re-mine rewrites an edge for its versions or stance."""
+    row = _row()
+    fresh = replace(_fresh(row), record_ids=("v3",), stance="changes")
+    stored = replace(fresh, record_ids=("v2",), stance="restates", version=7)
+    st = _Store(monkeypatch, [stored])
+    await decision_lineage.record_mined("o", [(row, fresh)])
+    assert st.rewrites == []
+    await decision_lineage.record_mined("o", [(row, fresh)], form="placed")
+    assert st.rewrites == [(fresh, 7)] and st.forms == ["plain", "placed"]
 
 
 async def test_an_earlier_edge_at_another_address_is_left(monkeypatch: pytest.MonkeyPatch) -> None:

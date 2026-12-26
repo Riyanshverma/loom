@@ -341,8 +341,9 @@ async def _precision(
 
 
 def _origin(row: Mapping[str, Any]) -> str:
-    """A candidate document's origin, read from its origin keys alone."""
-    return origin_of({k: row[k] for k in ORIGIN_KEYS if row[k]})
+    """A candidate document's origin, read from its origin keys alone, as decision mining
+    reads it once every live server serves the `email` and `issue` origins."""
+    return origin_of({k: row[k] for k in ORIGIN_KEYS if row[k]}, widened=True)
 
 
 def _in_hash_order(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -632,7 +633,7 @@ async def _read(org: str, namespace: str, task_id: str) -> _Read:
         store.progress(org, namespace, task_id), store.stored_report(org, namespace, task_id)
     )
     items = [r for r in rows if r["row_kind"] == "item"]
-    precision = [_decision(r) for r in items if r["item_kind"] == "precision"]
+    precision = [review_ref(r) for r in items if r["item_kind"] == "precision"]
     live, reviews = await asyncio.gather(
         item_heads(org, items), decision_sample.reviews(org, precision)
     )
@@ -693,7 +694,7 @@ def _progress(rule: SampleRule, read: _Read) -> dict[str, OriginProgress]:
         p = out.setdefault(r["origin"], OriginProgress())
         if r["item_kind"] == "precision":
             p.precision_drawn += 1
-            review = read.reviews.get(_decision(r))
+            review = read.reviews.get(review_ref(r))
             p.precision_reviewed += review is not None and review.outcome != "pending"
         elif r["set_id"] == r["item_id"]:
             p.documents_drawn += 1
@@ -784,11 +785,11 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     precision = [r for r in items if r["item_kind"] == "precision"]
     (heads, scored), reviews = await asyncio.gather(
         _live_and_scored(org, namespace, rows, items),
-        decision_sample.reviews(org, [_decision(r) for r in precision]),
+        decision_sample.reviews(org, [review_ref(r) for r in precision]),
     )
     # A review stands on the decision, not on the document it was first said in, so a
     # decision whose document is gone counts while its review stands.
-    reviewed = [_reviewed(r, reviews[_decision(r)]) for r in precision]
+    reviewed = [_reviewed(r, reviews[review_ref(r)]) for r in precision]
     by_origin = ds.report_figures(
         reviewed,
         scored.labelled,
@@ -815,7 +816,8 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     return await get(input, row, read=_Read(rows, heads.keys(), reviews, reported))
 
 
-def _decision(row: Mapping[str, Any]) -> tuple[str, str]:
+def review_ref(row: Mapping[str, Any]) -> tuple[str, str]:
+    """Where a sampled decision's review is read: its storing namespace and memory id."""
     return str(row["item_namespace"]), str(row["memory_id"])
 
 
@@ -961,7 +963,10 @@ async def _scored(
     names.maps = {i: maps[k] for i, k in keys.items() if k in maps}
     every: dict[str, tuple[ds.GoldDecision, ...]] = {}
     for s in sets.values():
-        every |= ds.settled_set(s.claims, s.labels, s.adjudications, person=names)
+        settled = ds.settled_set(s.claims, s.labels, s.adjudications, person=names)
+        # An item whose row a re-pin race or partial removal took is in no set, though its
+        # labels remain.
+        every |= {i: golds for i, golds in settled.items() if i in s.items}
     items = {
         i: ds.label_item(
             i,

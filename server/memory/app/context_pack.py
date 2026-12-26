@@ -144,6 +144,7 @@ from server.memory.domain.evidence_pack import (
     pack_evidence,
 )
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.quote_turns import turn_labels
@@ -1174,7 +1175,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         ]
     labels = [
         # No undecided row is listed: a pinned idea prints the option alone, and only an
-        # event, an upstream change, the row's scope or an unconfirmed meeting or chat
+        # event, an upstream change, the row's scope or an unconfirmed discussion
         # decision labels a row. The listing leaves out refuted and set-aside rows too
         # (`standing_only`), so none prints that label.
         served_label.line_label(
@@ -1389,15 +1390,15 @@ def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
 def _listed_evidence(namespace: str, rows: list[Any], listed: RecallGuidance) -> list[EvidenceItem]:
     """Another namespace's rows (its pins, or a person's private notes) as evidence, in the
     order listed, each with its use guidance and its label (out of date, upstream changed,
-    its scope, or an unconfirmed meeting or chat decision), from `listed`, the guidance read
-    of `rows`. Every line names its writer: none of them is in the `memories` section, where
+    its scope, or an unconfirmed discussion decision), from `listed`, the guidance read of
+    `rows`. Every line names its writer: none of them is in the `memories` section, where
     a line with no `by=` is the reader's own."""
     return [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
             # A listed row is decided: only an event, an upstream change, its scope or an
-            # unconfirmed meeting or chat decision labels it. Listed as the startup recall
+            # unconfirmed discussion decision labels it. Listed as the startup recall
             # lists, with no refuted or set-aside row.
             served_label=served_label.line_label(
                 "",
@@ -2020,10 +2021,10 @@ async def _decision_trust(input: ContextPackInput, hits: list[Any]) -> list[Trus
 
 
 def _turn_quote(t: TrustFields | None) -> QuoteOut | None:
-    """The outcome quote of a meeting or chat decision, when it was located in a turn: the
-    quote its line labels; None for any other decision."""
+    """The outcome quote of a meeting's or a written thread's decision, when it was
+    located in a turn: the quote its line labels; None for any other decision."""
     q = t.quote if t is not None else None
-    if t is None or t.origin not in ("meeting", "chat") or q is None or q.turn_id is None:
+    if t is None or t.origin not in DISCUSSION_ORIGINS or q is None or q.turn_id is None:
         return None
     return q
 

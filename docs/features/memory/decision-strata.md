@@ -31,12 +31,12 @@ A draw takes a rule, every field optional:
 Each origin is drawn by its own share: its first rows in the order of a hash of the seed
 and each decision's key or document's address. A small origin is never crowded out by a
 large one; when an origin holds fewer items than the rule asks, its `short` count says by
-how many. A document's origin is read from its metadata as decision mining reads it, and
-that reading tells only `meeting`, `chat` and `document` apart: an email thread and an
-issue thread read as `chat` and fill its share, so `email` and `issue` draw nothing and
-read short by their whole share. The documents are drawn from the documents alone, never
-from what the miner made of them, so the labelling sample is fixed before any mined
-decision is shown. A document that holds a passage reads leave out
+how many. A document's origin is read from its metadata as decision mining reads it once
+every live server serves the `email` and `issue` origins: an email thread reads `email`
+and an issue thread `issue`. A decision whose first edge was written before then holds
+`chat` for either thread and is drawn in that share. The documents are drawn from the
+documents alone, never from what the miner made of them, so the labelling sample is fixed
+before any mined decision is shown. A document that holds a passage reads leave out
 ([hidden text](../knowledge.md#hidden-text)), such as an HTML comment or a held secret,
 is not drawn and joins no set, and its origin's share is taken from the rest: a report
 scores no such document (see [the report](#the-report)). A hidden slide or sheet is
@@ -193,23 +193,24 @@ its pinned revision is pinned again while no one labelled it, and reads `drifted
 someone did, as does one a holder labelled at another revision than its pinned one (a
 label written while another read pinned it again): it is out of every figure, and a
 label or adjudication of it answers 409 `item_changed`, as does one with a pointer to it,
-of any origin, naming it in `items`: no read serves its pinned revision for the pointer's
-span to be checked in, so point to another item of the set that states the decision. A
-sampled decision keeps the revision it was mined from. A label or adjudication of an
-item, or with a pointer to one, now pinned at another revision than its `revisions` names
-answers 409 `item_changed` too, whoever's read pinned it again, with each pinned revision
-by item in `revisions`, since its spans were read in other text: read the item again and
-label it at that revision. Every row an action writes names its item's address, and
-pinning an item again or marking it drifted copies its row, with the person who drew it.
-So an action that would write a row answers 409 `ERASURE_RUNNING` while an erasure of the
-namespace or of the item's namespace, or for a copy of the person who drew it, runs or
-has finished since the action began. A claim writes its copies and its claims in one
-insert, so a claim refused this way claims nothing. A label holds spans, pointers and
-dates, never an item's words. The labeller is the person the credential stands for; a
-credential with no person behind it is refused with 403 `person_required`. Every other
-suite operation that reads a suite back keeps the admin role. Each origin's progress also
-counts the items a labeller holds, those both labellers labelled, and those the set's
-adjudicator wrote an adjudication of, which still count if the two labels later agree.
+or to an item whose document is gone, of any origin, naming each such item in `items`: no
+read serves its pinned revision for the pointer's span to be checked in, so point to
+another item of the set that states the decision. A sampled decision keeps the revision
+it was mined from. A label or adjudication of an item, or with a pointer to one, now
+pinned at another revision than its `revisions` names answers 409 `item_changed` too,
+whoever's read pinned it again, with each pinned revision by item in `revisions`, since
+its spans were read in other text: read the item again and label it at that revision.
+Every row an action writes names its item's address, and pinning an item again or marking
+it drifted copies its row, with the person who drew it. So an action that would write a
+row answers 409 `ERASURE_RUNNING` while an erasure of the namespace or of the item's
+namespace, or for a copy of the person who drew it, runs or has finished since the action
+began. A claim writes its copies and its claims in one insert, so a claim refused this
+way claims nothing. A label holds spans, pointers and dates, never an item's words. The
+labeller is the person the credential stands for; a credential with no person behind it
+is refused with 403 `person_required`. Every other suite operation that reads a suite
+back keeps the admin role. Each origin's progress also counts the items a labeller holds,
+those both labellers labelled, and those the set's adjudicator wrote an adjudication of,
+which still count if the two labels later agree.
 
 ## The report
 

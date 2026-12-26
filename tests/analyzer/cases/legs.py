@@ -1031,6 +1031,10 @@ _CITED_ROWS = rows_by_substring(
     {
         "AS id, version, sensitivity": [
             {
+                "namespace": NS,
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [],
                 "memory_key": "k",
                 "id": "00000000-0000-0000-0000-000000000001",
                 "version": 1,
@@ -1052,12 +1056,18 @@ _CITED_ROWS = rows_by_substring(
 async def _live_revisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.reads import live_revisions
 
-    # namespace.audit / namespace.validate's citation read: by id, by identity, by both
+    # A finding can name ids or identities. A review excludes expired copies
+    # and a review decision also notes the label on the selected version.
+    review = c["named"] in {"review", "decision"}
     await live_revisions(
         ORG,
         NS,
         scope=WHOLE_NAMESPACE,
-        memory_ids=[] if c["named"] == "identity" else ["00000000-0000-0000-0000-000000000001"],
+        memory_ids=[]
+        if review or c["named"] == "identity"
+        else ["00000000-0000-0000-0000-000000000001"],
+        include_expired=not review,
+        noted=c["named"] == "decision",
         identities=[] if c["named"] == "id" else [(AGENT, "-", "-", "k")],
         hash_max_bytes=1 << 16,
         ch=ch,
@@ -1790,7 +1800,7 @@ def cases() -> list[Case]:
             "memory_repo.live_revisions",
             MR,
             _live_revisions,
-            {"named": ("id", "identity", "both")},
+            {"named": ("id", "identity", "both", "review", "decision")},
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),

@@ -8534,6 +8534,7 @@ type DecisionRow struct {
 	AddressedTo          *string            `json:"addressed_to,omitempty"`
 	QuestionID           *string            `json:"question_id,omitempty"`
 	RecordID             *string            `json:"record_id,omitempty"`
+	LineageFolded        *int64             `json:"lineage_folded,omitempty"`
 }
 
 // DecisionSampleInput is a model used by Loom operations.

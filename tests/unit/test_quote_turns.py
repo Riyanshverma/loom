@@ -196,6 +196,16 @@ def test_precision_reads_from_the_turn():
     assert precision_of("meeting", _q(offset_end_ms=None)) == "marker"
 
 
+@pytest.mark.parametrize("origin", ["email", "issue"])
+def test_a_message_of_an_email_or_issue_thread_reads_and_links_as_a_chat_message(origin):
+    """Fails when a quote of an email or issue thread loses its message's link, or reads
+    as a time marker, as a quote of an unknown origin does."""
+    assert precision_of(origin, _q(offset_start_ms=None, offset_end_ms=None)) == "turn"
+    msg = "https://mail.example.com/t/1"
+    assert quote_link(origin, permalink=msg, recording_link="", source_link="") == (msg, "chat")
+    assert quote_link(origin, permalink="", recording_link="", source_link="x") == ("", "")
+
+
 def test_quote_link_by_origin():
     links = {
         "permalink": "https://slack/p",

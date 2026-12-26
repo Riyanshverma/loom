@@ -83,6 +83,8 @@ class CodeSearchResult:
     path_prefix: str = ""
     # Whole words eligible to identify an implementation owner in a prose preview.
     preview_terms: frozenset[str] = frozenset()
+    # A projected wrapper check reads its finalists under the lexical leg's model.
+    preview_model: str | None = None
     # Explicit location questions that can need source files alongside tests.
     preview_locations: int = 0
     preview_reader: PreviewReader | None = None

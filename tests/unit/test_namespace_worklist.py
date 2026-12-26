@@ -93,7 +93,7 @@ from server.memory.domain.clean_up import Group
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 from server.memory.domain.finding_history import shown_worklist
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.lineage import DISCUSSION_ORIGINS, EXTRACTOR_AGENT
 from server.memory.domain.worklist import (
     EVIDENCE_CHANGED,
     GRADED_COVERS,
@@ -294,7 +294,7 @@ class _Lister:
         self.sequential.append(sequential_reads_var.get())
         self.limits.append(limit)
         self.callers.append(caller)
-        self.inside.append(pg_validation._published.get())
+        self.inside.append(pg_validation._published.get() is not None)
         if self.error is not None:
             raise self.error
         return self.total, True, [_entry(self.kind, n) for n in range(min(limit, self.total))]
@@ -405,7 +405,7 @@ class _CitingRead:
         self, org: str, namespace: str, cap: int
     ) -> tuple[list[curator_citing.CitingFinding], bool]:
         self.asked.append((org, namespace, cap))
-        self.inside.append(pg_validation._published.get())
+        self.inside.append(pg_validation._published.get() is not None)
         if self.error is not None:
             raise self.error
         return list(self.findings), self.cut
@@ -714,7 +714,7 @@ def pending_learnings(monkeypatch: pytest.MonkeyPatch) -> _LearningReads:
 
 
 class _DecisionQueue:
-    """The meeting and chat decisions that wait, as the review queue's key page answers
+    """The discussion decisions that wait, as the review queue's key page answers
     them, newest first: the keys a test sets. `filters` and `limits` hold each read's."""
 
     def __init__(self) -> None:
@@ -3386,7 +3386,7 @@ def test_every_statement_runs_inside_the_published_barrier(
 
     def read(rows: list[dict[str, Any]]) -> Any:
         def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            inside.append(pg_validation._published.get())
+            inside.append(pg_validation._published.get() is not None)
             return rows
 
         return answer
@@ -3399,7 +3399,7 @@ def test_every_statement_runs_inside_the_published_barrier(
     _run()
     assert admitted == [("o", ["n"])]
     assert inside == [True, True, True, True]
-    assert pg_validation._published.get() is False
+    assert pg_validation._published.get() is None
 
 
 def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3422,7 +3422,7 @@ def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPat
     # One barrier for the call; a listed kind, a counted kind and a failing one read in it.
     assert admitted == [("o", ["n"])]
     assert (listers["report"].inside, listers["review"].inside) == ([True], [True])
-    assert pg_validation._published.get() is False
+    assert pg_validation._published.get() is None
 
 
 def test_the_barriers_refusal_fails_the_call_before_any_read(
@@ -4768,9 +4768,9 @@ def test_the_learning_statements_share_a_predicate_and_list_the_newest_first() -
 def test_a_discussion_decision_is_listed_as_the_review_queue_lists_it_by_default(
     monkeypatch: pytest.MonkeyPatch, decision_queue: _DecisionQueue
 ) -> None:
-    """Fails when the meeting and chat decisions no person confirmed are not counted, when
-    the count is not the review queue's default view (both origins, the last 30 days), or
-    when it reads the caller's conversations."""
+    """Fails when the discussion decisions no person confirmed are not counted, when the
+    count is not the review queue's default view (every discussion origin, the last 30
+    days), or when it reads the caller's conversations."""
     monkeypatch.setattr(worklist_app, "utc_now", lambda: datetime(2026, 3, 1, tzinfo=UTC))
     _as(monkeypatch, "viewer")
     _ch([]).install(monkeypatch)
@@ -4788,7 +4788,7 @@ def test_a_discussion_decision_is_listed_as_the_review_queue_lists_it_by_default
     ]
     assert out.entries[0].waiting_since == AT + timedelta(minutes=1)
     (asked, *_) = decision_queue.filters
-    assert asked.origins == ("meeting", "chat")
+    assert asked.origins == DISCUSSION_ORIGINS
     assert asked.since == datetime(2026, 1, 30, tzinfo=UTC)
     assert not asked.participant_mine
     assert decision_queue.aliases == [()]

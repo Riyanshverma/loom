@@ -7,8 +7,11 @@ else reads the classes its grants list there. A read that answers for several pa
 bot a person's read runs through, the trusted caller that carries a call for another
 subject, a narrowed audience) shows only the classes every one of them reads, an admin's
 read too. A delegated token reads its creator's classes, as the gate reads its creator's
-role. A token's claim never adds a class. A grant read that fails raises, so the read
-refuses rather than serve a classed value.
+role. A token's claim never adds a class. A grant map that cannot be read raises, so the
+read refuses rather than serve a classed value, and so does a party's role on a collection,
+which is read from the grant maps. Off a collection a role that cannot be read, the
+caller's or another party's, is no admin's: the read shows the classes the grants list and
+never every class.
 """
 
 from __future__ import annotations
@@ -87,7 +90,9 @@ async def _listed(auth: AuthInfo, org: str, namespace: str) -> frozenset[str]:
 
 async def _party(org: str, namespace: str, subject: str) -> Held:
     """Another party of the read: every class where it holds admin through its grants
-    alone, else the classes they list."""
+    alone, else the classes they list. Off a collection a role that could not be read is
+    no admin's (`authz.subject_grant_role` answers None and notes it); on a collection the
+    failed read raises."""
     if await authz.subject_grant_role(org, namespace, subject) == Role.ADMIN:
         return EVERY
     if sharing.is_collection(namespace):

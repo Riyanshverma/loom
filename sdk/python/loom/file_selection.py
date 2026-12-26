@@ -140,6 +140,98 @@ def _named_files(anchors: set[str], candidates: dict[str, str]) -> tuple[str, ..
     return tuple(path for path in candidates if path in owners)
 
 
+_DEFINITION_REQUEST = (
+    r"(?:where\s+is\s+({name})\s+(?:defined|declared|implemented)"
+    r"|(?:(?:which|what)\s+file\s+(?:defines|declares|implements)"
+    r"|(?:show|find|locate|where\s+is)\s+(?:the\s+)?(?:definition|declaration|implementation)\s+of)"
+    r"\s+({name}))"
+)
+_REFERENCE = r"[a-z_]\w*(?:(?:::|\.)[a-z_]\w*)*(?:\(\))?"
+_DEFINITION_QUESTION = re.compile(
+    _DEFINITION_REQUEST.format(name=rf"(?:`{_REFERENCE}`|{_REFERENCE})") + r"[.?]?", re.I
+)
+
+
+def definition_reference(query: str) -> tuple[str, bool]:
+    """Return the name and whether the question asks for an implementation."""
+    match = _DEFINITION_QUESTION.fullmatch(query)
+    if not match:
+        return query, False
+    # A qualified name can itself contain the word "implementation".
+    start, end = match.span(1 if match[1] else 2)
+    name = query[start:end].strip("`").removesuffix("()")
+    return name, "implement" in (query[:start] + query[end:]).lower()
+
+
+_EXCLUSION = re.compile(
+    r"(?<!\.)(?<!::)\b(?:without|except|excluding|but\s+not|rather\s+than|instead\s+of)\b|,\s*not\b",
+    re.I,
+)
+_SEPARATE_REQUEST = re.compile(
+    r"(?<!\.)(?<!::)\b(?:tests|test\s+(?:for|of|cases?|suites?)|fixtures?|examples?|"
+    r"docs?|documentation|documented|tutorials?|readme|unless|"
+    r"(?:and|or)\s+(?:how|why|what|which|where|who))\b",
+    re.I,
+)
+_CONDITION = re.compile(
+    r"(?<!\.)(?<!::)\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|but)\b",
+    re.I,
+)
+
+
+_QUESTION_START = re.compile(r"(?:how|why|what|which|where|who|find|show|locate)\b", re.I)
+
+
+def _separate_request(query: str) -> bool:
+    # "Message dispatch" can be one topic. "read_frame for retries" has a qualifier.
+    definition = _DEFINITION_QUESTION.match(query)
+    return bool(
+        _EXCLUSION.search(query)
+        or _SEPARATE_REQUEST.search(query)
+        or "?" in query.rstrip()[:-1]
+        or sum(bool(_QUESTION_START.match(s.strip())) for s in re.split(r"[.!;]\s+", query)) > 1
+        or (
+            definition
+            and re.match(
+                r"\s+(?:for|in|with|when|under|during|on|after|before)\b",
+                query[definition.end() :],
+                re.I,
+            )
+        )
+    )
+
+
+def _needs_context(query: str) -> bool:
+    """One matching name cannot settle a condition or identify a test or document."""
+    if query.isidentifier() or _DEFINITION_QUESTION.fullmatch(query.strip()):
+        return False
+    return _separate_request(query) or bool(_CONDITION.search(query))
+
+
+def _supports_question(query: str, rows: list[Any], path: str) -> bool:
+    """A verified opening can corroborate both sides of one condition."""
+    if not _needs_context(query):
+        return True
+    parts = _CONDITION.split(query)
+    if len(parts) != 2 or _separate_request(query):
+        return False
+    opening = next(row["body"] for row in rows if row["path"] == path)
+    common = _QUESTION_WORDS | {
+        "does",
+        "that",
+        "this",
+        "will",
+        "would",
+        "could",
+        "should",
+        "have",
+        "then",
+    }
+    words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - common
+    left, right = (words & set(re.findall("[a-z]{4,}", part.lower())) for part in parts)
+    return bool(left and right - left)
+
+
 def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
     """A file has to win on both rank and name. Check competing directories too."""
     words = _terms(query)
@@ -293,6 +385,8 @@ _WHERE = re.compile(
 
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """Hold back a short list when the query asks for more locations."""
+    if len(paths) > 1 and _EXCLUSION.search(query):
+        return ()
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
     questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):
@@ -306,6 +400,8 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
+    if len(chosen) == 1 and not _supports_question(query, rows, chosen[0]):
+        return ()
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
     return _locations(query, chosen)
@@ -615,6 +711,8 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         proposed = _specific_module(query, rows, files)
     else:
         proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
+    if len(proposed) == 1 and not _supports_question(query, rows, proposed[0]):
+        return ()
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices
     return _locations(query, proposed or choices)

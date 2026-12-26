@@ -151,6 +151,7 @@ _revalidation: Any = None
 _change_requests_written: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
+_decision_lineage: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
 _person_address: Any = None
@@ -1134,13 +1135,20 @@ def _init_ontology_write_instruments(meter: Any) -> None:
 
 
 def _init_lineage_instruments(meter: Any) -> None:
-    """The instrument of the decision cascade."""
-    global _decision_cascade
+    """The instruments of the decision cascade and of a mined decision's placement."""
+    global _decision_cascade, _decision_lineage
     _decision_cascade = meter.create_counter(
         name="loom.decision.cascade",
         description="Mined decisions the decision_cascade pass acted on after their document "
         "left every read or came back, by action: retired, deleted (purged), kept (a person "
         "stood behind it), restored",
+        unit="1",
+    )
+    _decision_lineage = meter.create_counter(
+        name="loom.decision.lineage",
+        description="Mined decisions placed among the extractor's decisions of their scope, "
+        "by outcome: restated (a lineage edge), version, history, proposal, new (written "
+        "under its own key) or deferred (left for the next mining)",
         unit="1",
     )
 
@@ -4206,6 +4214,16 @@ def record_decision_cascade(action: str, n: int) -> None:
         return
     try:
         _decision_cascade.add(n, attributes={"action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_lineage(outcome: str) -> None:
+    """Count one mined decision placed with `outcome`. Never raises."""
+    if _decision_lineage is None:
+        return
+    try:
+        _decision_lineage.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

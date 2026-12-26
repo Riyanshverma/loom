@@ -420,7 +420,7 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
 def _hit_label(h: dict[str, Any]) -> str:
     """The one parenthetical a hit's line carries, as `loom_search` prints it
     (`served_label.line_label`): out of date, contradicted by a user, refuted or set
-    aside, undecided, an unconfirmed meeting or chat decision, or the hit's scope; "" for
+    aside, undecided, an unconfirmed discussion decision, or the hit's scope; "" for
     none."""
     from server.memory.domain import served_label
 

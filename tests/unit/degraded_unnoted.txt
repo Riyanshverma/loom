@@ -625,6 +625,7 @@ server/memory/app/decision_extract.py::_may::1                                  
 server/memory/app/decision_extract.py::_put_back::1                                    write  # the extract run's edge put-back: the race is reported as refused and the run goes on
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
 server/memory/app/decision_extract.py::_record_edges::1                                write
+server/memory/app/decision_extract.py::_supersede_proposals::1                         write  # the extract run's proposal supersede after a delete: reported as refused; a proposal left pending reads stale
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
 server/memory/app/decision_purge.py::_downgrade_and_announce::1                        write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
 server/memory/app/decision_purge.py::_focus_resting::1                                 write  # queuing the settle of the pages resting on a confirmed purge's keys: the purge stands, and the daily decision-link sweep plans the pages whose live edges name them

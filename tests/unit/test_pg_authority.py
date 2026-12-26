@@ -8327,6 +8327,27 @@ async def test_a_report_waits_once_for_the_projection_and_reads_sequentially(
 
 
 @pytest.mark.asyncio
+async def test_nested_reads_wait_for_each_new_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import pg_validation
+
+    calls: list[tuple[str, list[str]]] = []
+
+    async def admit(org: str, namespaces: list[str]) -> bool:
+        calls.append((org, list(namespaces)))
+        return True
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    async with pg_validation.published_reads("o", ["n"]):
+        async with pg_validation.published_reads("o", ["n", "n~derived"]):
+            async with pg_validation.published_reads("o", ["n~derived", "n"]):
+                async with pg_validation.published_reads("other", ["n"]):
+                    pass
+        async with pg_validation.published_reads("o", ["n"]):
+            pass
+    assert calls == [("o", ["n"]), ("o", ["n~derived"]), ("other", ["n"])]
+
+
+@pytest.mark.asyncio
 async def test_a_report_whose_caller_found_postgres_down_does_not_wait_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -8468,6 +8489,7 @@ async def test_a_findings_citation_is_the_head_the_authority_serves(
 
     def _row(key: str, version: int, *, redacted: bool = False) -> dict[str, Any]:
         return {
+            "namespace": "n",
             "memory_key": key,
             "id": str(uuid.uuid5(uuid.NAMESPACE_OID, key)),
             "version": version,
@@ -8482,26 +8504,64 @@ async def test_a_findings_citation_is_the_head_the_authority_serves(
             "updated_at": datetime(2026, 1, 1),
         }
 
+    rows = [
+        _row("k", 3),
+        _row("moved", 4),
+        _row("gone", 1),
+        _row("scrubbed", 2),
+        _row("deleted", 1),
+        _row("replaced", 1),
+    ]
+
     class _CH:
         async def query_all(self, sql: str, **_: object) -> list[dict[str, Any]]:
-            return [_row("k", 3), _row("moved", 4), _row("gone", 1), _row("scrubbed", 2)]
+            return [dict(r) for r in rows]
 
-    async def _heads(keys: list[Any], **_: object) -> dict[Any, Any]:
-        assert [k[-1] for k in keys] == ["k", "moved", "gone", "scrubbed"]
+    async def _heads(org: str, keys: list[Any], **kw: Any) -> dict[Any, Any]:
+        assert org == "o" and kw["scope"] == WHOLE_NAMESPACE
+        assert [k[-1] for k in keys] == [r["memory_key"] for r in rows]
+        now = datetime(2026, 1, 2)
         return {
-            keys[0]: {"version": 3, "value": '{"a": null, "b": 1}', "redacted_at": None},
-            keys[1]: {"version": 9, "value": "the newer value", "redacted_at": None},
-            keys[3]: {"version": 2, "value": "[redacted]", "redacted_at": datetime(2026, 1, 2)},
+            keys[0]: {
+                "namespace": "n",
+                "memory_id": rows[0]["id"],
+                "version": 3,
+                "value": '{"a": null, "b": 1}',
+            },
+            keys[1]: {
+                "namespace": "n",
+                "memory_id": rows[1]["id"],
+                "version": 9,
+                "value": "the newer value",
+            },
+            keys[3]: {
+                "namespace": "n",
+                "memory_id": rows[3]["id"],
+                "version": 2,
+                "redacted_at": now,
+            },
+            keys[4]: {
+                "namespace": "n",
+                "memory_id": rows[4]["id"],
+                "version": 1,
+                "tombstoned_at": now,
+            },
+            keys[5]: {
+                "namespace": "n",
+                "memory_id": str(uuid.uuid4()),
+                "version": 1,
+                "value": "another row",
+            },
         }
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
+    monkeypatch.setattr(pg_memory, "served_key_heads", _heads)
     cited = await reads.live_revisions(
         "o",
         "n",
         scope=WHOLE_NAMESPACE,
         memory_ids=[],
-        identities=[("a", "-", "-", k) for k in ("k", "moved", "gone", "scrubbed")],
+        identities=[("a", "-", "-", r["memory_key"]) for r in rows],
         hash_max_bytes=100,
         ch=_CH(),  # type: ignore[arg-type]
     )

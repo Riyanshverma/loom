@@ -1255,7 +1255,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, meeting and chat decisions, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                        |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, decisions of meetings and threads, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                 |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong. `keys` scopes the report to at most 200 memory keys, and a list that renders past 64 KiB (200 keys that average more than about 323 bytes) is refused with 422: send fewer or shorter keys.                                                                                                                                                           |
@@ -1463,8 +1463,8 @@ and
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
-recorded from a meeting or a chat that wait for a person to confirm them
-([below](#meeting-and-chat-decisions-in-the-worklist)), the `learning` kind the
+recorded from a meeting, a chat, an email thread or an issue thread that wait for a person
+to confirm them ([below](#conversation-decisions-in-the-worklist)), the `learning` kind the
 candidates a seeder proposed that wait for an admin's review
 ([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
@@ -1514,7 +1514,7 @@ name something a replaced or set-aside decision was about
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
-meeting and chat decisions, proposals, link suggestions, change requests, duplicates,
+decisions of meetings and threads, proposals, link suggestions, change requests, duplicates,
 learnings, drafted answers, skill drafts, document drafts, suite drafts, extractor audits,
 channels waiting for their notice, channels a propose item offered, questions, corrections,
 labelled outputs, then memories that name something of a replaced decision, so what is
@@ -1668,16 +1668,16 @@ derives (`INTERNAL_ERROR`), or a memory that changed while its state was read
 (`OVERLOADED`). The kind is then in `not_listed` with `cause: unavailable` and that code,
 and the other kinds answer.
 
-#### Meeting and chat decisions in the worklist
+#### Conversation decisions in the worklist
 
-The `discussion_decision` kind lists the decisions mined from a meeting or a chat
-conversation in the last 30 days that no person confirmed yet, as
+The `discussion_decision` kind lists the decisions mined from a meeting, a chat, an email
+thread or an issue thread in the last 30 days that no person confirmed yet, as
 [`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
 them by default, newest meeting or conversation first. Readers are served such a decision
 as unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
 the decision's key, `ref` its memory id, which `decision.review` takes, `agent`
-`loom-decisions`, as the queue lists only the extractor's rows, `state` `meeting` or
-`chat` and `revision` null. `waiting_since` is the time of the meeting or conversation.
+`loom-decisions`, as the queue lists only the extractor's rows, `state` its origin
+(`meeting`, `chat`, `email` or `issue`) and `revision` null. `waiting_since` is the time of the meeting or conversation.
 An entry carries no quote and no outcome.
 
 `total` counts every decision that waits in the 30 days, whoever took part in its

@@ -51,6 +51,7 @@ from server.memory.domain.decision_verdicts import (
 )
 from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import (
+    DISCUSSION_ORIGINS,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     LineageEdge,
@@ -170,7 +171,7 @@ async def find_decisions(
     edges: Sequence[LineageEdge] | None = None,
 ) -> list[FoundDecision]:
     """The served decisions mined from the documents of `runs` (address -> the person's
-    runs of words in it) that this page finds quoting the person in a version or a pending
+    runs of words in it) that this page finds quoting the person in a version or a
     proposal, or that name them in one, each with the ids quoting here (`quoted`): a caller
     judges a decision once over every page's ids (`judge_keys`). `person_turn_ids`:
     (address, revision) -> the person's turns in the map of that revision. `edges`: what
@@ -271,8 +272,8 @@ async def texts_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, lis
 
 async def every_text_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, list[str]]:
     """key -> every text of each served decision of `keys` a run of words may sit in, over
-    every version and pending proposal it holds (`version_texts`), as a person erasure
-    judges it; one with no record version as `texts_of` answers it. One row read, then per
+    every version and proposal it holds (`version_texts`), as a person erasure judges it;
+    one with no record version as `texts_of` answers it. One row read, then per
     namespace one version read, and `texts_of` for those with none."""
     rows = await _rows(org, keys)
     out: dict[MemoryKey, list[str]] = {}
@@ -327,7 +328,7 @@ async def cited_documents(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey
     it), a served edge first, then the newest; a decision citing none is in no answer."""
     out: dict[MemoryKey, str] = {}
     for key, edges in (await store.edges_of_decisions(org, keys)).items():
-        own = [e for e in edges if e.doc_namespace == key[0] and e.origin in ("meeting", "chat")]
+        own = [e for e in edges if e.doc_namespace == key[0] and e.origin in DISCUSSION_ORIGINS]
         if own:
             best = max(own, key=lambda e: (e.state in _SERVED_EDGES, e.changed_at or _EPOCH))
             out[key] = best.source_uri
@@ -563,7 +564,7 @@ async def judge_keys(
     person_keys: Collection[str],
     needles: Needles,
 ) -> dict[MemoryKey, Judged]:
-    """Each decision of `keys`, of any namespace, judged over every version and pending
+    """Each decision of `keys`, of any namespace, judged over every version and
     proposal it holds and over its stored records (`held`); `quoted_of` answers which of
     the versions read quote the person. JUDGE_PAGE keys of a namespace at a time, each
     page one version read and one people read, of which only the judgements are kept."""
@@ -699,9 +700,21 @@ async def scrub_versions(
     return left
 
 
-async def delete_proposals(org: str, key: MemoryKey, proposal_ids: Sequence[str]) -> None:
-    """A kept decision's pending proposals that quote or link the person, deleted."""
+async def delete_proposals(org: str, key: MemoryKey, proposal_ids: Sequence[str]) -> int:
+    """A kept decision's proposals that quote or link the person, deleted once the quotes
+    of the edges supporting them are emptied under the erasure cause, as `scrub_versions`
+    empties a scrubbed version's: a mined change stored as a proposal leaves its source's
+    edge naming it. Answers the edges the stamp left (one rewritten since its read), with
+    no proposal deleted, which the caller runs it again for."""
+    if not proposal_ids:
+        return 0
+    await store.stamp_versions(org, key, proposal_ids, active_id=None, cause=ERASURE_CAUSE)
+    with decision_reads():
+        left = await store.unstamped(org, key, proposal_ids, active_id=None)
+    if left:
+        return left
     await purge_store.delete_proposals(org, key, proposal_ids)
+    return 0
 
 
 async def clear_people(org: str, key: MemoryKey, person_keys: Collection[str]) -> int:

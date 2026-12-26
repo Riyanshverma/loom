@@ -131,8 +131,11 @@ def _ms_since(started: float) -> float:
 
 # The wait's name in a report's `skipped` lines and, for audit and validate, coverage.
 PROJECTION = "projection"
-# True inside a report's `published_reads`: a report nested in it waits no second time.
-_published: ContextVar[bool] = ContextVar("pg_published_reads", default=False)
+# A nested report may also read a shadow the enclosing report did not wait for.
+# A covered org with no set of names means its caller found Postgres down.
+_published: ContextVar[tuple[str, frozenset[str] | None] | None] = ContextVar(
+    "pg_published_reads", default=None
+)
 
 
 _UNPUBLISHED = {
@@ -158,12 +161,20 @@ async def published_reads(
     waited for) and read sequentially when the barrier says so (a delivery owed or an
     unconfirmed marker). Past the wait, with Postgres down or with this process's
     pool full, the call fails with that 503, or, given `skip`, reads what ClickHouse holds
-    and reports why through `skip`. A report run inside another's reads (tune's audit)
-    waits no second time, and neither does one whose caller already found Postgres down
-    (`down`, said by that caller). On ClickHouse, the reads as they are."""
-    if _published.get():
-        yield
-        return
+    and reports why through `skip`. A nested read waits only for additional
+    namespaces. A caller that found Postgres down can suppress the wait with
+    `down`. On ClickHouse, the reads as they are."""
+    covered = _published.get()
+    prior: frozenset[str] = frozenset()
+    if covered is not None and covered[0] == org:
+        if covered[1] is None:
+            yield
+            return
+        prior = covered[1]
+        namespaces = [name for name in namespaces if name not in prior]
+        if not namespaces:
+            yield
+            return
     sequential = True
     if not down:
         try:
@@ -172,7 +183,7 @@ async def published_reads(
             if skip is None:
                 raise
             skip(f"{e.code}: {_UNPUBLISHED[e.code]}")
-    token = _published.set(True)
+    token = _published.set((org, None if down else prior.union(namespaces)))
     try:
         with sequential_reads() if sequential else nullcontext():
             yield

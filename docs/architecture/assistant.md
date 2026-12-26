@@ -1067,7 +1067,12 @@ counts each error once by its reason
 
 ## The agent definition
 
-`server/assistant/domain/instructions.py` holds the instructions. The host selects
+`server/assistant/domain/instructions.py` holds the instructions. An answer is sent an
+instruction that names a tool only when it is offered that tool (`instructions.for_tools`):
+the SQL sentence with `insights.query`, and the worklist paragraph, after the rest, with
+`namespace.worklist`. A deployment whose statements cannot run as their own database user
+offers no SQL tool, and an answer under a narrowed audience is offered neither
+([audiences](answer-sets.md#audiences)). The host selects
 bounded initial context before the first model request, from the asker's questions
 (`server/assistant/domain/context.py`): the question and each earlier `user` message
 whose `speaker` is `asker`, so a person's or a bot's message is history the model reads,
@@ -1149,7 +1154,8 @@ with a second call that names it. A call that names two kinds is refused before 
 handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer,
 and in the built-in chat as outside the answer's plan, which ends it with
 `tool_outside_plan` before the call is sent.
-The worklist tool is offered on every question, so one the rule misses can still read it.
+The worklist tool is offered on every question, so one the rule misses can still read it,
+except under a narrowed audience, whose gate refuses it.
 The op has no citation form: a row carries a key and a version and no value, so the
 instructions have the model name it by key and version in plain words, and a memory
 citation written from a row is marked unverified. What an answer says from the op counts

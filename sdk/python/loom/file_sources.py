@@ -13,7 +13,7 @@ from math import log
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from loom.file_selection import _ordered_anchors, _root, repository_path
+from loom.file_selection import _DEFINITION_REQUEST, _ordered_anchors, _root, repository_path
 from loom.file_topics import Topic
 from loom.pointers import (
     _DEFINITION_SOURCE,
@@ -80,10 +80,7 @@ _DEFINITION = re.compile(
     re.I,
 )
 _DEFINITION_TARGET = re.compile(
-    r"(?:where\s+is\s+([a-z_]\w*)\s+(?:defined|declared|implemented)"
-    r"|(?:(?:which|what)\s+file\s+(?:defines|declares|implements)"
-    r"|(?:show|find|locate|where\s+is)\s+(?:the\s+)?(?:definition|declaration|implementation)\s+of)"
-    r"\s+([a-z_]\w*))(?=\s+(?:for|in|with|when)\b|[.?]?$)",
+    _DEFINITION_REQUEST.format(name=r"[a-z_]\w*") + r"(?=\s+(?:for|in|with|when)\b|[.?]?$)",
     re.I,
 )
 _SEPARATOR = re.compile(

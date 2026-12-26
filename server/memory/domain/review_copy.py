@@ -39,8 +39,8 @@ class OriginWords(NamedTuple):
     no_emails: str  # the item records no participant email
 
 
-# The words review copy uses for a discussion decision's source. `chat` covers Slack
-# threads and channel-days alike, so it names neither.
+# The words review copy uses for a discussion decision's source, one entry per discussion
+# origin. `chat` covers Slack threads and channel-days alike, so it names neither.
 ORIGIN_WORDS: Final[dict[str, OriginWords]] = {
     "meeting": OriginWords(
         on_list="on this meeting's attendee list",
@@ -51,6 +51,16 @@ ORIGIN_WORDS: Final[dict[str, OriginWords]] = {
         on_list="among the people of this Slack conversation",
         took_part="took part in this Slack conversation",
         no_emails="Loom has no emails for the people of this Slack conversation",
+    ),
+    "email": OriginWords(
+        on_list="among the people of this email thread",
+        took_part="took part in this email thread",
+        no_emails="Loom has no emails for the people of this email thread",
+    ),
+    "issue": OriginWords(
+        on_list="among the people of this issue thread",
+        took_part="took part in this issue thread",
+        no_emails="Loom has no emails for the people of this issue thread",
     ),
 }
 _ASK_A_WRITER = "Ask someone with write access to this namespace to confirm it."
@@ -152,7 +162,7 @@ def refusal_text(
     emails: Sequence[str] = (),
 ) -> str:
     """The sentence shown beside a refused action. `participant`: the caller took part in
-    the meeting or chat, which words a refused edit as whom to send it to. `emails`: the
+    the discussion, which words a refused edit as whom to send it to. `emails`: the
     caller's own spellings (lower-cased aliases); those holding "@" are named, and with
     none the not_participant sentence says the caller has no verified email. Without
     `emails` (decision.review's error message) no email is named. KeyError for a pair not

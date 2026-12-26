@@ -50,4 +50,7 @@ jobs:
           # Templates users copy into their own .github/workflows/; the call above reads only ours.
           "$RUNNER_TEMP/jactionlint" --profile correctness --color --shellcheck="$RUNNER_TEMP/shellcheck" --pyflakes= \
             integrations/instructions-ci/loom-instructions.yml \
+            integrations/ontology-ci/loom-ontology.yml \
             integrations/okf-ci/okf-lint.yml
+          # The shell script the ontology template's steps run from their pinned Loom checkout.
+          "$RUNNER_TEMP/shellcheck" integrations/ontology-ci/fetch.sh

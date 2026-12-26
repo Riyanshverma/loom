@@ -972,6 +972,9 @@ Both must have the same name and matching documentation. The next distinct
 file on the page must contain a method on a class the question names, and
 its location must fit the budget. In that case `retrieval_work.preview_delegates`
 is 1. Explicit lookups and reranked results keep their order.
+With reranking disabled and no path tracking or deadline, a preview
+checks the top files for a possible pair before reading its indexed
+source. If any of those locations have changed, Loom keeps the ranking.
 
 Each hit keeps its original `path`, `start_line` and `end_line`.
 Use those fields with `code.read` for the full span. The `next` hint names
@@ -979,6 +982,15 @@ the file's `expected_commit` when a preview was verified. An unchanged file
 can have an older revision than the index head in `as_of`. For an exact
 symbol match, the definition's revision must match the file's revision
 before Loom quotes source.
+
+For a plain score-ordered preview without a reranker, Loom picks the
+strongest hit in each file before it considers caller counts. A hit can
+gain rank from its callers only if both lexical and vector search put it
+in their first `top_k` results. The boost uses the largest count among
+those eligible hits. Loom skips the lookup when only the first result
+could gain rank. Test questions, searches with named definitions and
+long reports that rank functions first skip the boost. Explicit
+`sort_by: "fan_in"` and `min_fan_in` still use counts across the candidate pool.
 
 When every file in a preview of two or more files has the same verified
 revision, the compact MCP reply gives the shared read hint once in

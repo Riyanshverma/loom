@@ -156,6 +156,8 @@ _PLAIN_GENERATED_READS = {
     ("server/memory/domain/sealed_memory.py", "f"): 1,
     ("server/memory/store/pg_memory.py", "VALUE_LEN"): 1,
     ("server/memory/store/pg_memory.py", "f"): 1,
+    # A job's conflict rows, which the boot does not seal: `incoming_value`, `prior_value`.
+    ("server/memory/store/pg_records.py", "side"): 1,
 }
 
 

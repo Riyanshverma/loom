@@ -1,23 +1,24 @@
 """Which statements read a document chunk's vector from `loom.chunks`.
 
-The vector leg's scans, the lexical leg's distances and tie groups, a write's
-stored-vector lookup, the near-duplicate check and the `hnsw` build's recall check read the
-vectors of every namespace but a derived shadow from `loom.chunk_ivf`, and a readable
-shadow's own vectors, which no copy holds, from its chunks beside the copy. Every
-statement this guard lists is such a read, an access mirror's read, a copy of a
-revision's vectors from the copy rows of the chunk rows it picks, into the copy or the
-index, or the clear pass's count of the vectors the chunks still hold. The guard finds
-every string of the server, an f-string's text with each placeholder as `{}`, that names
-`FROM loom.chunks` and the `embedding` column, and every module-level string whose value,
-as its module renders it, names both: a statement composed of fragments, each of which
-names one. In a module that calls a keyed read (`source_candidates.chunks_at`, and
-`rows_at` over it), which adds `FROM loom.chunks` to the columns its caller passes, it
-also finds every string that measures a distance from `embedding` and names no table: a
-column of such a read. It fails on one whose module and function (or module-level name)
-`ALLOWED` does not list with its reason. A docstring is prose and is not read. The guard
-is a fast proxy over the text: it cannot see any other statement a function composes at
-call time from fragments that each name only one of the two, and a function that holds
-both a copy read and a shadow's read is listed for the shadow's.
+The vector leg's scans, the lexical leg's distances and tie groups, a write's stored-vector
+lookup, the near-duplicate check and the `hnsw` build's recall check read the vectors of
+every namespace but a derived shadow from `loom.chunk_ivf`, and a readable shadow's own
+vectors, which no copy holds, from its chunks beside the copy. Every statement this guard
+lists is such a read, an access mirror's read, a copy of a revision's vectors from the copy
+rows of the chunk rows it picks, into the copy or the index, the clear pass's count of the
+vectors the chunks still hold, or the upgrade's fill of the copy rows a namespace's chunks
+lack, which completes before migration 441 is applied. The guard finds every string of the
+server, an f-string's text with each placeholder as `{}`, that names `FROM loom.chunks` and
+the `embedding` column, and every module-level string whose value, as its module renders
+it, names both: a statement composed of fragments, each of which names one. In a module
+that calls a keyed read (`source_candidates.chunks_at`, and `rows_at` over it), which adds
+`FROM loom.chunks` to the columns its caller passes, it also finds every string that
+measures a distance from `embedding` and names no table: a column of such a read. It fails
+on one whose module and function (or module-level name) `ALLOWED` does not list with its
+reason. A docstring is prose and is not read. The guard is a fast proxy over the text: it
+cannot see any other statement a function composes at call time from fragments that each
+name only one of the two, and a function that holds both a copy read and a shadow's read is
+listed for the shadow's.
 """
 
 from __future__ import annotations
@@ -56,6 +57,11 @@ _KEYED_SHADOW = (
     "a column of a keyed read (`source_candidates.chunks_at`), which reads it FROM "
     "loom.chunks: the distance of a key of a readable shadow, which has no copy"
 )
+_UPGRADE_FILL = (
+    "an INSERT ... SELECT that copies, before migration 441, the vectors of the chunk rows "
+    "with no copy row at their key into the copy: until it does, the chunks are the one "
+    "place those vectors are kept"
+)
 
 # (module path, function or module-level name): why it reads the chunks' vectors.
 ALLOWED: dict[tuple[str, str], str] = {
@@ -84,6 +90,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/store/vector_index.py", "FILL"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "FILL_STAGING"): _INDEX_FILL,
     ("server/knowledge/store/chunk_vector_clear.py", "PENDING"): _CLEAR,
+    # The fill `copy_backfill_complete` runs before the migration it guards.
+    ("server/core/schema/prechecks.py", "FILL_COPY"): _UPGRADE_FILL,
 }
 
 

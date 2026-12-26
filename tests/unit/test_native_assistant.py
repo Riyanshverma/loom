@@ -13,7 +13,7 @@ import pytest
 from server.assistant.app import agent, evidence, runtime, service, tools
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
-from server.assistant.domain import context, history
+from server.assistant.domain import context, history, instructions
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.trail import TRAIL_KEYS
 from server.code.api.models_symbol import CodeSymbolInput
@@ -2780,15 +2780,13 @@ def test_a_worklist_row_is_not_a_memory_citation():
     assert not evidence.verify("It waits [memory:deploy/rule-0@v1].", [receipt])[0].verified
 
 
-# The most lines the worklist paragraph of the instructions holds: every answer pays for
-# each of them.
+# The most lines the worklist paragraph of the instructions holds: every answer offered the
+# worklist pays for each of them.
 _WORKLIST_PARAGRAPH_LINES = 16
 
 
 def _worklist_paragraph() -> str:
-    return next(
-        p for p in service.current_definition().instructions.split("\n\n") if "worklist" in p
-    )
+    return instructions.WORKLIST_INSTRUCTION
 
 
 def test_the_instructions_give_a_worklist_row_no_citation_form():

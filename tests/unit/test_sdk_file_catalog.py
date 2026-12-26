@@ -111,6 +111,54 @@ def test_overloads_on_one_file_and_conflicting_owners():
     )
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is read_frame defined?",
+        "Where is read_frame() declared?",
+        "Which file defines read_frame?",
+        "What file implements ReadFrame?",
+        "Show the definition of `read_frame`",
+        "Locate the implementation of pkg.reader.read_frame.",
+        "WHERE IS pkg.reader::read_frame IMPLEMENTED?",
+    ],
+)
+def test_exact_definition_question_uses_the_unique_declaration_owner(question):
+    reader = _file("pkg/reader.py", _symbol("read_frame"), _symbol("ReadFrame", tier="scip"))
+    catalog = _catalog(reader, _file("lib/decode.py", _symbol("decode", "lib.decode::decode")))
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
+    assert not catalog.shortlist(question, expected_commit="b" * 40)
+
+
+def test_definition_questions_keep_the_qualified_name_and_case():
+    reader = _file("pkg/reader.py", _symbol("read_frame"))
+    other = _file("pkg/other.py", _symbol("read_frame", "pkg.other::read_frame"))
+    catalog = _catalog(reader, other)
+    assert not catalog.shortlist("Where is read_frame defined?", expected_commit=_HEAD)
+    assert not catalog.shortlist("Where is pkg.reader.Read_frame defined?", expected_commit=_HEAD)
+    question = "Which file declares pkg.reader::read_frame?"
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is read_frame defined for retries?",
+        "Where is read_frame defined and how does it work?",
+        "Where is read_frame(buffer) defined?",
+        "Which file defines `read_frame?",
+        "Which file defines read_frame for client requests?",
+        "Which file defines read?",
+        "Where is the request defined?",
+        "Who calls read_frame?",
+        "Where is read_frame called?",
+    ],
+)
+def test_a_reference_or_an_extra_condition_is_not_a_definition_lookup(question):
+    reader = _file("pkg/reader.py", _symbol("read_frame"), _symbol("read"), _symbol("request"))
+    assert not _catalog(reader).shortlist(question, expected_commit=_HEAD)
+
+
 def test_a_module_function_and_a_member_with_a_common_verb():
     module = _file("pkg/reader.py", _symbol("read"))
     owner = _file("pkg/stream.py", _symbol("read", "pkg.stream::Stream::read"))
@@ -551,6 +599,8 @@ def test_each_location_question_needs_its_own_candidate():
         "Which module preserves pending updates instead of the writer?",
         "Which module preserves pending updates instead  of the writer?",
         "Which module preserves pending updates rather   than the writer?",
+        "Where are the tests for the writer?",
+        "Where is the writer documented?",
     ],
 )
 def test_a_filename_cannot_resolve_a_separate_condition(question):
@@ -570,3 +620,28 @@ def test_a_sql_keyword_is_not_an_extra_location_question():
     )
     query = "Where do filters build the SQL WHERE clause?"
     assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib/filters.py",)
+
+
+@pytest.mark.parametrize("kind", ["interface", "trait", "type", "class", "method"])
+def test_a_declaration_cannot_settle_which_file_implements_a_contract(kind):
+    api = _file("src/types.ts", _symbol("FrameReader", "types::FrameReader", kind=kind))
+    concrete = _file("src/bytes.ts", _symbol("ByteReader", "bytes::ByteReader", kind="class"))
+    catalog = _catalog(api, concrete)
+    for query in (
+        "FrameReader",
+        "Where is FrameReader defined?",
+        "Which file declares FrameReader?",
+    ):
+        assert catalog.shortlist(query, expected_commit=_HEAD) == ("src/types.ts",)
+    for query in (
+        "Which file implements FrameReader?",
+        "Where is FrameReader implemented?",
+        "Show the implementation of FrameReader",
+    ):
+        assert catalog.shortlist(query, expected_commit=_HEAD) == ()
+
+
+def test_implementation_in_a_qualified_name_does_not_change_a_definition_request():
+    api = _file("src/api.ts", _symbol("Reader", "implementation::Reader", kind="interface"))
+    query = "Which file declares implementation.Reader?"
+    assert _catalog(api).shortlist(query, expected_commit=_HEAD) == ("src/api.ts",)

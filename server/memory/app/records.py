@@ -1161,13 +1161,14 @@ UNSET: Final = Unset.UNSET
 class RecordChange:
     """One record rewritten in place by `restamp_records`: its whole new JSON, and the
     stored version the change was built from (None: the version the call reads). Unset,
-    `valid_to` and `status` keep the stored values, `tombstoned_at` included; status
-    `tombstoned` stamps `tombstoned_at`."""
+    `valid_at`, `valid_to` and `status` keep the stored values, `tombstoned_at` included;
+    status `tombstoned` stamps `tombstoned_at`."""
 
     record_json: Mapping[str, Any]
     read_version: int | None = None
     valid_to: datetime | None | Unset = UNSET
     status: Literal["active", "superseded", "tombstoned"] | Unset = UNSET
+    valid_at: datetime | None | Unset = UNSET
 
 
 class SecondActiveRecordError(ValueError):
@@ -1238,6 +1239,7 @@ def _restamped(
         status=status,
         valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
         tombstoned_at=tombstoned_at,
+        valid_at=held.row["valid_at"] if change.valid_at is UNSET else change.valid_at,
     )
 
 

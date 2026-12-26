@@ -1384,10 +1384,10 @@ def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
 ) -> None:
     # Native receipts, rather than a second runtime's exposure polling, decide
     # which returned sources a completed answer may cite.
-    from server.assistant.app import service
+    from server.assistant.domain.instructions import INSTRUCTIONS
 
     # As one line: where the text wraps is not what it says.
-    instructions = " ".join(service.current_definition().instructions.split())
+    instructions = " ".join(INSTRUCTIONS.split())
     for form in (
         "[memory:<key>@v<version>]",
         "[doc:<source_uri>]",

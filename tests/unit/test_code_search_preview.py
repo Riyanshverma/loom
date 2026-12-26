@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -121,6 +121,40 @@ async def preview(**kwargs):
     return await handler.handle_code_search(
         CodeSearchInput(query=QUERY, bodies="preview", **kwargs)
     )
+
+
+@pytest.mark.parametrize(
+    ("enabled", "fields"),
+    [
+        (True, {"bodies": "preview"}),
+        (True, {"bodies": "paths"}),
+        (True, {"bodies": "none", "fresh": True}),
+        (True, {"bodies": "none", "exclude_unit_ids": ["omitted"]}),
+        (False, {"bodies": "none"}),
+    ],
+)
+async def test_a_search_that_cannot_replay_skips_the_memo_key(ranked, monkeypatch, enabled, fields):
+    monkeypatch.setattr(settings, "code_search_memo_enabled", enabled)
+    monkeypatch.setattr(settings, "code_search_cursor_enabled", False)
+    key = Mock(wraps=search_memo.key_for)
+    monkeypatch.setattr(search_memo, "key_for", key)
+    request = CodeSearchInput(query=QUERY, annotate=False, **fields)
+    result = await handler.handle_code_search(request)
+    assert result.results[0].unit_id == ranked.units[0].unit_id
+    key.assert_not_called()
+
+
+async def test_a_cacheable_search_stores_the_answer_under_its_lookup_key(ranked, monkeypatch):
+    monkeypatch.setattr(settings, "code_search_cursor_enabled", False)
+    lookup, store = AsyncMock(return_value=None), Mock()
+    monkeypatch.setattr(search_memo, "get", lookup)
+    monkeypatch.setattr(search_memo, "put", store)
+    request = CodeSearchInput(query=QUERY, annotate=False, bodies="none")
+    result = await handler.handle_code_search(request)
+    assert result.results[0].unit_id == ranked.units[0].unit_id
+    key = lookup.await_args.args[2]
+    assert key
+    store.assert_called_once_with("org", "ns", key, result, indexed_commit=ranked.as_of["commit"])
 
 
 async def test_preview_follows_distinct_ranked_files_and_verifies_lines(ranked):

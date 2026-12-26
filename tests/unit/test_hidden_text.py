@@ -147,23 +147,36 @@ def _cut(cuts: Sequence[tuple[int, int]], i: int) -> bool:
     return any(a <= i < b for a, b in cuts)
 
 
-def test_a_range_of_the_stored_text_maps_to_what_the_served_text_holds_of_it() -> None:
+@pytest.mark.parametrize(
+    "parts",
+    [
+        (Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."), Part("Gone.", "vanish")),
+        (Part("Hidden.", "vanish"), Part("Alpha one."), Part("Beta two.")),
+        (Part("Alpha one."), Part("Hidden.", "vanish"), Part("Gone.", "vanish"), Part("Beta two.")),
+    ],
+    ids=["inside and last", "first, cut with the separator after it", "two in a row"],
+)
+def test_a_range_of_the_stored_text_maps_to_what_the_served_text_holds_of_it(
+    parts: tuple[Part, ...],
+) -> None:
     """Fails when a range after a cut is not moved left by it, when one a cut passes
-    through does not shrink by the overlap, or when one a cut holds whole is served at
+    through does not shrink by the overlap, or when one the cuts hold whole is served at
     all: every range of the stored text maps to the served text's slice of exactly the
     characters no cut holds, or to None when that is nothing but the range was not."""
-    content, spans = _joined(
-        Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."), Part("Gone.", "vanish")
-    )
+    content, spans = _joined(*parts)
     s = served(content, spans)
     assert s.text == "Alpha one.\n\nBeta two."
     pairs = [(a, b) for a in range(len(content) + 1) for b in range(a, len(content) + 1)]
     for (a, b), at in zip(pairs, hidden_text.ranges_in_served(s.cuts, pairs), strict=True):
         kept = _kept(content, s.cuts, a, b)
-        if at is None:
-            assert a < b and kept == "", (a, b)
-        else:
+        assert (at is None) == (a < b and kept == ""), (a, b)
+        if at is not None:
             assert s.text[slice(*at)] == kept, (a, b)
+
+
+def test_a_range_moves_left_past_a_cut_and_one_inside_it_is_not_served() -> None:
+    content, spans = _joined(Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."))
+    s = served(content, spans)
     beta = content.index("Beta")
     assert hidden_text.ranges_in_served(s.cuts, [(beta, beta + 4)]) == [(12, 16)]
     hidden = content.index("Hidden.")

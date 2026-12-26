@@ -877,6 +877,19 @@ async def test_a_kept_decisions_proposals_are_deleted_only_while_one_is_stored()
     assert len(ch.calls) == 3
 
 
+async def test_the_census_counts_the_edges_naming_a_deleted_proposal() -> None:
+    """Fails when the census of a kept decision with deleted proposals and no scrubbed
+    version leaves out the edges whose quotes support only those proposals."""
+    ch = RecordingCH().on("SELECT count() AS n FROM loom.decision_sources", [{"n": 1}])
+    ch.on("SELECT count() AS n FROM loom.decision_proposals", [{"n": 0}])
+    key = _key("team", "decision:a")
+    left = await store.scrub_left(ORG, "team", [], [], [], [(key, "p1")], ch=ch)
+    assert left == {"loom.decision_sources": 1}
+    edges, _proposals = ch.statements()
+    assert edges.params["stamped"] == ["p1"] and edges.params["stamped_keys"] == ["decision:a"]
+    assert "IN {stamped:Array(String)}" in edges.sql
+
+
 async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

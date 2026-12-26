@@ -806,7 +806,6 @@ def _messages(
 async def _mode(
     tools: Tools,
     history: list[dict[str, Any]],
-    instructed: str,
     state: State,
     *,
     reader_digest: str,
@@ -817,8 +816,9 @@ async def _mode(
     catalogue of its set decides: in corpus mode the plan of the newest question alone
     (`corpus.plan`), then the corpus roster and system block (`_corpus_system`);
     otherwise `context`'s plan from the asker's questions, its roster, and the
-    instructions alone, followed by a line saying the catalogue could not be read when it
-    could not. With `live`, the live operations its registration cards list
+    instructions for the tools of it the answer offers (`instructions.for_tools`) alone,
+    followed by a line saying the catalogue could not be read when it could not. With
+    `live`, the live operations its registration cards list
     (`context.live_offer`) add `live.query` to the roster and their block to the system
     block (`context.live_block`), and each call of one carries its title; a call may be
     ad hoc SQL where a live source of the set runs it (`Tools.live_sql`). The catalogue
@@ -835,9 +835,10 @@ async def _mode(
     questions.append(history[-1]["content"])
     if state.corpus:
         plan = corpus.plan(questions[-1])
-        roster, system = await _corpus_system(tools, instructed, state.catalogue)
+        roster, system = await _corpus_system(tools, state.catalogue)
     else:
         plan, roster = context.initial(questions), context.ROSTER
+        instructed = instructions.for_tools(_named(tools, roster))
         unread = state.catalogue.failed
         system = f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}" if unread else instructed
     # The operations are the set's, never the question's, as the roster is: the cards the
@@ -860,19 +861,26 @@ async def _mode(
     return plan, roster, system
 
 
-async def _corpus_system(
-    tools: Tools, instructed: str, read: CatalogueRead
-) -> tuple[frozenset[str], str]:
+def _named(tools: Tools, roster: frozenset[str]) -> dict[str, str]:
+    """The tool name of each op of `roster` the answer offers, by op name: those the
+    deployment's SQL setting and the answer's audience gate leave (`Tools.operations`).
+    The system block names no other tool (`instructions.for_tools`,
+    `instructions.corpus_block`)."""
+    return {op.name: name for name, op in tools.operations.items() if op.name in roster}
+
+
+async def _corpus_system(tools: Tools, read: CatalogueRead) -> tuple[frozenset[str], str]:
     """A corpus answer's roster, with facet counting when its namespace's sources declare
-    facet fields (`catalogue.facet_fields`), and its system block: the instructions, the
-    corpus block naming each tool of the roster as the answer offers it, the searchable
-    cards of `read` and the facet fields within `assistant_catalog_chars` (or a line
-    saying the fields could not be read), then the namespace's guide within
-    `assistant_guide_chars`, or a line saying it could not be read. Nothing in it varies
-    per question or per answer, and the catalogue only with what the caller may read. The
-    catalogue's lines and the guide are fenced as data under headings that say so, each
-    with a nonce drawn from the text it fences alone, so the block stays the same while
-    they do."""
+    facet fields (`catalogue.facet_fields`), and its system block: the instructions for the
+    tools of the roster the answer offers (`instructions.for_tools`), the corpus block
+    naming each of them as the answer offers it, the searchable cards of `read` and the
+    facet fields within `assistant_catalog_chars` (or a line saying the fields could not
+    be read), then the namespace's guide within `assistant_guide_chars`, or a line saying
+    it could not be read. Nothing in it varies per question, the tools it names only with
+    the answer's audience and whether its facet fields were read, and the catalogue only
+    with what the caller may read. The catalogue's lines and the guide are fenced as data
+    under headings that say so, each with a nonce drawn from the text it fences alone, so
+    the block stays the same while they do."""
     # Read once: the guide is read and rendered under the same bound.
     bound = settings.assistant_guide_chars
     # The facet fields of the answer's own namespace alone, so no other namespace's reach
@@ -881,10 +889,10 @@ async def _corpus_system(
         catalogue.facet_fields(tools.org, [tools.namespace]), _guide(tools, bound)
     )
     roster = corpus.roster(facets=bool(facet_fields))
-    named = {op.name: name for name, op in tools.operations.items() if op.name in roster}
+    named = _named(tools, roster)
     searchable = [c for c in read.cards if c.get("type") in corpus.CORPUS_CARDS]
     parts = [
-        instructed,
+        instructions.for_tools(named),
         instructions.corpus_block(named),
         corpus_context.render_catalogue(
             searchable,
@@ -1006,7 +1014,6 @@ async def run(
     plan, roster, system = await _mode(
         tools,
         history,
-        definition.instructions,
         state,
         reader_digest=reader_digest,
         mirrored=reads_mirrors,

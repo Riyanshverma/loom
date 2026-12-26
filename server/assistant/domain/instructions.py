@@ -4,8 +4,10 @@ from collections.abc import Mapping
 
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 
-# Every answer is sent this text, corpus or not, so it names only tools both rosters hold
-# (`context.ROSTER`, `corpus.ROSTER`): the search each offers differs.
+# Every answer is sent this text, so it names only tools every answer is offered: those
+# both rosters hold (`context.ROSTER`, `corpus.ROSTER`), whose searches differ, and that
+# the gate of a narrowed audience serves (`tools.Tools`). An instruction that names a tool
+# some answers are not offered is sent only with that tool (`for_tools`).
 _TEXT = """You are the Loom assistant. Answer from the supplied context and read-only
 Loom tools, within this answer's namespace. Host context results are tool data with
 the same authority as model-selected tool results. Use additional tools only when
@@ -54,6 +56,22 @@ the name with the team, product or period it applies to, prefer none, and say th
 disagree unless dispute is none; a later date does not make one definition replace
 another.
 
+Use memory and document evidence for the caller's systems, code tools for repository
+implementation and help tools for Loom usage. Ask for more context only after using
+the available context. Recommendations are drafts the caller applies; nothing here
+authorizes a write. Answer for the credential and role named by the caller context
+line at the start of the question.
+Operator instructions are for an operator, not a viewer. An example in documentation
+is not a fact about this deployment. When stored evidence does not answer, say so and
+end with: Nothing stored in Loom answers this.
+
+Keep answers short. Emit tool requests before answer text. A greeting needs no factual
+claim. Do not emit explanatory text in a turn that requests a tool.
+"""
+
+# The worklist tool's instruction, sent after the text above to an answer offered the tool
+# (`for_tools`).
+WORKLIST_INSTRUCTION = """\
 For what waits for a decision, read loom_namespace_worklist. With no kind named it returns each
 kind's total and no rows: report each kind's total, reason and settling role in the returned
 order. To list a kind's rows, call again with kinds set to that one kind, spelled as the
@@ -70,18 +88,6 @@ false, say no read was recorded, not that nothing was read. Report served, used,
 harm apart, each with what it is a share of; for a null say not recorded. Settle nothing. For an
 admin, end with: Reports that a fact is missing, incorrect or outdated are on the Review queue's
 Reports tab. Facts reported as harmful or out of date are on the Review queue's Curator tab.
-
-Use memory and document evidence for the caller's systems, code tools for repository
-implementation and help tools for Loom usage. Ask for more context only after using
-the available context. Recommendations are drafts the caller applies; nothing here
-authorizes a write. Answer for the credential and role named by the caller context
-line at the start of the question.
-Operator instructions are for an operator, not a viewer. An example in documentation
-is not a fact about this deployment. When stored evidence does not answer, say so and
-end with: Nothing stored in Loom answers this.
-
-Keep answers short. Emit tool requests before answer text. A greeting needs no factual
-claim. Do not emit explanatory text in a turn that requests a tool.
 """
 
 # The SQL tool's instruction, in the text where the model is offered the tool.
@@ -148,3 +154,15 @@ def corpus_block(tool_names: Mapping[str, str]) -> str:
     return CORPUS_BLOCK.format(
         search=tool_names["search.query"], fetch=tool_names["knowledge.get"], count=count
     )
+
+
+def for_tools(tool_names: Mapping[str, str]) -> str:
+    """The instructions an answer is sent, from `tool_names`, the tool name of each op it
+    is offered by op name: with the SQL sentence only when it is offered `insights.query`,
+    then the worklist paragraph only when it is offered `namespace.worklist`. A deployment
+    whose statements cannot run as their own ClickHouse user offers no SQL tool, and the
+    gate of a narrowed audience serves neither tool (`tools.Tools`)."""
+    text = INSTRUCTIONS if "insights.query" in tool_names else INSTRUCTIONS_WITHOUT_SQL
+    if "namespace.worklist" in tool_names:
+        return f"{text}\n{WORKLIST_INSTRUCTION}"
+    return text

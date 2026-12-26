@@ -686,6 +686,8 @@ decision rows only.
 | ---------- | --------------------------------------------------------------------------------------------- |
 | `meeting`  | was mined from a meeting transcript                                                           |
 | `chat`     | was mined from a Slack thread or a channel's day                                              |
+| `email`    | was mined from an email thread, once every live server keeps one record per mined decision    |
+| `issue`    | was mined from an issue thread, once every live server keeps one record per mined decision    |
 | `document` | was mined from any other document, or read from a merged pull request's description           |
 | `recorded` | was recorded through `decision.record` by an agent or a person, or written under another name |
 
@@ -811,15 +813,15 @@ checked: 18 · number, Russia · name · may be 'Rusk'. Check them against the q
 
 A person confirms a decision as written with `decision.review` (`action=confirm`, with the `content_sha256` they read),
 edits and confirms it (`action=correct`), marks it wrong (`action=reject`), or withdraws their own confirmation or mark
-(`action=withdraw`). A confirm of a meeting or Slack decision says the conversation decided it, not that the person
-agrees. A correction is the reviewer's own version of the outcome, reasoning or alternatives under the same key; the
+(`action=withdraw`). A confirm of a meeting, chat, email or issue decision says the conversation decided it, not that
+the person agrees. A correction is the reviewer's own version of the outcome, reasoning or alternatives under the same key; the
 category and scenario stay. A decision marked wrong leaves search, and Loom does not mine it again from the same quote.
 Every read serves the decision's `confirmation`
 ([a decision's review records](./memory/history-and-provenance.md#a-decisions-review-records)).
 
 - A writer of the decision's namespace confirms, corrects and marks wrong any decision. Marking wrong a decision another
   person confirmed or edited, or a pinned one, needs a namespace admin.
-- A person who took part confirms a meeting or Slack decision with read access: Loom matches the verified emails tied
+- A person who took part confirms a meeting, chat, email or issue decision with read access: Loom matches the verified emails tied
   to their account (an SSO account's email, or one linked through an invitation,
   [Membership and grants](./namespaces-and-sharing.md#membership-and-grants)) against the attendee or Slack emails the
   item recorded, case ignored, and never by display name. A person whose email is not on the list reads which email
@@ -831,11 +833,11 @@ Every read serves the decision's `confirmation`
 
 `memory.get` and `memory.get_by_id` of a decision serve `review_actions`, and for each action closed to the caller its
 reason in `review_refusals` and its sentence in `review_refusal_text`. In the memory drawer the decision shows
-**Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** on a meeting or Slack decision,
+**Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** on a conversation's decision,
 **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed action shows
 its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for someone who can:
 in the Review queue while it waits there, else in the memory drawer. **Confirm** takes the place of **Verify** on every
-decision that offers review actions, recorded ones included. A meeting or Slack decision with review actions is edited
+decision that offers review actions, recorded ones included. A conversation's decision with review actions is edited
 only through **Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it. A
 [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer. From the command line:
 
@@ -855,12 +857,12 @@ surface.
 
 ### Decisions that wait for review
 
-`decision.review_queue` lists the meeting and Slack decisions of a namespace that no person
-has confirmed, newest meeting or conversation first. Each row holds the quote the decision
+`decision.review_queue` lists the meeting, chat, email and issue decisions of a namespace that
+no person has confirmed, newest meeting or conversation first. Each row holds the quote the decision
 was mined from, the turns before and after it, its check flags, its confirmation and the
 review actions the caller may take. A viewer reads it. `total` counts every page and
 `participant_items` the decisions from conversations the caller took part in, matched by
-their verified emails as for a confirm. `participant_mine`, `origin` (`meeting` or `chat`),
+their verified emails as for a confirm. `participant_mine`, `origin` (`meeting`, `chat`, `email` or `issue`),
 `source`, `has_check_flags` and `needs_evidence` narrow the list, and `include_quotes` adds
 up to five other quotes of each decision.
 
@@ -868,13 +870,13 @@ up to five other quotes of each decision.
   (`window_days`). When the first page is empty, `older_total` counts the older decisions
   that wait, and `window_days: 0` lists every date.
 - **One decision or one meeting.** `memory_key` reads one decision, and `source_uri` the
-  decisions of one meeting or Slack conversation. Send `window_days: 0` with either to
-  find it at any date.
+  decisions of one meeting, or of one chat, email or issue thread. Send `window_days: 0`
+  with either to find it at any date.
 - **Marked wrong.** `marked_wrong: true` lists the decisions whose mark stands, newest mark
-  first, from every origin: meetings, Slack, documents and recorded decisions. The person
-  who marked one, or a namespace admin, is offered `withdraw`, which reopens it. Only
-  `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply there, and another
-  filter answers 422 `reason=filters`.
+  first, from every origin: meetings, chat, email and issue threads, documents and recorded
+  decisions. The person who marked one, or a namespace admin, is offered `withdraw`, which
+  reopens it. Only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply
+  there, and another filter answers 422 `reason=filters`.
 
 A decision leaves the list once a person confirms it or marks it wrong, and once an erasure
 or a removal of its meeting reaches it. A row from a meeting in a namespace the caller
@@ -908,7 +910,7 @@ loom review list --namespace eng --marked-wrong
 
 ### Unconfirmed decisions are leads
 
-A meeting or Slack decision that no person confirmed at its current content is a lead to
+A meeting, chat, email or issue decision that no person confirmed at its current content is a lead to
 check, not a decision to follow. Every text an agent reads prints it with a label before
 its text: each `context.pack` section that lists memories (decisions, memories, the
 startup recall, the memory stack and other namespaces' pins) and its evidence,
@@ -920,8 +922,9 @@ reads.
 - [eng/store by=worker:knowledge-source-sync date=2026-11-03 speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x] (unconfirmed meeting) pick a store → decided: ClickHouse
 ```
 
-- **The label.** `(unconfirmed meeting)` or `(unconfirmed chat)`, after `undecided` on a
-  proposal (`(undecided, unconfirmed meeting)`) and before a scope
+- **The label.** `(unconfirmed meeting)`, `(unconfirmed chat)`, `(unconfirmed email)` or
+  `(unconfirmed issue)`, after `undecided` on a proposal
+  (`(undecided, unconfirmed meeting)`) and before a scope
   (`(unconfirmed chat, this session only)`). An out-of-date, contradicted or
   upstream-changed label takes its place, as it does an undecided one. A confirmed or
   corrected decision, and a recorded or document decision, prints none.
@@ -929,10 +932,11 @@ reads.
   bracket label `source_gone=true`: its quote can no longer be checked.
 - **The legend.** A block that prints one of these labels opens with one sentence on each,
   before the parts on `speaker=`, `at=` and `offset=`, which stay last: "unconfirmed
-  meeting or chat: mined from a meeting or chat and confirmed by no person, so treat it as
-  a lead and cite the speaker and time" and "source_gone=true: the document it was mined
-  from was removed, so its quote can no longer be checked". A reply prints each part once,
-  and the prompt-recall hook keeps a part only while a line it kept carries the label.
+  meeting, chat, email or issue: mined from a discussion and confirmed by no person, so
+  treat it as a lead and cite the speaker and time" and "source_gone=true: the document it
+  was mined from was removed, so its quote can no longer be checked". A reply prints each
+  part once, and the prompt-recall hook keeps a part only while a line it kept carries the
+  label.
 
 `use_guidance` says the same in fields. `memory.get` and `memory.get_by_id` serve it on a
 decision (when `fields` is unset or names it), and each `decision.review_queue` row
@@ -942,7 +946,7 @@ after the rule's own reason:
 
 | Reason                   | When                                                                                     | `next_step`                                                                                                               |
 | ------------------------ | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `discussion_unconfirmed` | a meeting or Slack decision no person confirmed                                          | as the other rules decide; `validate_lead` under `no_attestation`                                                         |
+| `discussion_unconfirmed` | a meeting, chat, email or issue decision no person confirmed                             | as the other rules decide; `validate_lead` under `no_attestation`                                                         |
 | `check_flags_open`       | a check flag that no confirm or edit reviewed                                            | as the other rules decide                                                                                                 |
 | `source_removed`         | its document was removed while a person kept it, so there is no source to check it again | as the other rules decide: `follow_if_applicable` under `human_review_current`, `validate_lead` without a person's review |
 
@@ -1339,6 +1343,19 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   again, and so does a row with no verdict (one past the known-decision cap, or one a check left out or lost). The
   verdict reads the extractor's own record: a key whose active record another identity wrote is left alone. A
   decision whose statement spans two windows of a long document can read as no longer stated in each.
+- **Several sources**: once every live server keeps one record per mined decision, a candidate is first compared, in
+  one model call, with the extractor's decisions of its namespace under its key or closest by meaning. One another
+  document already states becomes an edge from this document (`restated`); a change to one becomes a version ordered by
+  when it was said: the current one (`version`), one in its history when said before the current one (`history`), or a
+  proposal a reviewer decides when a person stands behind the current one (`proposal`). A lost call, a decision
+  another run holds, or one rewritten since the search leaves the candidate for the next run (`deferred`). Another
+  writer's decision is never compared. When this document stops stating a decision another document still states,
+  only this document's edge goes (`dropped this source`), with each version no other source supports, and the version
+  said latest among the rest becomes current. When it now states that decision otherwise, its statement is placed as
+  a change, as above. Past
+  `LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES` sources, the earliest restating ones are folded: they stay sources
+  without quotes, and a read serves their count as `lineage_folded`
+  ([versions and scopes](../architecture/decision-lineage.md#versions-and-scopes)).
 - **Citing the document**: each row the run writes, revises or finds unchanged gets a lineage edge on the document,
   with the section, the quotes that ground it and the document's revision
   ([decision lineage](../architecture/decision-lineage.md)). The edge keeps up to six quotes, the outcome's first,

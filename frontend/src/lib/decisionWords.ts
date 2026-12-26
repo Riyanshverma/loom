@@ -20,6 +20,15 @@ export interface OriginWords {
 
 const CONFIRM_RIGHT = "Confirm this decision is right, as written.";
 
+/** The origins of a decision a conversation made: a meeting, a chat, an email thread or an
+ *  issue thread. Such a decision is reviewed in the queue, corrected through Edit and
+ *  confirm…, and a participant may ask to remove it. */
+export const DISCUSSION_ORIGINS: readonly DecisionOrigin[] = ["meeting", "chat", "email", "issue"];
+
+export function isDiscussion(origin: DecisionOrigin | null | undefined): boolean {
+  return !!origin && DISCUSSION_ORIGINS.includes(origin);
+}
+
 export const ORIGIN_WORDS: Record<DecisionOrigin, OriginWords> = {
   meeting: {
     badge: "From a meeting transcript",
@@ -36,6 +45,22 @@ export const ORIGIN_WORDS: Record<DecisionOrigin, OriginWords> = {
     confirmTip: "Confirm the Slack conversation decided this, as written. It doesn't mean you agree.",
     markWrong:
       "Mark this decision as wrong? It leaves search, and Loom will not mine it again from this quote in this Slack conversation. You or a namespace admin can reopen it from the decision.",
+  },
+  email: {
+    badge: "From an email thread",
+    dated: "Said",
+    from: "from an email thread",
+    confirmTip: "Confirm the email thread decided this, as written. It doesn't mean you agree.",
+    markWrong:
+      "Mark this decision as wrong? It leaves search, and Loom will not mine it again from this quote in this email thread. You or a namespace admin can reopen it from the decision.",
+  },
+  issue: {
+    badge: "From an issue thread",
+    dated: "Said",
+    from: "from an issue thread",
+    confirmTip: "Confirm the issue thread decided this, as written. It doesn't mean you agree.",
+    markWrong:
+      "Mark this decision as wrong? It leaves search, and Loom will not mine it again from this quote in this issue thread. You or a namespace admin can reopen it from the decision.",
   },
   document: {
     badge: "From a document",

@@ -96,11 +96,17 @@ async def _gather_legs(
     )
     st.card_stats = {"files": 0, "top_similarity": None}
     st.concept_stats = {"terms": []}
-    # Only a wrapper found by both legs needs indexed source. Fusion keeps its
-    # lexical row. Ranking can rule out more wrappers, so the page checks again.
-    lexical_locations = location_mode == "paths" or (
+    # A deadline cannot absorb a second read. Otherwise wait for the page to
+    # identify an actual forwarding pair before asking for indexed source.
+    needs_wrapper = (
         location_mode == "preview"
-        and (preview_request is None or not preview_terms(st, *preview_request))
+        and preview_request is not None
+        and bool(preview_terms(st, *preview_request))
+    )
+    if needs_wrapper and st.result.budget is None:
+        st.result.preview_model = model
+    lexical_locations = location_mode in ("paths", "preview") and (
+        not needs_wrapper or st.result.preview_model is not None
     )
     hyde_prose = embedder is not None and not constrained
     leg_ms, floor_ms, llm_legs = _leg_budget(st, llm_legs, prose=hyde_prose)

@@ -51,23 +51,31 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunk_supersessions",
             "loom.chunk_term_freq",
             "loom.chunk_terms",
-            "loom.chunk_vector_state",
             "loom.chunk_vectors",
             "loom.chunk_vectors_staging",
             "loom.chunks",
+            "loom.code_hnsw",
+            "loom.code_hnsw_staging",
             "loom.conversation_embeddings",
+            "loom.conversations_hnsw",
+            "loom.conversations_hnsw_staging",
+            "loom.entities_hnsw",
+            "loom.entities_hnsw_staging",
             "loom.knowledge_catalog_index",
             "loom.memory_doc_stats",
             "loom.memory_embeddings",
             "loom.memory_spelling_freq",
             "loom.memory_term_freq",
-            "loom.memory_vector_state",
             "loom.memory_chunk_vectors",
             "loom.memory_chunk_vectors_staging",
             "loom.memory_vectors",
             "loom.memory_vectors_staging",
             "loom.namespace_calibration_result",
+            "loom.other_hnsw",
+            "loom.other_hnsw_staging",
             "loom.session_term_freq",
+            "loom.tracker_hnsw",
+            "loom.tracker_hnsw_staging",
             "loom.vector_centroids",
         }
     ),
@@ -269,10 +277,10 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "part of rows the manifest counts, which stays behind with them: a record's fields and "
     "conflicts, a schema's fields, a brief's marks, a message's state and thread, a task's "
     "events, a candidate's supporters, a suite's drafts, a skill's reviews of its drafts, "
-    "a live source's specs, an inbox's poster policies, the aliases an entity record or a "
-    "decision on entity addresses asserts, and a rejected suggestion the target's pass, "
-    "which suggests for its own captures only, never makes again (a document's lookup "
-    "aliases come back with it)": (
+    "a live source's specs, an inbox's poster policies, the ontology file versions a "
+    "vocabulary was applied from, the aliases an entity record or a decision on entity "
+    "addresses asserts, and a rejected suggestion the target's pass, which suggests for its "
+    "own captures only, never makes again (a document's lookup aliases come back with it)": (
         frozenset(
             {
                 "loom.address_alias_owners",
@@ -286,6 +294,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
                 "loom.memory_record_fields",
                 "loom.memory_schema_fields",
                 "loom.memory_suggestion_rejections",
+                "loom.ontology_files",
                 "loom.session_brief_marks",
                 "loom.skill_reviews",
                 "loom.task_events",
@@ -347,6 +356,28 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "attestation (`verified_by`), which the target folds as its confirmation while it holds "
     "no record (`review_state.adopted`), and the target's people review it again": frozenset(
         {"loom.decision_reviews"}
+    ),
+    "a namespace's vector index slots: its build state and the requests to rebuild it, "
+    "the document postings sweep's state and an org's upgrade marker, which the target "
+    "writes as it indexes what it holds, and the method a namespace admin set for a class "
+    "and a scope (`knowledge.vector_search_set`) or an upgrade kept a document namespace "
+    "on, which stays behind: the target ranks the class by its default method, and by the "
+    "scan where that default is `hnsw` or `ivf`, until its admins set one": frozenset(
+        {
+            "loom.chunk_vector_state",
+            "loom.code_vector_state",
+            "loom.conversations_vector_state",
+            "loom.entities_vector_state",
+            "loom.memory_vector_state",
+            "loom.other_vector_state",
+            "loom.tracker_vector_state",
+        }
+    ),
+    "a deployment decision stratum, which measures the source's decision mining on what the "
+    "source holds: its items name documents at the revisions the source pinned and the "
+    "decisions it mined from them, its labels are spans of those revisions, and its report "
+    "scores the source's miner. The target's measurement owner draws a task of their own": (
+        frozenset({"loom.decision_strata"})
     ),
     "what an erasure still owes a namespace: the documents a legal hold keeps waiting, the "
     "removals it deferred, and the copies a person erasure left outside its reach that no "

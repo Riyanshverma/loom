@@ -57,6 +57,7 @@ _SUPPORT_ANCHORS = (
     "You check claims extracted from a conversation",
 )
 _CATEGORIES_RE = re.compile(r"^- category: exactly one of (\[[^\]]*\])", re.M)
+_LINEAGE_ANCHOR = "You compare a decision just mined from a source"
 _CLAIM_ID_RE = re.compile(r'"id": "(\d+\.[a-z]\d*)"')
 # server.knowledge.domain.answer_plan's plan prompt: the fake's plan counts the rows.
 _PLAN_ANCHOR = "You turn a question about tabular datasets into a calculation plan"
@@ -150,6 +151,36 @@ def _support_verdicts(user: str) -> dict[str, object]:
         for i in _STORED_ID_RE.findall(user)
     ]
     return {"claims": claims, "stored": stored}
+
+
+def _lineage_verdicts(user: str) -> dict[str, object]:
+    """Per recorded decision: `same` when its statement reads as the mined one, `changes`
+    when only its first sentence (the scenario) does, else `different`; the mined
+    decision's first passage as the quote."""
+    try:
+        data = json.loads(user)
+    except ValueError:
+        return {"verdicts": []}
+    mined = data.get("mined") or {}
+    passages = [p for p in mined.get("passages") or [] if isinstance(p, str) and p][:1]
+
+    def norm(text: object) -> str:
+        return " ".join(str(text or "").split()).lower()
+
+    def scenario(text: object) -> str:
+        return norm(text).split(". ", 1)[0]
+
+    out = []
+    for item in data.get("recorded") or []:
+        stated = item.get("statement")
+        if norm(stated) == norm(mined.get("statement")):
+            verdict = "same"
+        elif scenario(stated) == scenario(mined.get("statement")):
+            verdict = "changes"
+        else:
+            verdict = "different"
+        out.append({"id": item.get("id"), "verdict": verdict, "quotes": passages})
+    return {"verdicts": out}
 
 
 def _synthesize_typed_record(system: str, user: str) -> dict[str, object]:
@@ -382,6 +413,8 @@ class FakeLLMClient:
             synthesized = json.dumps(_decisions_from_sections(user, _listed_category(system)))
         elif any(anchor in system for anchor in _SUPPORT_ANCHORS):
             synthesized = json.dumps(_support_verdicts(user))
+        elif _LINEAGE_ANCHOR in system:
+            synthesized = json.dumps(_lineage_verdicts(user))
         elif _MERGE_ANCHOR in system:
             synthesized = json.dumps(_merged(user))
         elif _PLAN_ANCHOR in system:

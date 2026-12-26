@@ -5,7 +5,7 @@ seo:
 
 # Ontology files
 
-A namespace's [team vocabulary](team-vocabulary.md) exports as one `loom-ontology/1` file, YAML or JSON, to keep in a repository, review in a pull request or read into another tool, and a file applies back: Loom plans it against the namespace term by term, and an apply writes exactly the plan. A file past the 2 MiB a plan reads applies back in parts ([below](#files-past-2-mib)). This page covers the format, the export, plan and apply ops, the `loom ontology export`, `apply` and `applied` commands and the dashboard's **Export vocabulary** and **Apply file**.
+A namespace's [team vocabulary](team-vocabulary.md) exports as one `loom-ontology/1` file, YAML or JSON, to keep in a repository, review in a pull request or read into another tool, and a file applies back: Loom plans it against the namespace term by term, and an apply writes exactly the plan. A file past the 2 MiB a plan reads applies back in parts ([below](#files-past-2-mib)). This page covers the format, the export, plan and apply ops, the `loom ontology export`, `apply` and `applied` commands, the dashboard's **Export vocabulary** and **Apply file**, and the GitHub Actions workflow that plans a pull request and applies a merge.
 
 ## The format
 
@@ -273,11 +273,20 @@ Settings → Structure → **More** → **Apply file**, or **Apply a file** on a
 
 On the list, a term's row says where a file or a starter last set the term (**Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d**), and the latest file version applied stands above the list. Retiring an entity type that is the parent type of live types, from its row or by setting **Retired** in its dialog, asks first, offering to retire it with its subtypes or to make them top-level; a pending subtype of a pending parent type offers **Accept service too**. Each of these is one apply.
 
+## From GitHub Actions
+
+`integrations/ontology-ci/loom-ontology.yml` is a workflow template for the repository that keeps the file, with its setup in `integrations/ontology-ci/README.md`:
+
+- **On a pull request** into the default branch that changes the file, it plans the pull request's merge commit with a viewer token and posts the plan as one comment, edited at each push and each edit of the pull request. A refused term or an unresolved conflict fails the check. A line `Loom-Ontology: take-file entity_type/customer` or `Loom-Ontology: keep-loom entity_type/customer` in the pull request body resolves a conflict, and the comment prints both under it.
+- **On a push to the default branch**, it applies the file with an admin token that only the default branch's job reads, from the GitHub environment `loom-ontology`. Applies run one at a time, in push order.
+- **The base** of every plan is the file at the commit Loom last applied (`loom ontology applied --source <repository>:<path>`), never the branch's previous commit. A failed apply writes nothing, so Loom keeps the earlier commit and the next push plans the failed commit's changes again. The run that applies a commit reads the resolution lines of every commit since the one Loom holds, and a pull request's plan reads them too, before its body's, so it resolves what merging would apply.
+- **After a failed push**, **Run workflow** with `take_file` or `keep_loom` resolves the conflicts against the same base; the failed job's comment prints the `gh workflow run` command that names every conflict.
+
 ## Where to use it
 
 - `namespace.export_ontology` ([reference](../reference/operations/namespace.md#namespaceexport_ontology)): in the dashboard, Settings → Structure → **More** → **Export vocabulary**; `loom ontology export`; the SDKs' generated `export_ontology` (Python) and `exportOntology` (TypeScript) methods; over MCP, through `loom_op`.
 - `namespace.plan_ontology` and `namespace.apply_ontology` ([reference](../reference/operations/namespace.md#namespaceplan_ontology)): Settings → Structure → **More** → **Apply file**; `loom ontology apply`, `accept` and `retire --with-subtypes`; the SDKs' generated `plan_ontology` and `apply_ontology` (Python, [above](#plan-and-apply-from-python)) and `planOntology` and `applyOntology` (TypeScript) methods; over MCP, through `loom_op`.
-- `files` on `namespace.list_ontology`: `loom ontology applied`; the version line above Settings → Structure's list.
+- `files` on `namespace.list_ontology`: `loom ontology applied`; the version line above Settings → Structure's list; the workflow template in `integrations/ontology-ci/`.
 
 ## Related
 

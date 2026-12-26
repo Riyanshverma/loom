@@ -554,6 +554,19 @@ def _functions_first(
     return out, True
 
 
+def _function_report(table: dict[str, float] | None, tokens: list[str]) -> bool:
+    return table is _KIND_PRIOR_TABLES["functions_first"] and _is_long(tokens)
+
+
+def preview_caller_boost_allowed(query: str, table: dict[str, float] | None) -> bool:
+    """Caller counts cannot undo the report's function order or rank tests by usage."""
+    tokens = code_tokens(query)
+    intent = _intent_lexemes(tokens)
+    if intent & _TEST_INTENT_TOKENS:
+        return False
+    return not _function_report(table, tokens) or bool(intent & _DOC_INTENT_TOKENS)
+
+
 def _apply_kind_prior(
     ranked: list[CodeUnit], query: str, table: dict[str, float], *, reranked: bool = False
 ) -> tuple[list[CodeUnit], str]:
@@ -568,7 +581,7 @@ def _apply_kind_prior(
         return ranked, f"kind_prior={label}"
     tokens = code_tokens(query)  # read once: the length, both intents and the kind word
     intent = _intent_lexemes(tokens)
-    report = table is _KIND_PRIOR_TABLES["functions_first"] and not reranked and _is_long(tokens)
+    report = not reranked and _function_report(table, tokens)
     functions_first = report and not intent & _DOC_INTENT_TOKENS
     if not functions_first and query_names_file(query):
         return ranked, f"kind_prior={label}:skip_file"

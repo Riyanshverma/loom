@@ -493,10 +493,12 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
-  exception. Tokens minted since delegation landed do this through their `creator` claim
-  ([delegated tokens](#delegated-tokens)). Such an account's `namespace.join` for its
-  creator's role or less, off a restricted namespace, changes nothing: a grant of its own
-  would replace the creator's.
+  exception. While the account's own grant cannot be read its creator's is not used: the
+  gate refuses a call that needs the grant, as it does for any grant it cannot read, and
+  the call can be sent again. Tokens minted since delegation landed inherit through their
+  `creator` claim ([delegated tokens](#delegated-tokens)). Such an account's
+  `namespace.join` for its creator's role or less, off a restricted namespace, changes
+  nothing: a grant of its own would replace the creator's.
 - **Pending grants do nothing** until approved.
 
 ### Field classes on a grant
