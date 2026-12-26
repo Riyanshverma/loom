@@ -53,7 +53,8 @@ class LinkAuditEnd(BaseModel):
     """An item a sample names: its owner, or one end of its link."""
 
     address: str
-    # Its title, for an item the caller may read; null for an entity.
+    # Its title, for an item the caller may read; `masked` for a titled end stored in a
+    # namespace where a field class is hidden from the request; null for an entity.
     title: Annotated[str | None, CONTENT] = None
     # The namespace to read it in; null for an entity.
     namespace: str | None = None

@@ -3522,7 +3522,10 @@ and the admin labels each correct or incorrect. The labels' Wilson lower bound a
 Loom ships serves strong links until its labels put it below the floor; a rule of your
 own serves leads until its labels pass. A new version starts with no labels
 ([extractor audits](../architecture/links.md#extractor-audits),
-[auditing extractors](../guides/source-profiles.md#auditing-extractors)).
+[auditing extractors](../guides/source-profiles.md#auditing-extractors)). `sample` is
+refused with 403 `field_class_not_granted` to a request a
+[field class](../architecture/sharing.md#field-classes) of the namespace is hidden
+from.
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with

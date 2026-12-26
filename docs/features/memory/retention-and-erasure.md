@@ -2318,7 +2318,10 @@ then `place`, and `update` adding one, answer 503 `OVERLOADED`, `detail.reason`
 | `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers, `waiting_only` those whose deletion or erasure waits, `if_removed` those removing targets lets go. |
 
 Every op needs the admin role on the hold's namespace. A hold's id is `H-<number>`, and
-numbers restart in each namespace, so a hold is addressed by its namespace and id.
+numbers restart in each namespace, so a hold is addressed by its namespace and id. A
+titled document's `title` in a hold's answers reads `masked` where a
+[field class](../../architecture/sharing.md#field-classes) of the namespace is hidden
+from the request, and its address is always answered.
 
 **On each surface.** MCP lists `place`, `list` and `get`, and hides `update` and
 `release`: a release lets deferred deletions run, and a person decides that.

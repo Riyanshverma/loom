@@ -1016,11 +1016,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and `knowledge.synthesize` with `datasets`, answer it for a source's dataset whose item
     holds such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile
     preview of `knowledge.source.update` (`dry_run`), `knowledge.dedup_list`, the list
-    and a release or purge without its confirm of `knowledge.source.held`, and an
-    `insights.query` that names `doc_sets` or whose statement may read the documents
-    table, in a namespace with a field of such a class: they mask no value. A search's
-    `facets` condition, and a facets dataset's `where`, answer it, with `field`, for a
-    facet field of such a class: the items a filter keeps would confirm its value.
+    and a release or purge without its confirm of `knowledge.source.held`, a `sample` of
+    `knowledge.links.audit`, and an `insights.query` that names `doc_sets` or whose
+    statement may read the documents table, in a namespace with a field of such a class:
+    they mask no value. A search's `facets` condition, and a facets dataset's `where`,
+    answer it, with `field`, for a facet field of such a class: the items a filter keeps
+    would confirm its value.
     `knowledge.suites.decision_label` answers it with `reason: person_required` to a
     credential with no person behind it, and with `reason: not_assigned` for an item the
     caller holds no claim on, no longer reads, or holds to do something else with (a
@@ -2656,7 +2657,8 @@ class BackendUnavailableError(LoomServerError):
     classes): nothing was served, so resend the call. Values past one read's bound are
     served: the items' texts read `masked` whole. A write that is stored (a metadata
     update, a dataset approval, a draft decision, each corrections op but
-    `knowledge.corrections.get`) never answers it: its answer's texts read `masked` whole
+    `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
+    answers it: its answer's texts, for a hold each document title, read `masked` whole
     and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)

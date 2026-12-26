@@ -37,6 +37,7 @@ from server.auth.context import current_auth, org_quota_key
 from server.core import ch_params, label_scope
 from server.core.ch import query_tag, sequential_reads, set_quota_key
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.field_classes import MASKED, Masking
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.identity.app.namespace_ontology import load_relations
@@ -53,6 +54,7 @@ from server.knowledge.app import (
     anchoring,
     copy_freshness,
     document_rules,
+    field_masking,
     item_links_read,
     item_links_write,
     mirrors,
@@ -464,12 +466,17 @@ async def handle_knowledge_links_audit(
     show stored item text around each span, hidden passages too, so only a person takes
     them over HTTP (`document_rules.require_person`), refused before any read; status
     answers counts, the interval and the serving state, no item text, to any namespace
-    admin. Only the version the profile runs now is sampled or labelled; sample and label
-    wait for every live replica to run the link writers."""
+    admin. A sample masks no title and no span, so it is refused, after the person check
+    and before any read, where a field class of the namespace is hidden from the request
+    (`field_masking.refuse_hidden`). Only the version the profile runs now is sampled or
+    labelled; sample and label wait for every live replica to run the link writers."""
     _check_args(input)
     if input.action != "status":
         document_rules.require_person("link_audit")
     org = input.org
+    if input.action == "sample":
+        # A sample shows its owner's title and the text around its span, none of it masked.
+        await field_masking.refuse_hidden(org, [input.namespace], "knowledge.links.audit")
     src = await sources_store.get_source(org, input.namespace, input.source)
     if src is None:
         raise NotFoundError("no source of that name in the namespace")
@@ -674,7 +681,9 @@ async def _sample(
     mirrored source's are drawn from its namespace's live mirror, and none while it has
     none or while the caller's link scope does not read its copies (`_reads_owners`).
     Only the samples answered are built (`_shown`), so neither a read receipt nor a
-    retained proof names an owner the answer leaves out."""
+    retained proof names an owner the answer leaves out. The field classes of the
+    namespaces their ends are stored in are read once the draw is stored: when they
+    cannot be read the call refuses, and the next one answers the samples it drew."""
     src = await mirrors.homed(src)
     if not domain.has_home(src):
         return []
@@ -697,18 +706,29 @@ async def _sample(
         drawn = {str(r["sample_id"]) for r in active}
         retired = {str(r["sample_id"]): int(r["version"]) for r in rows if r["removed"]}
         fresh = await _draw(cut, tag, drawn, retired, input.count - len(current))
-    return _shown(cut, [*current, *fresh, *stale][: input.count], input.context_chars)
+    answered = [*current, *fresh, *stale][: input.count]
+    stored_in = {
+        read.ends[str(row[end])].namespace
+        for row, read in answered
+        for end in ("from_address", "to_address")
+    }
+    # An entity is stored in no namespace.
+    masking = await field_masking.masking_for(src.org, sorted(stored_in - {""}))
+    return _shown(cut, answered, input.context_chars, masking)
 
 
-def _shown(cut: _Cut, samples: Sequence[_Shown], context_chars: int) -> list[LinkAuditSample]:
+def _shown(
+    cut: _Cut, samples: Sequence[_Shown], context_chars: int, masking: Masking
+) -> list[LinkAuditSample]:
     """`samples` as the answer shows them, retaining the proof of every mirrored copy they
     rest on, their owners and ends: access to one that ends before the answer is sent
-    refuses it."""
+    refuses it. `masking` holds what is hidden from the request where their ends are
+    stored."""
     proofs: dict[tuple[str, str], Admitted] = {}
     for row, read in samples:
         proofs |= read.proofs(row)
     source_publication.retain(Proofs(cut.scope.plan, tuple(proofs.values())))
-    return [_sample_of(cut, row, read, context_chars) for row, read in samples]
+    return [_sample_of(cut, row, read, context_chars, masking) for row, read in samples]
 
 
 async def _pending(
@@ -1016,12 +1036,14 @@ async def _read(cut: _Cut, rows: Sequence[Mapping[str, Any]]) -> _Read:
     return dataclasses.replace(shown, texts=texts)
 
 
-def _end(r: item_links_read.Resolved) -> LinkAuditEnd:
+def _end(r: item_links_read.Resolved, masking: Masking) -> LinkAuditEnd:
     if parse_entity(r.address) is not None:
         return LinkAuditEnd(address=r.address, state="unresolved")
     return LinkAuditEnd(
         address=r.address,
-        title=r.title,
+        # An end stored where a field class is hidden from the request is named without
+        # its title, which can spell a classed value.
+        title=MASKED if r.title and masking.names(r.namespace) else r.title,
         namespace=r.shown_namespace or r.namespace,
         state="live" if r.state == "live" else "gone",
     )
@@ -1035,11 +1057,12 @@ def _joined(doc: documents_store.DocumentRow, start: int, end: int) -> str:
 
 
 def _sample_of(
-    cut: _Cut, row: Mapping[str, Any], read: _Read, context_chars: int
+    cut: _Cut, row: Mapping[str, Any], read: _Read, context_chars: int, masking: Masking
 ) -> LinkAuditSample:
     """One stored sample the caller may read (`read.shows`): the owner and both ends, and
     its span in context while the owner's text is still at the revision it was cut at,
-    which is noted for the answer's read receipt."""
+    which is noted for the answer's read receipt. The owner and the span are whole: a
+    sample is refused where a field class of their namespace is hidden from the request."""
     uri, revision = str(row["owner_uri"]), int(row["owner_revision"])
     head = read.heads[uri]
     span = None
@@ -1066,8 +1089,8 @@ def _sample_of(
         "owner": owner,
         "owner_revision": revision,
         "relation": str(row["relation"]),
-        "from": _end(read.ends[str(row["from_address"])]),
-        "to": _end(read.ends[str(row["to_address"])]),
+        "from": _end(read.ends[str(row["from_address"])], masking),
+        "to": _end(read.ends[str(row["to_address"])], masking),
         "span": span,
         "stale": span is None,
         "label": str(row["label"]),

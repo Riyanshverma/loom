@@ -82,7 +82,7 @@ from server.operations.content import content_names
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit._field_class_world import ClassedWorld, classed_world
-from tests.unit.principals import acting_as, principal
+from tests.unit.principals import acting_as, over_http, principal
 
 ORG = "acme"
 DECLARED = [Declaration("support", "customer", "customer_id", "facet:tickets/customer")]
@@ -1149,6 +1149,7 @@ MASKING_OPS = {
 REFUSING_READS: dict[str, dict[str, Any]] = {
     "knowledge.inspect": {},
     "knowledge.dedup_list": {},
+    "knowledge.links.audit": {"action": "sample", "source": "tickets", "extractor": "ticket_refs"},
     "knowledge.source.inspect": {"name": "tickets"},
     "knowledge.source.held": {"name": "tickets"},
     "knowledge.query": {"datasets": [{"source_uri": "t/1", "dataset_id": "d1"}]},
@@ -1206,14 +1207,18 @@ def _live_items(
 async def test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden(
     world: ClassedWorld, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    """Refused before any read of the items' text or rows, none of which the test stubs."""
+    """Refused before any read of the items' text or rows, none of which the test stubs.
+    Each is called as a person over HTTP, which a sample of the links audit needs."""
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
     body = declared.input_model.model_validate(
         {"org": ORG, "namespace": "support", **REFUSING_READS[op]}
     )
-    with pytest.raises(AuthInsufficientError) as refused:
+    person = principal(
+        "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
+    )
+    with acting_as(person), over_http(), pytest.raises(AuthInsufficientError) as refused:
         await declared.handler(body)
     assert refused.value.extra["reason"] == "field_class_not_granted"
     assert "customer_id" in refused.value.message
