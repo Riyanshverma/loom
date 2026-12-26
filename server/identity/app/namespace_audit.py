@@ -594,6 +594,7 @@ class _Audit:
         # The memory tables' namespace condition, from the request's label scope `label`: a
         # row it leaves out is neither counted nor sampled. The call ledger keeps the plain
         # namespace filter. Then the live rows and the live vector rows under it.
+        self.label = label
         self.scope = f"org = {{org:String}} AND {label_scope.namespaces_sql(label, self.params)}"
         self.live_where = f"{self.scope} AND tombstoned_at IS NULL"
         self.live = f"FROM loom.memory FINAL WHERE {self.live_where}"
@@ -1131,7 +1132,7 @@ async def drop_unheld_samples(audit: _Audit) -> None:
     if not keys:
         return
     try:
-        held = await keys_held(audit.inp.org, audit.inp.namespace, keys)
+        held = await keys_held(audit.inp.org, audit.label, keys)
     except Exception as exc:  # noqa: BLE001 — advisory report; a finding with no samples is still a finding
         log.warning("namespace.audit samples skipped: %s", type(exc).__name__)
         audit.rules.skip(SAMPLES, type(exc).__name__)
@@ -1178,7 +1179,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
     audit = await new_audit(input)
     published = pg_validation.published_reads(
         input.org,
-        [input.namespace],
+        label_scope.read_names(audit.label),
         lambda reason: audit.rules.skip(pg_validation.PROJECTION, reason),
     )
     async with published:

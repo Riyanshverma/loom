@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, cast
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.repo_base import _CHClient
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.store import pg_memory
@@ -63,12 +63,14 @@ async def revisions_for(
     return out
 
 
-async def keys_held(org: str, namespace: str, keys: Iterable[str]) -> set[str] | None:
-    """Which of `keys` the Postgres authority holds a head under, live or deleted, in
-    any identity, in one statement; None on the ClickHouse authority, whose samples are
-    its own rows. A key ClickHouse matched that has none was written by a commit the
-    authority no longer holds (one a failover lost): a deleted key keeps its tombstone
-    as a head, and a check that samples history lists it."""
+async def keys_held(
+    org: str, label: label_scope.LabelScope, keys: Iterable[str]
+) -> set[str] | None:
+    """Keep sample keys with a visible head under the same scope as the report.
+    A tombstone still supports a history sample. On ClickHouse the samples
+    already come from the authority."""
     if not pg.enabled():
         return None
-    return await pg_memory.live_keys(org, [namespace], sorted(set(keys)), deleted=True)
+    return await pg_memory.live_keys(
+        org, label_scope.read_names(label), sorted(set(keys)), deleted=True, label=label
+    )

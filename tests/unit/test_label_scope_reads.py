@@ -290,7 +290,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:key_heads_across_sessions",
             "server.memory.store.pg_memory:live_heads_in",
             "server.memory.store.pg_memory:live_heads_of",
-            "server.memory.store.pg_memory:live_keys",
             "server.memory.store.pg_memory:live_sibling_heads",
             "server.memory.store.pg_memory:pair_still_held",
             "server.memory.store.pg_memory:parked_heads",

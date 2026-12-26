@@ -73,8 +73,8 @@ class _World:
             if event.startswith("stewardship.")
         }
 
-    def labelled_summary(self) -> str:
-        """Bot x's `summary` in `c`, written in a run that read `r1`, so it is stored in
+    def labelled_summary(self, key: str = "summary") -> str:
+        """Bot x's summary in `c`, written in a run that read `r1`, so it is stored in
         `c`'s derived shadow with the label `[r1]`; and `plain`, which every reader of `c`
         reads. Answers x's token."""
         x = self.token(self.r1, self.c, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
@@ -83,7 +83,7 @@ class _World:
         run = f"run-{uuid.uuid4().hex[:10]}"
         self.ok(x, "run.begin", {"namespace": self.c, "agent": "x", "run_id": run, "goal": "sum"})
         assert self.ok(x, "memory.get", incident, run)["found"] is True
-        summary = {"namespace": self.c, "agent": "x", "memory_key": "summary", "value": VALUE}
+        summary = {"namespace": self.c, "agent": "x", "memory_key": key, "value": VALUE}
         assert self.ok(x, "memory.set", summary, run)["input_namespaces"] == [self.r1]
         plain = {
             "namespace": self.c,
@@ -122,6 +122,29 @@ class _World:
             r = self.post(person, "stewardship.review", review)
             refused = f"{key} is not under stewardship"
             assert r.status_code == 422 and refused in r.text, r.text[:300]
+
+
+@pytest.mark.slow
+def test_a_finding_cites_a_shared_memory_only_for_readers_of_its_sources(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    w = _World(control_plane_url, mint_test_token)
+    key = "summaries/" + uuid.uuid4().hex
+    w.labelled_summary(key)
+    admin = w.token(w.c, w.r1, role="admin")
+    body = {"namespace": w.c, "sample_limit": 3}
+    report = w.ok(admin, "namespace.audit", body)
+    finding = next(f for f in report["findings"] if f["code"] == "hash_keys")
+    assert finding["count"] == 1
+    assert [s["memory_key"] for s in finding["samples"]] == [key]
+    assert finding["samples_complete"]
+    (cited,) = finding["evidence"]
+    assert cited["memory_key"] == key
+    assert cited["memory_id"] == finding["samples"][0]["memory_id"]
+
+    restricted = w.ok(w.token(w.c, role="admin"), "namespace.audit", body)
+    assert all(f["code"] != "hash_keys" or f["count"] == 0 for f in restricted["findings"])
+    assert key not in str(restricted)
 
 
 @pytest.mark.slow

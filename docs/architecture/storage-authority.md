@@ -2746,11 +2746,12 @@ lists and cites only what the authority's head still shows: a lost proposal leav
 worklist, a finding on a lost value has no `evidence`, and no report holds a lost value
 or a lost version number. Its counts may include a row ClickHouse kept (a kind's
 `total`, the audit's summary, the inventory's sections). An audit finding lists a
-sample read from the memory tables only while the authority holds a head under the
-sample's key, live or deleted, judged in one statement for every finding
-(`namespace_audit.drop_unheld_samples`): the sample of a key the authority never held is
-left out, the finding keeps its count and answers `samples_complete: false`, and a
-judgement Postgres does not answer leaves out every such sample and names `samples` in
+sample from the memory tables if the authority holds a live or deleted head for the
+key that the caller may read. The audit waits for publication in the target and its
+readable shadows. One statement checks the keys of all findings under the same label
+scope (`namespace_audit.drop_unheld_samples`). A key with no visible head leaves the
+sample list. The finding keeps its count and reports `samples_complete: false`.
+If Postgres cannot answer, the audit omits all such samples and lists `samples` in
 `skipped`. The hot keys of `exact_key_store` are keys callers read, taken
 from the call ledger, and are listed whatever the authority holds. `memory.get` answers
 from the authority, and `memory.list` and `memory.inspect` return no row of a lost
