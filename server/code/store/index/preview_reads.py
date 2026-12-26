@@ -83,18 +83,18 @@ class PreviewRepo(CodeRepo):
             org, ns, needle, limit=limit, path=path, tests_only=tests_only, vote_only=vote_only
         )
 
-    def _empty(self, org: str, ns: str, table: str) -> bool:
+    def _unpopulated(self, org: str, ns: str, table: str) -> bool:
         return (org, ns) == self._key[:2] and table not in self._populated
 
     async def symbol_stats(self, org: str, ns: str, symbol_ids: list[str]) -> dict[str, Row]:
-        if self._empty(org, ns, "code_symbol_stats"):
+        if self._unpopulated(org, ns, "code_symbol_stats"):
             return {}
         return await super().symbol_stats(org, ns, symbol_ids)
 
     async def unit_signals(
         self, org: str, ns: str, unit_ids: list[str]
     ) -> dict[str, tuple[float, float, Any]]:
-        if self._empty(org, ns, "code_unit_signal"):
+        if self._unpopulated(org, ns, "code_unit_signal"):
             return {}
         return await super().unit_signals(org, ns, unit_ids)
 
@@ -107,7 +107,7 @@ class PreviewRepo(CodeRepo):
         before: Any = None,
         within_head: bool = True,
     ) -> tuple[list[int], int]:
-        if self._empty(org, ns, "code_pr_history"):
+        if self._unpopulated(org, ns, "code_pr_history"):
             return [0] * len(tokens), 0
         return await super().pr_corpus_stats(
             org, ns, tokens, before=before, within_head=within_head

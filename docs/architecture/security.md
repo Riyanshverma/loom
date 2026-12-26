@@ -3713,11 +3713,11 @@ which says only that a change is running. In use means a `loom.namespaces` row, 
 configured code-plane repository or tracker namespace, any row in a table the erasure
 census counts by namespace (`census.namespace_tables`), tombstoned or not, a live row in
 a table whose rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants,
-webhooks, task inboxes, sources and the like), or, on the Postgres authority, a memory
-there (`steps_pg.pg_holds_namespace`). A run's record of the namespaces it read
-(`loom.run_reads`) does not count: it is read back only by run key. Every other table keyed
-by namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`), which a new
-table cannot skip. A namespace can hold such rows without a registry row when
+webhooks, task inboxes, sources, decision strata and the like), or, on the Postgres
+authority, a memory there (`steps_pg.pg_holds_namespace`). A run's record of the namespaces
+it read (`loom.run_reads`) does not count: it is read back only by run key. Every other
+table keyed by namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`),
+which a new table cannot skip. A namespace can hold such rows without a registry row when
 auto-registration failed or was off, for data older than it, and for a grant made before
 the first write. The ClickHouse read is one statement with a branch per table
 (`server/identity/store/namespace_census.py`, `in_use`). A branch stops at its first row; a

@@ -90,11 +90,11 @@ _ERASURE_SCOPE = (
     " JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String}))"
     " OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String}))"
 )
-# Tables outside the erasure census whose live rows a later owner of the name would
+# Tables outside `census.namespace_tables` whose live rows a later owner of the name would
 # inherit (a grant, an outside target, a source, a mirror, a tree node, an identity
-# link, an open erasure), each with the condition that makes its row live. Every other
-# table keyed by namespace is counted by the census or exempt with a reason
-# (tests/unit/test_in_use_coverage.py).
+# link, an open erasure, a measurement task), each with the condition that makes its row
+# live. Every other table keyed by namespace is counted by the census or exempt with a
+# reason (tests/unit/test_in_use_coverage.py).
 STATE_TABLES: dict[str, str] = {
     "loom.namespace_grants": f"FINAL WHERE {_AT} AND {LIVE_GRANT}",
     "loom.memory_webhooks": f"FINAL WHERE {_AT} AND is_deleted = 0",
@@ -121,6 +121,11 @@ STATE_TABLES: dict[str, str] = {
     "loom.qa_sources": "FINAL WHERE org = {org:String} AND active"
     " AND JSONHas(namespaces_json, {ns:String})",
     "loom.collections": f"FINAL WHERE {_AT} AND NOT deleted",
+    # A deployment decision stratum's rows, which the census counts by the task's
+    # namespace or an item's (`STRATA_NS_EQ`). A later owner of the name would read the
+    # latest task back, its rule, drawer and report, and be refused a draw while it is
+    # open; every read takes a task's rows until their TTL drops them, so any row counts.
+    "loom.decision_strata": f"WHERE {_AT}",
     # sso_links, sql_access and erasure_requests are not sorted by the name. Each lists
     # the keys that ever had a row of the name, from a projection sorted by it (migration
     # 187), then reads those keys' newest versions through the table's own key. The
