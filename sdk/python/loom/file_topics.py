@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from loom.file_selection import _needs_context, _parts, _root, _spelling
+from loom.file_selection import _incidental_file, _needs_context, _parts, _root, _spelling
 
 
 def _terms(words: Iterable[str]) -> tuple[str, ...]:
@@ -220,7 +220,9 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             competing.add(module.path)
         if key in roots or (len(stem) >= 4 and any(w.startswith(stem) for w in words)):
             competing.add(module.path)
-            if key in module.names or (pair and _supports(words, module)):
+            if (
+                key in module.names or (pair and _supports(words, module))
+            ) and not _incidental_file(query, stem):
                 winner = module.path
     terms = set(_terms(roots))
     phrases = [

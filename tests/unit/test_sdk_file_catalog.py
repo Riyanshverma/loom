@@ -179,6 +179,37 @@ def test_a_module_and_its_declarations_must_agree_on_a_topic():
         )
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which module validates a batch and stores its digest in the current ledger?",
+        "What decodes a record and scans its header for ledger entries?",
+        "Find the processor that normalizes records then sends them to the ledger.",
+        "Which component prepares the output or appends it into an existing ledger?",
+    ],
+)
+def test_a_destination_alone_cannot_establish_the_module(question: str) -> None:
+    ledger = _file("pkg/ledger.py", _symbol("Ledger", "pkg.ledger::Ledger", kind="class"))
+    catalog = _catalog(ledger, _file("pkg/events.py", _symbol("process")))
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How does the ledger validate records and store them in the ledger?",
+        "Which module validates a batch and updates the ledger in place?",
+        "How do I write records to the ledger?",
+        "Ledger and event handling",
+        "Which file declares Ledger?",
+    ],
+)
+def test_a_direct_mention_can_still_identify_the_module(question: str) -> None:
+    ledger = _file("pkg/ledger.py", _symbol("Ledger", "pkg.ledger::Ledger", kind="class"))
+    catalog = _catalog(ledger, _file("pkg/writer.py", _symbol("process")))
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/ledger.py",)
+
+
 def test_another_filename_or_directory_can_be_the_more_specific_topic():
     parse = _file("lib/_paths.py", _symbol("Path"))
     for name in ("lib/pathparse.py", "lib/paths/util.py"):
