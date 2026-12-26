@@ -1087,9 +1087,10 @@ says; then:
    `loom erasure-re-verify --id <id> --resume`: the run writes the erasure's record, then
    runs every Postgres step the restored ledger row does not record.
 8. After a ClickHouse restore, once the deployment runs, send `erasure.request` again, with
-   the same scope, for each erasure the reconcile listed under "erasures abandoned since,
-   requested before the days the recovery worker resumes": a day after the reconcile neither
-   the recovery worker nor `loom erasure-re-verify --resume` reads a request that old.
+   the same scope, for each erasure the reconcile listed under "erasures requested before
+   the days the recovery worker resumes", one with no terminal state as one abandoned since
+   the point: a day after the reconcile neither the recovery worker nor
+   `loom erasure-re-verify --resume` reads a request that old.
 
 Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
 returns the holds of every org to the backup's time: a hold placed since is absent, one
@@ -1291,19 +1292,23 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   pending", a row neither the recovery worker nor `loom erasure-re-verify --resume`
   runs. One whose restored row read completed before the point, or that an earlier run
   completed, is not run again. Its replay answers' step drops the org's whole replay
-  cache in both stores, as any erasure does. An erasure with no terminal state is left
-  to the recovery worker, its checkpoint written again with the steps the restore undid
-  reopened; after a ClickHouse restore, one whose restored row shows it completed or
-  abandoned has its Postgres ledger row marked so instead. After a ClickHouse restore
-  the open ones include each erasure the Postgres ledger records as abandoned since the
-  point and requested in the last 88 days, the last five for a session erasure: a day
-  inside the 89 and six days the recovery worker resumes, so its first pass after the
-  reconcile still reads the request. Each is counted on the "erasures still open" line:
-  its checkpoint is written again as theirs is, with its attempts counted from one, and
-  its Postgres ledger row reads open again. One requested before those days is printed
-  under "erasures abandoned since, requested before the days the recovery worker
-  resumes", to request again once the deployment runs (`erasure.request` with the same
-  scope): a day after the reconcile neither the recovery worker nor
+  cache in both stores, as any erasure does. An erasure the reconcile counts as still
+  open is left to the recovery worker, its checkpoint written again with the steps the
+  restore undid reopened; after a ClickHouse restore, one whose restored row shows it
+  completed or abandoned has its Postgres ledger row marked so instead. After a
+  ClickHouse restore the open ones are the erasures the Postgres ledger records with no
+  terminal state, or as abandoned since the point, that were requested in the last 88
+  days, the last five for a session erasure: a day inside the 89 and six days the
+  recovery worker resumes, so its first pass after the reconcile still reads the
+  request. Each is counted on the "erasures still open" line, which also says how many
+  of them were abandoned since the point: the checkpoint of such a one is written again
+  as the others' are, with its attempts counted from one, and its Postgres ledger row
+  reads open again. One of either kind requested before those days is printed under
+  "erasures requested before the days the recovery worker resumes", a line that counts
+  the abandoned ones among them too, to request again once the deployment runs
+  (`erasure.request` with the same scope): the reconcile writes no checkpoint for it
+  and leaves its Postgres ledger row as it is, whatever the restored ledger shows of
+  it, and a day after the reconcile neither the recovery worker nor
   `loom erasure-re-verify --resume` reads a request that old. The resumed saga runs as
   any does, its census included, which counts what the user wrote in its scope since;
   so does one that completed after the point while its Postgres ledger row missed the

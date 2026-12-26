@@ -1274,6 +1274,29 @@ def test_an_erasure_the_reconcile_names_for_a_new_request_is_skipped(
 
 
 @pytest.mark.parametrize("apply", [False, True])
+def test_an_erasure_the_reconcile_runs_from_the_ledger_and_names_is_skipped_as_run_from_the_ledger(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """The reconcile hands the id of an erasure both of its lists hold as one run from the
+    erasure ledger and as one named for a new request. Its record is skipped as run from
+    the ledger, in a dry run and an apply alike: the replay queues it for nobody, counts
+    it in neither list of the run, and the recovery target is met."""
+    census = _Census(monkeypatch)
+    run = _run(_journal(ring, [_erasure("user_id", "ada")]), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    replay = run.replay(
+        "clickhouse", apply=apply, ch=None, from_ledger=["e-1"], to_request_again=["e-1"]
+    )
+    assert asyncio.run(replay) == 0
+    assert [(r.kind, r.status, r.detail) for r in run.report.restrictive] == [
+        ("erasure.request", "skipped", "run from the erasure ledger")
+    ]
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert run.report.recovery_target_met
+
+
+@pytest.mark.parametrize("apply", [False, True])
 def test_a_named_erasure_whose_record_holds_its_scope_by_digest_is_listed_for_re_issue(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
 ) -> None:
