@@ -1589,9 +1589,12 @@ data sets with their declared words and their capability ceiling, and when it ra
 null when no source here holds one. Its ceiling is judged for the source as the
 assignment would store it, its access included. `knowledge.source.worker_profiles`
 answers a `spec` for each profile from the same report, its ceiling judged for the
-source that stored it. The preview holds nothing between the two calls, so the
-assignment checks again. Against a server that does not know the operation the command
-prints "This server cannot preview; nothing was written." and exits 2.
+source that stored it. When the reports cannot be read, the preview fails, and
+`knowledge.source.worker_profiles` still lists every profile, each with a null `spec`,
+and the answer's `degraded` names `spec_unread`, so a failed read never hides an
+approval to revoke. The preview holds nothing between the two calls, so the assignment
+checks again. Against a server that does not know the operation the command prints
+"This server cannot preview; nothing was written." and exits 2.
 
 - An agent's source lives only in that agent's own namespace, and a source of any
   other worker subject only in a shared namespace; every reader of the namespace reads

@@ -981,15 +981,20 @@ _OP_FIELD_INSTEAD = {
 }
 
 
+def person_field_instead(name: str, field: str) -> str | None:
+    """What to do instead of giving `field`, which only a person may give, to `name`;
+    None for a field no text here names."""
+    return _OP_FIELD_INSTEAD.get((name, field)) or _PERSON_FIELD_INSTEAD.get(field)
+
+
 def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
     """The refusal of a call to `name` that gives `fields`, which only a person may give:
     the op stays on MCP without them."""
-    instead = _OP_FIELD_INSTEAD.get((name, fields[0])) or _PERSON_FIELD_INSTEAD[fields[0]]
     return {
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": instead,
+        "instead": person_field_instead(name, fields[0]),
     }
 
 

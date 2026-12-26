@@ -68,11 +68,7 @@ class HttpBinder:
         )
         # The call whose first success with a JSON body reports the version, until it
         # is read this turn.
-        self._reports: Call | None = None
-        if version is not None and version.binding == "fetch":
-            self._reports = mapping.fetch.call()
-        elif version is not None and version.binding == "list" and mapping.listing is not None:
-            self._reports = mapping.listing.call()
+        self._reports = mapping.version_call
 
     def _check_version(self, call: Call, answer: Answer, structured: Any) -> None:
         """Refuse an answer that reports another API version than the mapping's."""
