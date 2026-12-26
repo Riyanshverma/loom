@@ -329,6 +329,7 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
             lock_until=None,
             redacted_at=None,
             content_sha256=_sha("new"),
+            value="new",
         )
 
     async def no_profiles(*_a: Any, **_k: Any) -> list[Any]:
@@ -349,6 +350,7 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_profiles)
     monkeypatch.setattr(memory_repo, "redact_versions", redact_versions)
+    monkeypatch.setattr(memory_repo, "shared_copies", no_profiles)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", derivatives)
     monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
     monkeypatch.setattr("server.memory.domain.lock.assert_unlocked", lambda *a, **kw: None)
@@ -619,6 +621,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
             lock_until=None,
             redacted_at=None,
             content_sha256=_sha("new"),
+            value="new",
         )
 
     async def no_rows(*_a: Any, **_k: Any) -> list[Any]:

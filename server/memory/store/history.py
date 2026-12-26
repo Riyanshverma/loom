@@ -13,7 +13,7 @@ from typing import Any
 from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import to_naive_utc_second
-from server.core.hashing import hash_text
+from server.core.hashing import clickhouse_row_value, hash_text, served_content_sha256
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -145,6 +145,9 @@ class HistoryTarget:
     org: str
     memory_id: str
     content_sha256: str  # the hash of the version's text, which its search rows carry too
+    # The hash of the value ClickHouse serves for the version, which a promotion copies: an
+    # object without its null members. '' when the read had no value (the journal's).
+    served_sha256: str = ""
     tags: tuple[str, ...] = ()
     redacted_at: str | None = None
     expires_at: str | None = None
@@ -169,6 +172,7 @@ class HistoryTarget:
             memory_key=str(r.get("memory_key") or ""),
             version=int(r.get("version") or 0),
             content_sha256=str(r.get("content_sha256") or ""),
+            served_sha256=served_content_sha256(clickhouse_row_value(r)),
             tags=tuple(r.get("tags") or ()),
             redacted_at=str(r["redacted_at"]) if r.get("redacted_at") else None,
             expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
@@ -482,14 +486,16 @@ async def _delivered_target(
     cols = (
         "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
         "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
-        "source_trace, memory_type, input_namespaces, label_set_id, reach_removed"
+        "source_trace, memory_type, input_namespaces, label_set_id, reach_removed, "
+        "value, toString(value_json) AS value_json"
     )
     at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
     r = await ch.query_one(
         f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
                memory_key, version, content_sha256, tags, redacted_at, expires_at,
-               source_trace, memory_type, input_namespaces, label_set_id, reach_removed
+               source_trace, memory_type, input_namespaces, label_set_id, reach_removed,
+               value, value_json
         FROM (
             SELECT {cols} FROM loom.memory_versions WHERE {at}
             UNION ALL

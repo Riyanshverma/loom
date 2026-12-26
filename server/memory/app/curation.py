@@ -37,7 +37,7 @@ from server.core.cursors import (
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
-from server.core.hashing import sha256_value
+from server.core.hashing import served_content_sha256, sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -1037,10 +1037,18 @@ async def _scrub_version(
 ) -> MemoryRedactOutput:
     """`redact_version`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
+    from server.core import pg
 
     now = naive_utc_now()
     reason_blob = reason[:512]
     by_blob = redacted_by[:128]
+    shared_keys: set[str] = set()
+    if not pg.enabled():
+        # Before the version: a copy is matched by the value the version serves, which a
+        # retry could not read once the version is scrubbed. No later promotion copies the
+        # text: it holds the key's write fence and checks that its source is the live head.
+        live = head if head is not None and head.redacted_at is None else None
+        shared_keys = await _scrub_shared_copies(org, target, live)
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
@@ -1088,7 +1096,9 @@ async def _scrub_version(
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
-    shared_keys = await _scrub_shared_copies(org, target, head_now)
+    if pg.enabled():
+        # After `redact_versions`, which waits out a publisher of the old text in flight.
+        shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 
     await redact_candidates(org, target, head_now, copies)
@@ -1315,11 +1325,16 @@ async def _scrub_profile_derivatives(
 async def _scrub_shared_copies(
     org: str, target: HistoryTarget, head_now: MemoryRow | None
 ) -> set[str]:
-    """Scrub the shared copies promoted from the key that hold the redacted text, or that
-    an earlier run scrubbed, and their search rows; return the copies' keys."""
+    """Scrub the shared copies promoted from the key that hold the redacted text, as it is
+    stored or as it is served, or that an earlier run scrubbed, and their search rows;
+    return the copies' keys. A live head that holds the text keeps them."""
     import server.memory.store as memory_repo
 
-    if head_now is not None and head_now.content_sha256 == target.content_sha256:
+    texts = {target.content_sha256, target.served_sha256} - {""}
+    if head_now is not None and texts & {
+        head_now.content_sha256,
+        served_content_sha256(head_now.value),
+    }:
         return set()
     source = promotion_source(
         org, target.namespace, target.agent, target.user_id, target.session_id, target.memory_key
@@ -1327,7 +1342,7 @@ async def _scrub_shared_copies(
     shared = [
         c
         for c in await memory_repo.shared_copies(org, target.namespace, source)
-        if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == target.content_sha256
+        if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) in texts
     ]
     if not shared:
         return set()

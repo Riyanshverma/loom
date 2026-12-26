@@ -28,7 +28,7 @@ SECRET = {"note": "the vault code is 4417"}
 SOURCE = promotion_source("acme", "shop", "a", "-", "-", "k")
 
 
-def _target(value: Any = SECRET) -> HistoryTarget:
+def _target(value: Any = SECRET, served: Any = None) -> HistoryTarget:
     return HistoryTarget(
         namespace="shop",
         agent="a",
@@ -39,7 +39,12 @@ def _target(value: Any = SECRET) -> HistoryTarget:
         org="acme",
         memory_id="33333333-3333-3333-3333-333333333333",
         content_sha256=sha256_value(value),
+        served_sha256=sha256_value(served or value),
     )
+
+
+def _head(value: Any, served: Any = None) -> SimpleNamespace:
+    return SimpleNamespace(content_sha256=sha256_value(value), value=served or value)
 
 
 @pytest.fixture
@@ -83,8 +88,33 @@ async def test_the_copies_holding_the_text_are_scrubbed(calls: dict[str, Any]) -
 
 
 async def test_a_live_head_holding_the_text_keeps_its_copies(calls: dict[str, Any]) -> None:
-    assert await _scrub(head=SimpleNamespace(content_sha256=sha256_value(SECRET))) == set()
+    assert await _scrub(head=_head(SECRET)) == set()
     assert calls == {"read": [], "scrubbed": [], "bumps": []}
+
+
+# ClickHouse serves an object without its null members, and a promotion copies the served value.
+WITH_NULL = {**SECRET, "owner": None}
+
+
+async def test_a_copy_of_the_served_value_is_scrubbed(calls: dict[str, Any]) -> None:
+    target = _target(WITH_NULL, served=SECRET)
+    head = _head({"note": "rotated"})
+    assert await curation._scrub_shared_copies("acme", target, head) == {"k", "old", "renamed"}
+
+
+@pytest.mark.parametrize(
+    ("target", "head"),
+    [
+        (_target(SECRET), _head(WITH_NULL, served=SECRET)),
+        (_target(WITH_NULL, served=SECRET), _head(SECRET)),
+    ],
+    ids=["the head stores a null member", "the redacted version stores one"],
+)
+async def test_a_live_head_serving_the_text_keeps_its_copies(
+    calls: dict[str, Any], target: HistoryTarget, head: Any
+) -> None:
+    assert await curation._scrub_shared_copies("acme", target, head) == set()
+    assert calls["scrubbed"] == []
 
 
 async def test_a_text_never_promoted_reaches_only_copies_already_scrubbed(
