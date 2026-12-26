@@ -972,6 +972,9 @@ Both must have the same name and matching documentation. The next distinct
 file on the page must contain a method on a class the question names, and
 its location must fit the budget. In that case `retrieval_work.preview_delegates`
 is 1. Explicit lookups and reranked results keep their order.
+With reranking disabled and no path tracking or deadline, a preview
+checks the top files for a possible pair before reading its indexed
+source. If any of those locations have changed, Loom keeps the ranking.
 
 Each hit keeps its original `path`, `start_line` and `end_line`.
 Use those fields with `code.read` for the full span. The `next` hint names
