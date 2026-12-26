@@ -58,7 +58,12 @@ _CLIENTS = {"AsyncClient", "Client"}
 # and a client's own sending methods.
 _HELPERS = {"get", "post", "put", "patch", "delete", "head", "options", "stream", "request"}
 _SENDERS = _CLIENTS | _HELPERS
-_PINNED = {"server/auth/issuer_keys.py", "server/memory/app/classify.py", "server/core/webhooks.py"}
+_PINNED = {
+    "server/auth/issuer_keys.py",
+    "server/core/webhooks.py",
+    "server/knowledge/app/unfurl.py",
+    "server/memory/app/classify.py",
+}
 _VETTERS = {"pinned_target", "vet_host"}
 
 
