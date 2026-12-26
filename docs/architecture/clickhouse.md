@@ -2842,16 +2842,18 @@ lexical-stats-rebuild` folds the namespace again, and a user erasure folds the u
 namespaces again. The roll-up has no user or session column, so a narrowed lookup counts the
 caller's own rows of `memory_embeddings` instead.
 
-`knowledge.search` ranks its lexical leg with three numbers for each namespace it reads:
-the count of live chunks, their mean length, and each query term's document frequency.
-The count and the mean are one aggregate over `loom.chunks.doc_len`, which reads no
-text. `doc_len` is a `MATERIALIZED` column: the number of `splitByNonAlpha` runs of the
-chunk's lower-cased context and text, the length the ranked statement scores with.
-ClickHouse computes it on every insert, whichever build sent the row, and a copy made
-with `SELECT *` (a moved document, a rebuilt vector column) computes it again. A part
-written before the column existed computes it on read, from the two text columns, until
-a merge writes it. The document frequencies are merged from the `chunk_term_freq`
-states.
+`knowledge.search` ranks its lexical leg with three numbers for each namespace it
+reads: the count of live chunks, their mean length, and each query term's document
+frequency. The count and the mean are one aggregate over `loom.chunks.doc_len`, which
+reads no text. `doc_len` is a `MATERIALIZED` column: the number of words of the
+chunk's lower-cased context and text ([the word split](#the-word-split)), the length
+the ranked statement scores with. ClickHouse computes it on every insert, whichever
+build sent the row, and a copy made with `SELECT *` (a moved document, a rebuilt
+vector column) computes it again. A part written before the column existed computes it
+on read, from the two text columns, until a merge writes it. A length stored before
+migration 460 counts a run of a script written without spaces as one word until
+`ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len` writes it again. The document
+frequencies are merged from the `chunk_term_freq` states.
 
 Each server process caches a namespace's count and mean length, and each term's
 document frequency in a namespace, for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds. The
@@ -2883,6 +2885,106 @@ of `decision.review_queue`, sets `ignore_data_skipping_indices = 'memory_key_ngr
 sort key already narrows it, and checking each key against each granule's ngram filter
 took seconds for 75,000 keys.
 
+### The word split
+
+Memory and knowledge keyword search split a text into words one way on the write side
+and on the query side (`server/core/bm25.py`). A word is a run of the characters
+`splitByNonAlpha` keeps, which splits at ASCII whitespace and punctuation other than
+`~`, except in a run that holds a character of a script written without spaces between
+words: Thai, Lao, Myanmar, Khmer, and Chinese and Japanese with the kana, CJK punctuation
+and fullwidth forms they are written with (`bm25.UNSPACED_BLOCKS`). ICU's word break
+iterator splits such a run into the words its dictionaries find, and a segment that
+holds no letter or digit is no word, so `使用ClickHouse存储数据。` is `使用`, `ClickHouse`,
+`存储` and `数据`. Korean puts spaces between words and is split as Latin text is: a
+particle stays joined to its noun (`서울에서`).
+
+- **Write side.** `bm25.words_sql(x)` splits by `splitByNonAlpha` and replaces each run
+  that matches the class with `tokens(run, 'icu', 'en')`, only in a row that is not
+  ASCII and holds a character of the class. It is the split of the four views that count
+  terms (`memory_term_freq_refresh`, `chunk_term_freq_mv`, `chunk_context_term_freq_mv`
+  and `chunk_terms_mv`), of `loom lexical-stats-rebuild` and of `chunks.unspaced_words`.
+  That `MATERIALIZED` column stores the words of a chunk whose context or text holds a
+  character of the class, and [] for any other chunk. The knowledge statements read a
+  chunk's words from it, or split the runs of a chunk it holds none for
+  (`lexical.WORDS`), and `chunks.doc_len` counts those words.
+- **Query side.** `bm25.query_tokens` splits with icu4py, a wheel that bundles ICU (MIT,
+  with ICU under the Unicode licence) for Linux on glibc and musl, macOS and Windows;
+  the server image and Loom Lite install it from the lock. It finds the words
+  ClickHouse's `icu` tokenizer finds: none differed over 296,000 words of Chinese,
+  Japanese, Korean, Thai, Lao, Khmer and Myanmar text on 26.8 and 26.12, nor over
+  942,000 words of Chinese, Japanese and Korean text in chDB 26.12 on Linux aarch64.
+  `tests/unit/test_word_split.py` holds the two splits to each other on clickhouse-local
+  and `tests/unit/test_chdb.py` in chDB; `tests/integration/test_unspaced_words.py` runs
+  on the oldest release too, and the Lite smoke (`scripts/gates/lite_smoke.py`) finds a
+  Chinese document by a word inside it on each platform Lite installs on.
+  `memory.search`'s lexical, hybrid and rrf arm scores the lemmas of a query's words in
+  ASCII letters, its words that hold a letter or digit outside ASCII, Korean and
+  Cyrillic as well as these scripts, and every word of a run of these scripts, a Latin
+  word written against one included, which the lemmas' word boundary does not find
+  (`lexical.non_ascii_words`): `使用ClickHouse存储` scores `使用`, `clickhouse` and `存储`. Its
+  lexical pool takes `recall.query_words` with such a run split into its words
+  (`bm25.joined_words`). `bm25_hybrid` and `knowledge.search` score `query_tokens`.
+- **Text indexes.** The indexes split by `splitByNonAlpha` and hold a whole run, so a
+  word found inside one is no index token. A statement tests such a word as a substring
+  (`bm25.holds_any_sql`, `arrayExists` over `position`, which takes any number of words
+  where `multiSearchAny` refuses more than 255): memory's lexical and `bm25_hybrid`
+  predicates and its lexical pool test it against `e.content_excerpt_lc`, and
+  knowledge's token guard against the two lower-case columns. A substring test prunes no
+  granule, so a knowledge text ranking with such a word reads the text columns of its
+  namespaces whole; a ranking from postings reads its terms' ranges as for any word.
+  Memory's lexical and `bm25_hybrid` predicates OR a key or cosine test that no index
+  serves in any case. For such a word the lexical pool's `ranked` and `level_nearest`
+  statements read the excerpts of every row of the namespace under FINAL; for a query of
+  Latin words the text indexes prune them. `match: "all"` and the date-ordered read of
+  `order: "recent"` keep a chunk for such a word only when its words hold it, as the
+  ranked leg does.
+- **Cost.** ICU runs only on rows that hold such a character: about 75 µs per KB of
+  Chinese text on the insert (96 MB in 7.3 s on two threads). The gate adds 0.1 s per
+  million ASCII rows of 290 bytes, and 0.9 s per million rows of European text with
+  accents. A read that split the text would pay about the same: over 77,000 chunks of
+  Chinese documentation, 100 MB of text, the mirror candidates stream would take 6.3 s of
+  CPU for any query, an English one included, and the text ranking 6.4 s for `的研究`, whose
+  particle `的` 72,000 of the chunks hold. Reading `unspaced_words`, the text ranking,
+  `match: "all"`, the date-ordered read and the mirror stream take 0.15 to 0.48 s for
+  `研究`, `的研究` and `搜索`, and the text ranking 0.28 s for `deploy`. Over a million memory
+  excerpts of 316 bytes on average, half of them Chinese, on 26.12, the lexical pool
+  reads every row for `研究`, which 1% of the rows hold inside a longer run: `ranked` reads
+  941 MiB in 1.2 s and 2.4 s of CPU, and `level_nearest` 1.6 GiB in 1.7 s and 3.1 s of
+  CPU. For `deploy`, a Latin word every granule holds there, the two read as many rows in
+  1.0 s and 1.5 s; a rarer Latin word reads the granules its index keeps. The column
+  takes about as many compressed bytes as the text it splits (46 MB beside the text's 47
+  MB), the uncompressed words a statement reads are about three times the text, and an
+  insert of such text takes about 10% longer. On the query side icu4py adds 14 ms to the
+  import, 11 MB of memory and about 0.09 ms to a 320-character Chinese query; its wheel
+  installs 43 MB, 33 MB of it ICU's data.
+- **Rows split before.** Migration 460 changes the four views' select and the
+  expression of `doc_len`, and adds `unspaced_words`, which is metadata only.
+  ClickHouse splits every row inserted after it, whichever build sent it; a document
+  frequency folded, a posting written and a `doc_len` stored before it keep whole runs
+  until the operator rebuilds them ([rolling upgrades](rolling-upgrades.md), rule 925;
+  [upgrades](../operations/upgrades.md#keyword-search-in-chinese-japanese-and-thai)). A
+  part written before it computes `unspaced_words` on read, and so splits its chunks of
+  these scripts at each read that names them, until a merge or `MATERIALIZE COLUMN`
+  stores the column.
+
+The session plane (`conversation.search`, `loom.session_term_freq`, the `conversations`
+and `memory_evidence` indexes) keeps whole runs on both sides (`bm25.run_tokens`).
+
+A Latin word written against such a run with no space (`使用ClickHouse`) is a word of the
+frequencies and the postings, but a statement that looks a Latin word up in the text
+indexes, which hold the whole run, misses it when the query writes the word on its own.
+The knowledge text ranking's token guard does, and so do the terms of `match: "all"`,
+which filter every leg whatever the ranking, the text term of `order: "recent"`, and
+memory's lexical and `bm25_hybrid` predicates and its lexical pool, whose substring test
+carries only the words of these scripts. So `knowledge.search` with `query: "ClickHouse"`
+and `match: "all"` keeps no chunk `使用ClickHouse存储数据`, and `memory.search` in lexical mode
+does not return an excerpt `使用ClickHouse存储` for `ClickHouse`. The ranked leg of a
+namespace whose postings are complete finds it, with `match: "any"`. A query that writes
+the word against such text as well finds the row: a statement that ORs the query's words
+finds it by a word of the script, and `match: "all"` looks each word of that run up among
+the chunk's words, the Latin one too (`search_match.joined_tokens`), so `使用ClickHouse存储`
+keeps the chunk `使用ClickHouse存储数据。` and drops `使用Redis存储`.
+
 ### Rank, then read rows
 
 The ranked lexical leg of `knowledge.search` sends a ranking statement and a row read,
@@ -2891,29 +2993,33 @@ and a third statement only when a tie group runs past the ranked rows. A namespa
 text. Both rankings score with one BM25 expression, the same idfs and the same mean
 length, so a chunk's score has the same bits under either.
 
-**The text ranking** reads the two lower-case text columns, the key columns and the columns
-the request filters on. It splits a chunk's context and text once into `words`, keeps
-the chunks in which a query token has a positive count (`hasAny(words, tokens)`),
-scores them with BM25 and returns the first `2 × top_k` keys by score, then key: the
-key `(namespace, source_uri, chunk_idx, doc_version)`, the score and the score's 64
-bits. `chunks` is a plain MergeTree, so one key can hold several rows: `LIMIT 1 BY` the
-key, after the order, keeps the best-scored row of each, and a key takes one place.
-With a `LIMIT BY` between the order and the limit ClickHouse sorts every candidate and
-not the first `2 × top_k`, so the statement's memory grows with the candidates of the
-query's words, by one key and one score for each.
-It names no vector and no `content`. A candidate is decided on the words the score
-counts, so no candidate scores 0. Beside that test a token guard lets the text indexes
-skip the parts and granules that hold no query token: `hasAnyTokens` over each of the two
-columns, joined by `OR`, with the query's tokens as the indexes split them
-(`lexical.index_tokens`). Neither index alone can rule a granule out of an `OR` over two
-columns; the plan's `<Combined skip indexes>` step joins their answers and skips the
-granules both rule out. The indexes' tokenizer splits at every ASCII byte that is not a
-letter or a digit, so it also splits at `~`, at the control bytes and at DEL, where the
-`splitByNonAlpha` function the score uses does not: `head~1` is guarded by `head` and
-`1`. A chunk whose words hold a token holds each of its pieces as an index token, so the
-guard keeps every candidate. A query token made only of those bytes has no piece, and the
-statement then carries no guard. The statement that orders a tie group carries the same
-guard.
+**The text ranking** reads the two lower-case text columns, `unspaced_words`, the key
+columns and the columns the request filters on. It takes a chunk's words once as `words`
+(`lexical.WORDS`), keeps the chunks in which a query token has a positive count
+(`hasAny(words, tokens)`), scores them with BM25 and returns the first `2 × top_k` keys
+by score, then key: the key `(namespace, source_uri, chunk_idx, doc_version)`, the score
+and the score's 64 bits. `chunks` is a plain MergeTree, so one key can hold several
+rows: `LIMIT 1 BY` the key, after the order, keeps the best-scored row of each, and a
+key takes one place. With a `LIMIT BY` between the order and the limit ClickHouse sorts
+every candidate and not the first `2 × top_k`, so the statement's memory grows with the
+candidates of the query's words, by one key and one score for each. It names no vector
+and no `content`. A candidate is decided on the words the score counts, so no candidate
+scores 0. Beside that test a token guard lets the text indexes skip the parts and
+granules that hold no query token: `hasAnyTokens` over each of the two columns, joined
+by `OR`, with the query's tokens as the indexes split them (`lexical.index_tokens`).
+Neither index alone can rule a granule out of an `OR` over two columns; the plan's
+`<Combined skip indexes>` step joins their answers and skips the granules both rule out.
+The indexes' tokenizer splits at every ASCII byte that is not a letter or a digit, so it
+also splits at `~`, at the control bytes and at DEL, where the `splitByNonAlpha`
+function the score uses does not: `head~1` is guarded by `head` and `1`. A chunk whose
+words hold a token holds each of its pieces as an index token, so the guard keeps every
+candidate but one: a Latin word written against a run of a script written without spaces
+(`使用ClickHouse`), which is a word while the indexes hold the whole run ([the word
+split](#the-word-split)). A query token made only of those bytes has no piece, and the
+statement then carries no guard. A word found inside a run of a script written without
+spaces is no index token: the guard ORs a substring test of those words over the two
+columns ([the word split](#the-word-split)). The statement that orders a tie group
+carries the same guard.
 
 **The row read** fetches the hit's columns and `cosineDistance(embedding, query)` at
 exact keys, at most 64 a statement, under the same filters as the ranking. It returns
@@ -3132,16 +3238,16 @@ ranks a namespace from it once the namespace's postings are complete
 ([above](#rank-then-read-rows)).
 
 **The rows.** A chunk with text and a vector, in a namespace that is not an access
-list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context
-and text, split and lower-cased as the ranking splits them
-(`splitByNonAlpha(lowerUTF8(…))`), and one _chunk row_ whose `term` is `''`. A term row
-carries the word's count in the chunk (`term_count`), the chunk's length in words of
-any length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
-`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row
-carries the chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a
-term row. It maps a posting's id back to the chunk's key, lets a user erasure find a
-user's postings without `chunks`, and says that the chunk's postings exist. The columns
-are not named `tf` and `dl`: the BM25 expression binds those names in its lambdas.
+list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context and
+text, split and lower-cased as the ranking splits them (`bm25.words_sql(lowerUTF8(…))`,
+[the word split](#the-word-split)), and one _chunk row_ whose `term` is `''`. A term row
+carries the word's count in the chunk (`term_count`), the chunk's length in words of any
+length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
+`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row carries the
+chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a term row. It maps
+a posting's id back to the chunk's key, lets a user erasure find a user's postings
+without `chunks`, and says that the chunk's postings exist. The columns are not named
+`tf` and `dl`: the BM25 expression binds those names in its lambdas.
 
 **The key** is `(org, namespace, term, version_id, chunk_idx)`: the rows of one term in
 one namespace are one range, in the order of the chunks they belong to. `version_id` is

@@ -2256,6 +2256,7 @@ jobs:
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
           tests/integration/test_memory_unicode_excerpt.py
+          tests/integration/test_unspaced_words.py
           tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
           tests/integration/test_names_replaced.py

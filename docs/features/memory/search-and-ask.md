@@ -91,6 +91,18 @@ The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total
 | `related`     | Facet overlap (tags and `entity_filter`).        |
 | `temporal`    | Date-aware ordering.                             |
 
+The lexical arm (`lexical`, `hybrid`, `rrf`) scores the lemmas of the query's words in
+ASCII letters and, as written, its words with a letter or digit outside ASCII, such as
+Korean or Cyrillic words. Chinese, Japanese, Thai, Lao, Khmer and Myanmar text is split
+into words with ICU's dictionaries, as the term statistics split the stored text, and
+every word of such a run is scored, a Latin word written against it (`使用ClickHouse`)
+included; `bm25_hybrid` and the lexical candidate pool take those words too. A word
+written inside a sentence of these scripts is matched inside the memory's text, so `研究`
+finds `这项研究将在明年发表。` ([the word split](../../architecture/clickhouse.md#the-word-split)).
+A Latin word alone is not matched as a word of a memory that writes it against such text
+with no space: `ClickHouse` does not find `使用ClickHouse存储` in `lexical` mode. A query
+with none of those words is matched as one phrase.
+
 A request that sets neither `search_mode` nor `recipe` gets the namespace's
 `retrieval_defaults.search_mode`, else `LOOM_MEMORY_SEARCH_DEFAULT_MODE` (`semantic`).
 The Python SDK's `search` always sends `search_mode` (default `rrf`), so the server

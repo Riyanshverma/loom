@@ -41,18 +41,27 @@ VECTOR_DIM = 3072
 ACL_NAMESPACE = "acl-0123456789abcdef01234567"
 
 
+def _latest_query() -> str:
+    """The last statement of the migrations that sets the view's query."""
+    files = (ROOT / "schemas" / "migrations").glob("*.sql")
+    [*_, last] = sorted(
+        (int(f.stem.split("_")[0]), f.name) for f in files if QUERY in f.read_text()
+    )
+    return [s for s in migration(last[1]) if s.startswith(QUERY)][-1]
+
+
 def _statements() -> dict[str, str]:
-    """The migration's statements by what each does, then the hidden-text file's column
-    of the postings and query of the view, its last two."""
+    """The migration's statements by what each does, the hidden-text file's column of
+    the postings, and the view's query as the last migration that sets it leaves it."""
     table, view, column, materialize = migration(MIGRATION)
-    *_, hidden, query = migration(_HIDDEN_FILE.name)
+    *_, hidden, _query = migration(_HIDDEN_FILE.name)
     return {
         "table": table,
         "view": view,
         "column": column,
         "materialize": materialize,
         "hidden": hidden,
-        "query": query,
+        "query": _latest_query(),
     }
 
 
@@ -116,10 +125,12 @@ _STORED = (
 
 # The parity alphabet: what `splitByNonAlpha` keeps inside a word (`~`, a control byte,
 # digits, non-ASCII text), what it splits on (`_` among the punctuation), mixed case,
-# and words under three bytes.
+# words under three bytes, and runs of scripts written without spaces, which ICU splits
+# into words.
 _WORDS = (
     "alpha Beta GAMMA delta ~home config~backup ~ a\x01b x\x7fy snake_case __init__ k8s 2024 "
-    "0x7f 3 ab a é naïve café 東京 данные straße Über ÉCOLE Ω"
+    "0x7f 3 ab a é naïve café 東京 данные straße Über ÉCOLE Ω "
+    "这项研究将在明年发表。 東京で会議が開かれました วันนี้อากาศดีมาก"
 ).split(" ")
 _SEPARATORS = (" ", "  ", "\n", "\t", ", ", ". ", "-", "/", "_", "(", ")", "!", ":")
 
@@ -193,6 +204,7 @@ def test_the_view_s_counts_and_length_equal_the_ranked_statement_s() -> None:
     assert any("~" in t for t in terms) and any("\x01" in t for t in terms)
     assert any(t.isdigit() for t in terms) and any(not t.isascii() for t in terms)
     assert "snake" in terms and "case" in terms and "snake_case" not in terms
+    assert {"研究", "会議", "อากาศ"} <= terms and "这项研究将在明年发表。" not in terms
     assert any(count > 1 for held in want_terms.values() for count in held.values())
 
 
@@ -202,11 +214,36 @@ def test_a_word_above_128_bytes_is_not_a_term_and_counts_in_the_length() -> None
     a term may be is left out, or when either is left out of the chunk's length, which
     the ranked statement counts."""
     longest, over = "x" * TERM_MAX_BYTES, "y" * (TERM_MAX_BYTES + 1)
-    # Three bytes a character: 43 of them are 129 bytes.
-    wide = "東" * 43
+    # Three bytes a character: 43 of them are 129 bytes. Hangul is written with spaces,
+    # so the run stays one word.
+    wide = "한" * 43
     rows = run(_setup(_chunk("doc", f"short {longest} {over} {wide} ab")), _STORED)
     assert {r["term"]: r["term_count"] for r in rows} == {"": 0, "short": 1, longest: 1}
     assert {r["doc_len"] for r in rows} == {5}
+
+
+def test_a_run_written_without_spaces_is_stored_as_its_words() -> None:
+    """Fails when a run of Chinese, Japanese or Thai text is stored as one posting, as
+    `splitByNonAlpha` keeps it, so a search for a word inside it finds no chunk, or when
+    a Latin word written against such a run with no space is not a posting of its own.
+    Korean is written with spaces: its runs stay whole."""
+    rows = run(
+        _setup(
+            _chunk("zh", "他补充道，这项研究将在明年发表。", context="使用ClickHouse存储"),
+            _chunk("ja", "東京で会議が開かれました", idx=1),
+            _chunk("th", "วันนี้อากาศดีมาก", idx=2),
+            _chunk("ko", "회의는 내일 서울에서 열립니다", idx=3),
+        ),
+        _STORED,
+    )
+    by_chunk: dict[int, set[str]] = {}
+    for row in rows:
+        by_chunk.setdefault(row["chunk_idx"], set()).add(row["term"])
+    assert {"研究", "明年", "发表", "补充", "使用", "clickhouse", "存储"} <= by_chunk[0]
+    assert {"東京", "会議"} <= by_chunk[1] and {"อากาศ", "วัน", "มาก"} <= by_chunk[2]
+    assert by_chunk[3] == {"", "회의는", "내일", "서울에서", "열립니다"}
+    lengths = {r["chunk_idx"]: r["doc_len"] for r in rows if r["term"] == ""}
+    assert lengths == {0: 9 + 3, 1: 9, 2: 5, 3: 4}
 
 
 def test_the_chunk_row_carries_the_key_and_term_rows_do_not() -> None:

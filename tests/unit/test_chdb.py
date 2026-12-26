@@ -22,10 +22,11 @@ from clickhouse_connect.driver.exceptions import DatabaseError, ProgrammingError
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import ValidationError
 
-from server.core import ch, chdb
+from server.core import bm25, ch, chdb
 from server.core.ch_errors import is_throw_if_refusal
 from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import Settings
+from tests.unit.test_word_split import TEXTS
 
 
 @pytest.mark.parametrize(
@@ -677,6 +678,25 @@ def test_the_engine_runs_the_pools_its_config_sets(engine: Path) -> None:
         .result_rows
     )
     assert dict(rows) == {"background_pool_size": "16", "background_schedule_pool_size": "16"}
+
+
+@_REAL_ENGINE
+def test_the_engine_splits_unspaced_text_as_the_query_side_does(engine: Path) -> None:
+    """Fails when the engine's `icu` tokenizer, which the term views and
+    `chunks.unspaced_words` run on Lite, finds other words in a text of Chinese, Japanese,
+    Thai, Lao, Khmer or Myanmar than icu4py finds on the query side, or is missing: a query
+    word would be no term Lite's views counted, or an insert of such text would fail."""
+    client = chdb.sync_client()
+    try:
+        rows = client.query(
+            f"SELECT x, {bm25.words_sql('x')} FROM (SELECT arrayJoin({{t:Array(String)}}) AS x)",
+            parameters={"t": TEXTS},
+        ).result_rows
+    finally:
+        client.close()
+    assert {text: list(words) for text, words in rows} == {
+        text: [text[start:end] for start, end in bm25.word_spans(text)] for text in TEXTS
+    }
 
 
 @_REAL_ENGINE

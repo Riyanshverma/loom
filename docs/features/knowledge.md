@@ -6703,6 +6703,12 @@ for the whole of the BM25 leg's list
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The page
 and every field of its hits are the same either way.
 
+The BM25 leg finds a word written inside a sentence of Chinese, Japanese, Thai, Lao,
+Khmer or Myanmar, which put no spaces between words: the stored text and the query are
+split into words with ICU's dictionaries, so `研究` finds `这项研究将在明年发表。`. Korean is
+split at its spaces, so a word matches with the particle written joined to it
+([the word split](../architecture/clickhouse.md#the-word-split)).
+
 ### Fusion, preferences and rewriting
 
 A fused search scores each hit, for every leg that ranked it, `w / (k + rank)`, its rank
@@ -6963,9 +6969,11 @@ and a search at a record time, and they only narrow the namespaces the request r
 - `match: "all"` keeps a chunk when its text or its context (title, description,
   breadcrumb) holds every word of the query. The default, `any`, leaves the lexical leg
   to match on one word. A word is what the lexical leg matches: a run of letters or
-  digits of three bytes or more, in any case. A query that holds no word is not
-  narrowed. A query of more than 32 words is refused with 422 `TOO_MANY_TOKENS`:
-  shorten it, or send `contains`.
+  digits of three bytes or more, in any case, where a run of Chinese, Japanese, Thai,
+  Lao, Khmer or Myanmar text is split into the words ICU's dictionaries find
+  ([the word split](../architecture/clickhouse.md#the-word-split)). A query that holds
+  no word is not narrowed. A query of more than 32 words is refused with 422
+  `TOO_MANY_TOKENS`: shorten it, or send `contains`.
 - `contains` keeps a chunk when its text holds the string as written, in any case: 1 to
   200 characters. It finds what words split: an error code, a UUID, a hyphenated setting
   name, a quoted log line. It reads the chunk's text and not its context. A string that
@@ -7578,8 +7586,9 @@ write time ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `order: "recent"` on `knowledge.search` answers "the latest documents that mention this
 word": the documents with a chunk whose text or context holds at least one word of the
-query, newest first, one hit per document. A word is a run of letters or digits, and the
-search matches those of three bytes or more, as the lexical leg does. A query whose words
+query, newest first, one hit per document. A word is a run of letters or digits, or a
+word of a run of Chinese, Japanese, Thai, Lao, Khmer or Myanmar text, and the search
+matches those of three bytes or more, as the lexical leg does. A query whose words
 are all shorter matches them instead, so `UI` matches `ui`. Ranking by relevance and
 sorting that page by date returns the newest of the most relevant documents, which is
 another answer.
@@ -11806,7 +11815,8 @@ a decision's **More** menu.
   namespaces a search reads. The lexical leg reads the stored counts of the query's
   words in a namespace whose postings are complete, one row for each chunk that holds
   one of them, so a word most chunks hold costs the most; in any other namespace it
-  splits the context and text of every live chunk into words. Neither ranking reads a
+  reads the words of every live chunk, stored at insert for a chunk of Chinese, Japanese
+  or Thai text and split from the context and text of any other. Neither ranking reads a
   vector or a stored text: both are read at the keys of the page's rows
   ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
   A search inside the sources named by `uri_prefix` scans only their chunks in the
@@ -11817,6 +11827,18 @@ a decision's **More** menu.
   vector of every chunk a query word matched, which the ranking does not read. Under
   load its searches were refused by the session-protection check each one runs, not by
   the vector statement.
+- **A Latin word written against Chinese or Japanese text with no space**
+  (`使用ClickHouse`) is found by the lexical leg in a namespace whose postings are
+  complete, with `match: "any"`. A query that holds the word alone misses it where a
+  statement looks the word up in the text indexes, which hold the whole run: the lexical
+  leg of a namespace ranked from chunk text, `match: "all"` in every mode, and
+  `order: "recent"`. So with `match: "all"`, `query: "ClickHouse"` keeps no chunk
+  `使用ClickHouse存储数据` and `query: "使用ClickHouse存储"` keeps it, since each word of
+  that run is looked up among the chunk's words. A Korean noun is found with its
+  particle (`서울에서`), not without it. Chunks stored before migration 460 hold each run
+  of such text as one word in their postings and document frequencies until the steps of
+  [upgrades](../operations/upgrades.md#keyword-search-in-chinese-japanese-and-thai)
+  rebuild them.
 - **A write at a `source_uri` replaces the document there.** An `add`, an `upsert` and
   each `bulk_add` entry retire the earlier version's text under both storage
   authorities. `replace: true` on `bulk_add` also skips an entry its live document

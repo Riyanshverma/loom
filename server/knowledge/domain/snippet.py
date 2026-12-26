@@ -15,16 +15,13 @@ from collections import Counter
 from collections.abc import Collection, Sequence
 from typing import Final, NamedTuple
 
-from server.core.bm25 import SEPARATORS
+from server.core.bm25 import word_spans
 from server.knowledge.domain.docset import whole_identifier_bounds
 
 # not a setting: the wire bound of `snippet_chars`
 SNIPPET_MIN: Final = 40
 # not a setting: the wire bound of `snippet_chars`
 SNIPPET_MAX: Final = 4_000
-
-# A run of the characters the lexical leg keeps inside a token (`bm25.SEPARATORS`).
-_WORD = re.compile(f"[^{re.escape(''.join(sorted(SEPARATORS)))}]+")
 
 
 class Window(NamedTuple):
@@ -76,9 +73,9 @@ def _densest(text: str, terms: Collection[str], chars: int) -> Window | None:
     if not wanted:
         return None
     hits = [
-        (m.start(), m.end(), word)
-        for m in _WORD.finditer(text)
-        if (word := m.group().lower()) in wanted
+        (start, end, word)
+        for start, end in word_spans(text)
+        if (word := text[start:end].lower()) in wanted
     ]
     held: Counter[str] = Counter()
     best: tuple[int, Window] | None = None

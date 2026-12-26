@@ -2822,7 +2822,7 @@ def _conversation_query(input: ContextPackInput) -> str:
     """The words the conversations section searches by: the query, less a history cue's
     own words under `history_cue`; "" when no word is left long enough to index."""
     query = _without_cue_words(input.query) if input.history_cue else input.query
-    return query if bm25.query_tokens(query, min_len=bm25.MIN_TERM_LEN) else ""
+    return query if bm25.run_tokens(query, min_len=bm25.MIN_TERM_LEN) else ""
 
 
 def _without_cue_words(query: str) -> str:

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.memory.app.retrieval.lexical import _lexical_score_expr, bm25_lexical_expr
+from server.memory.domain.search_sql import UNSPACED_HIT, bind_unspaced
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_confidence import anchor_weight_sql
 
@@ -57,6 +58,8 @@ class _FactRankTerms:
     # The per-mode rank expression, then the tail's prior group.
     rank_score_expr: str = ""
     prior_group_select: str = "0.0"
+    # bm25_hybrid's `token_or_neighbour` predicate holds `UNSPACED_HIT`.
+    unspaced_hit: bool = False
 
 
 def _fact_intent_boosts(q: SearchQuery, params: dict[str, Any]) -> tuple[str, str, str, str, str]:
@@ -308,15 +311,17 @@ def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRank
 NEIGHBOUR_WITHIN = "value_distance < 0.6"
 
 
-def token_or_neighbour(neighbour: str = NEIGHBOUR_WITHIN) -> str:
+def token_or_neighbour(neighbour: str = NEIGHBOUR_WITHIN, *, unspaced: bool = False) -> str:
     """bm25_hybrid's predicate: a row that holds a query token, or a strong semantic
     neighbour. `neighbour` tests the second half: the row's own distance, or the set of
-    near rows `_fact_leg_sql` reads from the codes (`_nearest_within_sql`)."""
+    near rows `_fact_leg_sql` reads from the codes (`_nearest_within_sql`). `unspaced`
+    adds `UNSPACED_HIT` to the first."""
+    held = f"OR {UNSPACED_HIT} " if unspaced else ""
     return (
         "(hasAnyTokens(e.content_excerpt_lc, {query_tokens:Array(String)}) "
         "OR hasAnyTokens(e.content_excerpt_stem, {query_stem_tokens:Array(String)}) "
         "OR hasAnyTokens(e.content_excerpt_lemma, {query_lemma_tokens:Array(String)}) "
-        f"OR {neighbour})"
+        f"{held}OR {neighbour})"
     )
 
 
@@ -366,7 +371,8 @@ def _bm25_hybrid_rank_score(
     # distance < 0.6); the OR keeps semantic-only hits the hybrid score
     # should still surface. The fact statement (fact_sql) selects
     # `value_distance` in every mode.
-    where.append(token_or_neighbour())
+    t.unspaced_hit = bind_unspaced(tokens, params)
+    where.append(token_or_neighbour(unspaced=t.unspaced_hit))
     return rank_score_expr
 
 
@@ -426,6 +432,9 @@ def _fact_mode_rank_score(
         # legs keeps those indexes from pruning (the key prefix prunes); the key leg
         # uses positionCaseInsensitive (short, ngrambf-indexed). Stem + lemma
         # legs catch morphological variants the raw lc leg misses.
+        held = (
+            f" OR {UNSPACED_HIT}" if bind_unspaced(params.get("score_tokens", []), params) else ""
+        )
         where.append(
             "(hasAnyTokens(e.content_excerpt_lc, {score_tokens:Array(String)}) "
             " OR hasAnyTokens(e.content_excerpt_stem, {score_stem_tokens:Array(String)}) "
@@ -433,7 +442,7 @@ def _fact_mode_rank_score(
             " OR arrayExists(t -> positionCaseInsensitive(e.memory_key, t) > 0, "
             "                {score_tokens:Array(String)}) "
             " OR positionCaseInsensitive(replaceAll(e.memory_key, '_', ' '), "
-            "                            {q_text_loose:String}) > 0)"
+            f"                            {{q_text_loose:String}}) > 0{held})"
         )
         rank_score_expr = (
             f"{t.lexical_score_expr} + {t.entity_boost_expr} "

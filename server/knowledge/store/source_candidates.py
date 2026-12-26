@@ -8,7 +8,7 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from server.core import label_scope
+from server.core import bm25, label_scope
 from server.core.background import bounded_gather
 from server.core.ch import CHClient, get_client, set_query_tag
 from server.knowledge.domain.assigned_source import counted_columns
@@ -211,6 +211,14 @@ _TOKEN_MATCH = (
     "(hasAnyTokens(content_lc, {toks:Array(String)}) "
     "OR hasAnyTokens(context_lc, {toks:Array(String)})) AND content_lc != ''"
 )
+# The same with the query's words of scripts written without spaces, bound as `utoks`,
+# which no index token stands for: one is matched among the chunk's words, as the ranked
+# leg and `match: "all"` match it (`lexical.held_word`).
+_HELD_MATCH = (
+    "(hasAnyTokens(content_lc, {toks:Array(String)}) "
+    "OR hasAnyTokens(context_lc, {toks:Array(String)}) "
+    f"OR ({lexical.held_word('utoks')})) AND content_lc != ''"
+)
 
 
 def _text_match(params: dict[str, Any], *, list_all: bool = False) -> str:
@@ -220,14 +228,20 @@ def _text_match(params: dict[str, Any], *, list_all: bool = False) -> str:
     which reads no text column."""
     if list_all:
         return "1"
-    return _TOKEN_MATCH if params.get("toks") else HOLDS_NEEDLE
+    if not params.get("toks"):
+        return HOLDS_NEEDLE
+    return _HELD_MATCH if "utoks" in params else _TOKEN_MATCH
 
 
 def _named(params: dict[str, Any]) -> dict[str, Any]:
     """`params` without what a statement ordered by date does not name: the query's
-    vector, a ranked leg's page size, and the words of a query that holds none."""
+    vector, a ranked leg's page size, and the words of a query that holds none; with
+    its words of scripts written without spaces as `utoks`."""
     unnamed = ("q", "top_k") if params.get("toks") else ("q", "top_k", "toks")
-    return {name: value for name, value in params.items() if name not in unnamed}
+    named = {name: value for name, value in params.items() if name not in unnamed}
+    if joined := bm25.unspaced(named.get("toks") or ()):
+        named["utoks"] = joined
+    return named
 
 
 # A row's place in a search ordered by date, and the bound position of a cursor: the

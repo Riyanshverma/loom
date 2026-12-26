@@ -22507,6 +22507,32 @@ in ClickHouse as before.
      the same by both builds. A rollback needs no step.
      `tests/unit/test_decision_strata_label.py` checks N; the mixed-version gate does not
      check this rule.
+925. **Keyword search splits a run of a script written without spaces into words**
+     (`460_unspaced_word_split.sql`, [the word split](clickhouse.md#the-word-split);
+     `bm25.words_sql`). The migration changes the select of the four views that count
+     memory and knowledge terms and the expression of `loom.chunks.doc_len`, and adds the
+     `MATERIALIZED` column `loom.chunks.unspaced_words`, which no build names on insert
+     and N-1 never reads. The views and the column run in ClickHouse on N's schema, so a
+     row N-1 inserts is split as one N inserts. What N-1 computes in its own code keeps
+     whole runs: its query words, its `loom lexical-stats-rebuild` and the postings its
+     fill writes through its own copy of the view's select. N's search finds such a row by
+     a word inside a run all the same, memory by substring and a knowledge text ranking by
+     the chunk's stored words; only a word's document frequency (an unseen word weighs as
+     the rarest) and, in a namespace ranked from its postings, the chunks N-1's fill wrote
+     miss it. N-1's search sends a whole run, which matches a stored whole run alone, so
+     it finds a row the views split only by its vector, as it found text of these scripts
+     before unless the query was a whole run of it. No row is wrong and nothing is gated.
+     Rebuild the statistics, the postings, the stored words and the stored lengths
+     ([upgrades](../operations/upgrades.md#keyword-search-in-chinese-japanese-and-thai))
+     once no process of N-1 runs workers or commands; on the upgrade from 1.4, a full
+     stop, that is once the new build has booted. After a rollback the views keep N's
+     select: N-1's text ranking counts whole runs where postings the view writes hold
+     words, so on such text its two rankings differ; the column stays and N-1 does not
+     read it. `tests/unit/test_chunk_terms_view.py` holds the view's select as the last
+     migration leaves it to `VIEW_SELECT_SQL`, `tests/unit/test_chunk_doc_len.py` checks
+     that a stored length keeps its value until `MATERIALIZE COLUMN` and that a chunk
+     inserted without naming the new column, before or after it, reads the words the split
+     gives, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

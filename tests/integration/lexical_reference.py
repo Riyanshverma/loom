@@ -102,7 +102,7 @@ async def statement(
     )
     distance = "copy_distance" if from_copy else "cosineDistance(embedding, {q:Array(Float32)})"
     sql = f"""
-        WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words
+        WITH {lexical.WORDS} AS words
         SELECT
             namespace,
             source_uri,

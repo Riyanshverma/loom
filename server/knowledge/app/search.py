@@ -117,6 +117,9 @@ class HybridSearchQuery:
     # Only chunks whose text or context holds every one of these words (`match: "all"`),
     # in every leg; empty = no such filter.
     every_token: list[str] = field(default_factory=list)
+    # Of `every_token`, the words the query writes in a run of a script written without
+    # spaces (`search_match.joined_tokens`): each is looked up among a chunk's words.
+    every_joined: tuple[str, ...] = ()
     # Only chunks the document-set filter keeps by their text (a literal string, in any
     # case or as a whole identifier), in every leg; the default keeps every chunk.
     docset: DocSetFilter = DocSetFilter()
@@ -1385,7 +1388,7 @@ def _uncarried_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]
         where.append("JSONExtractString(chunk_metadata, 'format') IN {formats:Array(String)}")
         params["formats"] = list(q.formats)
     if q.every_token:
-        terms, bound = lexical.every_token(q.every_token)
+        terms, bound = lexical.every_token(q.every_token, q.every_joined)
         where += terms
         params |= bound
     terms, bound = docset_sql(q.docset)
