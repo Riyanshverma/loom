@@ -142,6 +142,12 @@ can take precedence over a broader filename when the opening repeats the phrase
 and the file ranks first in text search. A question about two declarations can
 match one by name and the other by the words in its name.
 
+A single name cannot settle an exclusion or a separate follow-up.
+A preview can support a question with one condition when its opening
+matches the action and a word specific to the condition. A name such
+as `Query.when` in a definition question still names a method. The preview
+keeps its evidence in every case.
+
 For a topic such as `read frame`, the host can suggest a Go package function
 such as `ReadFrame` or a TypeScript module function such as `readFrame`. The
 function name must match two distinct words in the topic. The host checks the

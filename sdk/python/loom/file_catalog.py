@@ -14,10 +14,11 @@ from loom.file_selection import (
     _complete,
     _locations,
     _ordered_anchors,
+    definition_reference,
     looks_named,
     repository_path,
 )
-from loom.file_sources import SourceCatalog, definition_reference, source_catalog, source_paths
+from loom.file_sources import SourceCatalog, source_catalog, source_paths
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 

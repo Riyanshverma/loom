@@ -8,13 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from loom.file_selection import _parts, _root, _spelling
-
-_QUALIFIER = re.compile(
-    r"\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|unless|"
-    r"without|but|rather\s+than|instead\s+of|(?:and|or)\s+(?:how|why|what|which|where|who))\b",
-    re.I,
-)
+from loom.file_selection import _needs_context, _parts, _root, _spelling
 
 
 def _terms(words: Iterable[str]) -> tuple[str, ...]:
@@ -203,7 +197,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     """Check competing filenames and directories before suggesting a declaration."""
     # A module can name the subject without implementing the condition on it.
     # Leave those questions to source passages or the live index.
-    if _QUALIFIER.search(query):
+    if _needs_context(query):
         return ()
     words = re.findall(r"[a-zA-Z]{3,}", query.lower())
     roots = {_root(word) for word in words}

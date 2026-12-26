@@ -599,6 +599,8 @@ def test_each_location_question_needs_its_own_candidate():
         "Which module preserves pending updates instead of the writer?",
         "Which module preserves pending updates instead  of the writer?",
         "Which module preserves pending updates rather   than the writer?",
+        "Where are the tests for the writer?",
+        "Where is the writer documented?",
     ],
 )
 def test_a_filename_cannot_resolve_a_separate_condition(question):
