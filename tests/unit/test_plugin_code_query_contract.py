@@ -383,8 +383,10 @@ def test_prompt_pack_typed_fixtures_match_the_server_wire_contract():
         response.model_validate(wire["empty_responses"][op])
     CodeSearchOutput.model_validate(wire["responses"]["code.search"])
 
+    assert not CodeSymbolInput.model_validate(wire["requests"]["code.symbol"]).include_relationships
     body_request = CodeSymbolInput.model_validate(wire["symbol_body"]["request"])
     assert body_request.include_body
+    assert not body_request.include_relationships
     assert body_request.token_budget == 600
     CodeSymbolOutput.model_validate(wire["symbol_body"]["response"])
 

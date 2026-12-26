@@ -369,10 +369,10 @@ const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
 // test-named file.
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// A document: the index's document suffixes, a change log, release notes or a README by
-// its name, and a text file of a documentation directory that is not a build file.
+// HTML outside a published documentation tree can be a template or an application page.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
+  /(?:^|\/)(?:_site|_build\/(?:dir)?html)\/.+\.html?$/i,
   /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,

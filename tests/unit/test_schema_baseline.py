@@ -568,6 +568,7 @@ def test_the_journal_files() -> None:
         "457_memory_actor_subject_index.sql",
         "458_memory_chunk_vectors.sql",
         "459_decision_versions_gate.sql",
+        "460_unspaced_word_split.sql",
     ]
 
 

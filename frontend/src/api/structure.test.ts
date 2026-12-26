@@ -5,12 +5,15 @@ const post = vi.hoisted(() => vi.fn());
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post }));
 import {
   RELATION_DEFAULTS,
+  applyOntology,
   confirmOntology,
   decisionSpellings,
   listOntology,
   listOntologyNames,
   listRecordSchemas,
+  listStarters,
   ontologyVerbs,
+  planOntology,
   previewOntologyEntry,
   queryRecords,
   recordConflicts,
@@ -512,6 +515,23 @@ describe("structure client", () => {
     post.mockRejectedValueOnce(new ApiError({ status: 409, detail: { reason: "ontology_ref_missing" } }));
     await expect(confirmOntology(id, term, ["3f2a9c1e0b7d"], "")).rejects.toMatchObject({ status: 409 });
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if a starter's plan or apply sends `document` or `format` beside `starter`, which the
+  // ops refuse, or if the starter list sends more than the org.
+  it("plans and applies a starter by name alone, and lists the starters for the org", async () => {
+    const only = [{ kind: "entity_type", name: "team" }] as const;
+    const digests = [{ kind: "entity_type", name: "team", sha256: "a".repeat(64) }] as const;
+    post.mockResolvedValue({ starters: [] });
+    await planOntology(id, { starter: "engineering@1", status: "pending", only: [...only] });
+    await applyOntology(id, { starter: "engineering@1", status: "pending", only: [...only] }, [...digests]);
+    expect(await listStarters("acme")).toEqual([]);
+    const sent = { ...id, starter: "engineering@1", only, status: "pending" };
+    expect(post.mock.calls.map((c) => [c[0], c[1]])).toStrictEqual([
+      ["/v1/namespace.plan_ontology", sent],
+      ["/v1/namespace.apply_ontology", { ...sent, expect: digests }],
+      ["/v1/namespace.list_ontology_starters", { org: "acme" }],
+    ]);
   });
 
   // Fails if a person who backs out during the wait has the term confirmed anyway.

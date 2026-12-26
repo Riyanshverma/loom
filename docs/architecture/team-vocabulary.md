@@ -99,6 +99,10 @@ An apply with `source` writes one row to `loom.ontology_files` per `(org, namesp
 
 The apply files one `namespace.apply_ontology` audit event per written term (`action`, statuses before and after, and the commit; never the source label, which its writer chose, nor a digest of the document or the plan, which would confirm a guess of a short text they hold, since `loom.audit_log` outlives erasures) and one summary event, `kind` `-`, with the counts.
 
+### Starters
+
+A starter vocabulary is a `loom-ontology/1` document kept as YAML text in `server/identity/domain/ontology_starters.py`, one per name and version, and parsed once per process by the reader a file takes (`ontology_doc.from_mapping`), so a plan of a starter takes no parse slot and reads no code ref. `namespace.list_ontology_starters` serves those documents and Loom's title and summary for each, with no statement; it takes no namespace, so the gate asks only for a role somewhere in the caller's org, and refuses an end-user token, as on every org-level op outside `END_USER_ORG_OPS` (`server/transport/gates.py`). A plan or an apply with `starter` is checked before any read: one of `document` and `starter`, a name and version Loom ships (`starter_unknown`), and none of `base`, `prune`, `source`, `commit` or `keep_source` beside it. It then runs as a file sent with `mode: create_only`, each written row stamped `starter:<name>@<version>`. Under `status: pending` only the `own` layer is written pending: the starter's two `follow` entries over `caused_by` and `member_of` keep their `accepted` status, since a pending row over a seed name is a pending copy, which hides the relation from links. A bulk Accept is an in-memory apply with `keep_source`, so the rows keep their starter. It sets `accepted` only on a term the fresh export holds as pending, so a term changed after the list was read plans `same` and is not written. The answer's `applied.starter` names the one starter every written row records, read from the rows the insert held, which is what the summary audit event's `starter` carries for it. Each term event of a starter's apply has `source_class` `starter` and `starter` its `name@version`, a label Loom chose, so it is kept where a file's label is not.
+
 ## Seed relations
 
 Every namespace inherits the seed relations (`server/identity/domain/relation_seed.py`). `server/identity/domain/ontology_layers.py` merges them with the namespace's rows into one view, `Terms`, which the list, the register's name and spelling checks, the relation map and `namespace.set_inherited_ontology` read: a seed relation the namespace stores no row of is served from the seed, accepted, with `sha256` `absent`; a stored row of a seed name holds the namespace's state of it in its status:
@@ -291,7 +295,8 @@ A build before the refs table writes no ref row: its register changes an entry's
 - `server/identity/app/ontology_lease.py`: the namespace's vocabulary claim.
 - `server/identity/domain/ontology_hash.py`: `term_sha256`, `form`, `row_fields`.
 - `server/identity/domain/ontology_doc.py`: `entry_of`, `tree`, `render_yaml`, `render_json`.
-- `server/identity/app/ontology_files.py`: `namespace.export_ontology`.
+- `server/identity/app/ontology_files.py`: `namespace.export_ontology`, `namespace.list_ontology_starters`.
+- `server/identity/domain/ontology_starters.py`: the starter vocabularies, `resolve`, `document`.
 - `server/identity/app/ontology_plan_apply.py`: `namespace.plan_ontology`, `namespace.apply_ontology`, the parse, the write checks, the audit subjects.
 - `server/identity/domain/ontology_plan.py`: `plan`, `write_order`, `apply_expect`, `expect_of`, `plan_sha256`, `type_delta`.
 - `server/identity/domain/ontology_consequences.py`: the row sentences.

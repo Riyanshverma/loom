@@ -1,6 +1,9 @@
 """namespace.plan_ontology and namespace.apply_ontology: what applying a `loom-ontology/1`
-file to a namespace does, term by term, and the apply that writes it
+file or a starter vocabulary to a namespace does, term by term, and the apply that writes it
 (docs/features/ontology-files.md#plan-and-apply).
+
+A starter (`ontology_starters`) is planned as a file is, create-only, and each term it
+writes records `starter:<name>@<version>` as its source.
 
 Both parse the document (YAML under `PARSE_SLOT`, so a CI run and an admin queue rather
 than collide; JSON with no slot), resolve its code refs and its base's to their stored id
@@ -73,6 +76,7 @@ from server.identity.domain import (
     ontology_doc,
     ontology_layers,
     ontology_plan,
+    ontology_starters,
     relations,
     type_tree,
 )
@@ -129,9 +133,16 @@ _TEXT: Final = {
         "earlier version's terms this file holds."
     ),
     "parse_busy": "another ontology file is being read; retry shortly",
+    "no_document": "Not applied: send a document or a starter.",
+    "document_or_starter": "Not applied: send document or starter, not both.",
+    "starter_unknown": "Not applied: no starter vocabulary {starter}. Starters: {starters}.",
+    "starter_field": (
+        "Not applied: {field} is for a document; a starter only adds the terms the namespace "
+        "does not hold."
+    ),
     "keep_source": (
-        "Not applied: keep_source keeps each term's recorded source; send it without source "
-        "or commit."
+        "Not applied: keep_source keeps each term's recorded source; send it without source, "
+        "commit or starter."
     ),
     "prune_create_only": (
         "Not applied: prune retires terms and create_only never changes one; send one of them."
@@ -664,18 +675,50 @@ class _Bindings:
         return True
 
 
-def _check_input(input: OntologyFileInput) -> None:
-    if input.keep_source and (input.source is not None or input.commit is not None):
+def _check_input[I: OntologyFileInput](input: I) -> I:
+    """The input as it is planned: 422 `document_invalid` for fields that do not go
+    together, `starter_unknown` for a starter Loom does not ship; a starter is planned
+    create-only, and named as `name@version` from here on."""
+    if input.document is None and input.starter is None:
+        raise ValidationError(_TEXT["no_document"], reason="document_invalid", field="document")
+    if input.document is not None and input.starter is not None:
+        text = _TEXT["document_or_starter"]
+        raise ValidationError(text, reason="document_invalid", field="starter")
+    if input.keep_source and (input.source, input.commit, input.starter) != (None, None, None):
         raise ValidationError(_TEXT["keep_source"], reason="document_invalid", field="keep_source")
+    if input.starter is not None:
+        starter = ontology_starters.label(*_starter(input))
+        sent = [f for f in ("base", "source", "commit") if getattr(input, f) is not None]
+        if sent or input.prune:
+            field = sent[0] if sent else "prune"
+            text = _TEXT["starter_field"].format(field=field)
+            raise ValidationError(text, reason="document_invalid", field=field)
+        return input.model_copy(update={"mode": "create_only", "starter": starter})
     if input.prune and input.mode == "create_only":
         raise ValidationError(_TEXT["prune_create_only"], reason="document_invalid", field="prune")
+    return input
+
+
+def _starter(input: OntologyFileInput) -> tuple[str, int]:
+    """The starter and version `input.starter` names; 422 `starter_unknown` for one Loom
+    does not ship."""
+    named = ontology_starters.resolve(input.starter or "")
+    if named is None:
+        names = ", ".join(ontology_starters.STARTERS)
+        text = _TEXT["starter_unknown"].format(starter=input.starter, starters=names)
+        raise ValidationError(text, reason="starter_unknown", field="starter")
+    return named
 
 
 async def _read(input: OntologyFileInput) -> _Read:
     """Parse the file and its base, read the facet fields when the file states a derived
     rule that projects one, as a register reads them before the scope's claim, and, when
     either document names code refs, read the namespace's rows and resolve the refs they
-    do not already store."""
+    do not already store. A starter's document is Loom's, parsed once per process: it
+    states no base, code ref or derived rule."""
+    if input.starter is not None:
+        return _Read(ontology_starters.document(*_starter(input)), None, None)
+    assert input.document is not None  # `_check_input`: a document or a starter
     file = await parse(input.document, input.format)
     _check_ref_counts(file)
     base = None
@@ -971,11 +1014,13 @@ async def _checked(
 
 
 def _source_label(input: OntologyFileInput) -> str | None:
-    """The `source` each written row records: `file:<source>[@<commit>]`, `file:` for a
-    file sent with no source (a commit alone goes to the audit), or None to keep each
-    row's own (`keep_source`)."""
+    """The `source` each written row records: `starter:<name>@<version>` for a starter,
+    `file:<source>[@<commit>]`, `file:` for a file sent with no source (a commit alone goes
+    to the audit), or None to keep each row's own (`keep_source`)."""
     if input.keep_source:
         return None
+    if input.starter is not None:
+        return ontology_starters.SOURCE_PREFIX + input.starter
     if input.source is None:
         return "file:"
     label = f"file:{input.source}"
@@ -1175,6 +1220,7 @@ def _answer(
         "first_types": first_types,
         "types_accepted": plan.types_accepted,
         "offered_per_input": OFFERED_ONTOLOGY_NAMES,
+        "version": input.starter,
     }
 
 
@@ -1200,7 +1246,7 @@ def _actor() -> str:
 async def handle_namespace_plan_ontology(
     input: NamespacePlanOntologyInput,
 ) -> NamespacePlanOntologyOutput:
-    _check_input(input)
+    input = _check_input(input)
     read = await _read(input)
     plan, last = await asyncio.gather(
         _plan(input, read, _actor()),
@@ -1213,7 +1259,7 @@ async def handle_namespace_plan_ontology(
 async def handle_namespace_apply_ontology(
     input: NamespaceApplyOntologyInput,
 ) -> NamespaceApplyOntologyOutput:
-    _check_input(input)
+    input = _check_input(input)
     # Every row stores `source` and `parent_type`: an older build's write would drop them.
     await machines.require_fleet(get_client(), type_tree.ONTOLOGY_TYPES_MIGRATION)
     actor = _actor()
@@ -1270,9 +1316,21 @@ async def handle_namespace_apply_ontology(
     # No fact counts: the plan answered them, and a read after the claim would count
     # facts this apply did not see.
     answer = _answer(input, plan, None)
-    return NamespaceApplyOntologyOutput(
-        **answer, applied=AppliedCounts(written=len(written), skipped=skipped, recorded=recorded)
+    applied = AppliedCounts(
+        written=len(written), skipped=skipped, recorded=recorded, starter=_written_starter(written)
     )
+    return NamespaceApplyOntologyOutput(**answer, applied=applied)
+
+
+def _written_starter(written: Sequence[_Write]) -> str:
+    """The starter, as `name@version`, that every written row records as its source; ''
+    for none written, or rows of another source or of several starters."""
+    sources = {str(w.row["source"]) for w in written}
+    if len(sources) != 1:
+        return ""
+    (only,) = sources
+    prefix = ontology_starters.SOURCE_PREFIX
+    return only.removeprefix(prefix) if only.startswith(prefix) else ""
 
 
 def _refuse_unresolved(input: NamespaceApplyOntologyInput, plan: _Plan) -> None:
@@ -1372,9 +1430,10 @@ def term_audit_subject(
     after: str,
 ) -> dict[str, Any]:
     """One written term's audit row: what it did (`before` is '' for a new term) and from
-    which commit, never the source label, which a writer chose, nor a digest of the
-    document or the plan, which would confirm a guess of a short text they hold:
-    loom.audit_log outlives erasures (`register_audit_subject`'s rule)."""
+    which commit or starter (Loom's own `name@version`, as `_check_input` names it), never
+    the source label, which a writer chose, nor a digest of the document or the plan, which
+    would confirm a guess of a short text they hold: loom.audit_log outlives erasures
+    (`register_audit_subject`'s rule)."""
     return {
         "kind": kind,
         "name": name,
@@ -1382,10 +1441,18 @@ def term_audit_subject(
         "status_before": before,
         "status_after": after,
         "layer": "namespace",
-        "source_class": "" if input.keep_source else "file",
+        "source_class": _source_class(input),
         "commit": input.commit or "",
-        "starter": "",
+        "starter": input.starter or "",
     }
+
+
+def _source_class(input: OntologyFileInput) -> str:
+    """What an apply's rows came from: a file, a starter, or '' for terms that keep their
+    recorded source (`keep_source`)."""
+    if input.keep_source:
+        return ""
+    return "starter" if input.starter is not None else "file"
 
 
 def _term_subject(input: NamespaceApplyOntologyInput, w: _Write) -> dict[str, Any]:
@@ -1409,7 +1476,9 @@ def _audited_status(row: Mapping[str, Any]) -> str:
 def apply_audit_subject(
     input: NamespaceApplyOntologyInput, response: dict[str, Any]
 ) -> dict[str, Any]:
-    """The apply's summary row: counts and the commit, filed under no term."""
+    """The apply's summary row: counts and the commit, filed under no term, with the starter
+    applied, or the one starter every term a `keep_source` apply wrote kept (a bulk Accept
+    of a starter's pending terms)."""
     applied = response.get("applied") or {}
     accepted = sum(
         1
@@ -1431,7 +1500,7 @@ def apply_audit_subject(
         "accepted": accepted,
         "totals": response.get("totals") or {},
         "layer": "namespace",
-        "source_class": "" if input.keep_source else "file",
+        "source_class": _source_class(input),
         "commit": input.commit or "",
-        "starter": "",
+        "starter": str(response.get("version") or applied.get("starter") or ""),
     }

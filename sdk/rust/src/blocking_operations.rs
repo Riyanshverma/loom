@@ -5709,6 +5709,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceApplyOntologyOutput>, crate::CallFailure> {
         self.call("namespace.apply_ontology", &request, options)
     }
+    /// Call `namespace.list_ontology_starters`.
+    pub fn namespace_list_ontology_starters(
+        &self,
+        request: crate::NamespaceListOntologyStartersInput,
+    ) -> Result<crate::NamespaceListOntologyStartersOutput, crate::Error> {
+        self.namespace_list_ontology_starters_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.list_ontology_starters` with per-request options and metadata.
+    pub fn namespace_list_ontology_starters_with_options(
+        &self,
+        request: crate::NamespaceListOntologyStartersInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceListOntologyStartersOutput>, crate::CallFailure>
+    {
+        self.call("namespace.list_ontology_starters", &request, options)
+    }
     /// Call `mentor.brief`.
     pub fn mentor_brief(
         &self,

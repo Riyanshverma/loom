@@ -767,7 +767,7 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
     monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 1)
     monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 1)
     files = _reexport_files("ts", "a")
     body = files.pop("src/app.ts")
     callers = [f"src/app{i}.ts" for i in range(4)]

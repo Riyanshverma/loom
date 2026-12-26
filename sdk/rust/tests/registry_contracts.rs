@@ -14725,10 +14725,8 @@ fn namespace_export_ontology() {
 }
 #[test]
 fn namespace_plan_ontology() {
-    let value: clickhouse_loom::NamespacePlanOntologyInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"document\":\"sample\"}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::NamespacePlanOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::NamespacePlanOntologyOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"rows\":[],\"totals\":{},\"plan_sha256\":\"sample\",\"expect\":[]}").unwrap();
@@ -14764,13 +14762,16 @@ fn namespace_plan_ontology() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "namespace.plan_ontology:offered_per_input"
     );
+    assert_eq!(
+        encoded["version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.plan_ontology:version"
+    );
 }
 #[test]
 fn namespace_apply_ontology() {
-    let value: clickhouse_loom::NamespaceApplyOntologyInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"document\":\"sample\"}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::NamespaceApplyOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::NamespaceApplyOntologyOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"rows\":[],\"totals\":{},\"plan_sha256\":\"sample\",\"expect\":[],\"applied\":{\"written\":1}}").unwrap();
@@ -14806,6 +14807,22 @@ fn namespace_apply_ontology() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "namespace.apply_ontology:offered_per_input"
     );
+    assert_eq!(
+        encoded["version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.apply_ontology:version"
+    );
+}
+#[test]
+fn namespace_list_ontology_starters() {
+    let value: clickhouse_loom::NamespaceListOntologyStartersInput =
+        serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceListOntologyStartersOutput =
+        serde_json::from_str("{\"starters\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn mentor_brief() {

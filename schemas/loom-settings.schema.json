@@ -1813,6 +1813,12 @@
           "type": "integer",
           "description": "Dependents re-extracted at once; the batch is bound by ClickHouse read throughput, so more is not faster."
         },
+        "code_ingest_dependents_drain_per_pass": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time; also what a first index slice's drains share."
+        },
         "code_ingest_dependents_enabled": {
           "default": true,
           "type": "boolean",
@@ -2186,7 +2192,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the queued dependents an entry's drain leg re-extracts per ingest pass, the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
+          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,

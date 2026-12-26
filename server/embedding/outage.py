@@ -15,6 +15,7 @@ from server.clients._http_errors import CredentialsRefused, refused_key
 from server.core.errors import ProviderUnavailableError
 from server.embedding._provider import EmbedderInputTooLarge
 from server.llm import customer
+from server.observability.genai import uncached
 
 # The text of the probe: one word every embedding model answers, as the boot check of the
 # embedding dimension sends.
@@ -41,6 +42,14 @@ def refused_text(e: BaseException) -> str:
         return type(e).__name__
     status = getattr(getattr(e, "response", None), "status_code", None)
     return str(status) if status in (400, 403, 413, 422) and not refused_key(e) else ""
+
+
+async def send_probe(embedder: Any) -> None:
+    """Embeds `PROBE_TEXT` alone at the provider, past every cache (`uncached`): a vector an
+    earlier call cached for the request's org would answer for a provider that is down. One
+    word is under every model's input limit, so the probe takes no cut (`fit_inputs`)."""
+    with uncached():
+        await embedder.embed_many([PROBE_TEXT])
 
 
 class Outage:
@@ -73,7 +82,7 @@ class Outage:
         attempt spent. No answer counts toward `down`. A refused key or a held call is
         raised as the call's own would be; any other answer says the provider answers."""
         try:
-            await embedder.embed_many([PROBE_TEXT])
+            await send_probe(embedder)
         except ProviderUnavailableError as e:
             self.probes_unanswered += 1
             self.error = e

@@ -143,7 +143,7 @@ async def test_the_ranking_statement_names_neither_embedding_nor_content() -> No
     assert kind == "ranking"
     assert not re.search(r"\b(embedding|content|context|cosineDistance)\b", sql)
     assert sql.startswith(
-        "WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
+        f"WITH {lexical.WORDS} AS words "
         "SELECT namespace, source_uri, chunk_idx, doc_version, arraySum("
     )
     assert "AS lexical, reinterpretAsUInt64(lexical) AS lexical_bits FROM loom.chunks" in sql
@@ -262,7 +262,7 @@ async def test_a_group_that_overflows_the_window_issues_one_group_statement() ->
         "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE"
     )
     assert (
-        "IN (WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
+        f"IN (WITH {lexical.WORDS} AS words "
         "SELECT namespace, source_uri, chunk_idx, doc_version FROM loom.chunks WHERE"
     ) in sql
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql

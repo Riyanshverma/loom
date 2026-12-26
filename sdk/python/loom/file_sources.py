@@ -11,9 +11,17 @@ from hashlib import sha256
 from itertools import pairwise
 from math import log
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from loom.file_selection import _DEFINITION_REQUEST, _ordered_anchors, _root, repository_path
+from loom.file_selection import (
+    _DEFINITION_REQUEST,
+    _EXCLUSION,
+    _QUESTION_START,
+    _checked_files,
+    _ordered_anchors,
+    _root,
+    repository_path,
+)
 from loom.file_topics import Topic
 from loom.pointers import (
     _DEFINITION_SOURCE,
@@ -121,6 +129,45 @@ def _terms(text: str) -> Iterator[bytes]:
         else:
             root = _root(word)
         yield _digest(root)
+
+
+def _stages(query: str) -> tuple[str, str] | None:
+    """Two location requests, or a trace from one operation to another."""
+    if (
+        len(query) > 256
+        # A call or quoted literal can name a target absent from both files.
+        # Accept ordinary prose and apostrophes within words.
+        or not re.fullmatch(r"(?:[a-zA-Z0-9_ ,.?-]|(?<=[A-Za-z])['’](?=[A-Za-z]))+", query)
+        or "?" in query[:-1]
+        or _EXCLUSION.search(query)
+        or _DEFINITION.search(query)
+        or re.search(
+            r"\b(?:not|cannot|never|no|neither|nor|unless|instead|except|excluding)\b|n['’]t\b"
+            r"|\b(?:and|or)\s+(?:which|why|who|how|what)\b",
+            query,
+            re.I,
+        )
+        or (TEST_WORDS | DOC_WORDS).intersection(re.findall("[a-z]+", query.lower()))
+    ):
+        return None
+    locations = list(re.finditer(r"(?<!\.)(?<!::)\bwhere\s+", query, re.I))
+    # A preceding sentence may describe the problem. A follow-up asks for
+    # another answer even if only the last sentence ends in a question mark.
+    steps = query[locations[0].start() :] if locations else query
+    if any(_QUESTION_START.match(s.strip()) for s in re.split(r"[.!;]\s+", steps)[1:]):
+        return None
+    if locations:
+        if len(locations) != 2 or not re.search(r"\band\s+$", query[: locations[1].start()], re.I):
+            return None
+        return query[: locations[1].start()], query[locations[1].end() :]
+    trace = re.fullmatch(
+        r"(?:please\s+)?(?:trace|follow)\s+(.+?)\s+from\s+(.+?)\s+(?:to|through)\s+(.+)",
+        query,
+        re.I,
+    )
+    if trace:
+        return trace[1] + " " + trace[2], trace[3]
+    return None
 
 
 def _question(query: str) -> bool:
@@ -425,6 +472,82 @@ class SourceCatalog:
 
         support = score(best.doc)
         return all(support > _LEAD * score(r.doc) for r in rivals)
+
+    def _corroborated(self, pair: tuple[_Document, _Document], stages: tuple[str, str]) -> bool:
+        """Both operations need support. An unrelated edge cannot establish a handoff."""
+        left, right = (set(_terms(stage)) for stage in stages)
+
+        def supports(doc: _Document, part: set[bytes], other: set[bytes]) -> bool:
+            hits = part & doc.positions.keys()
+            return len(hits) >= 2 and bool(hits - other)
+
+        orders = (pair, pair[::-1])
+        if not any(supports(a, left, right) and supports(b, right, left) for a, b in orders):
+            return False
+        terms = left | right
+        if any(doc.names.isdisjoint(terms) for doc in pair):
+            return False
+        # Without a relevant link, require each file to add a word that
+        # cannot be explained by the other file.
+        if all((a.positions.keys() & terms) - b.positions.keys() for a, b in orders):
+            return True
+        paths = {doc.path for doc in pair}
+        for link in self.catalog._links:
+            if {link.caller.path, link.target.path} != paths:
+                continue
+            # Include the declaring type but not the file path. A shared
+            # word in the module name cannot establish a call.
+            caller, target = (
+                set(_terms(d.qualified.split("::", 1)[-1])) for d in (link.caller, link.target)
+            )
+            for x, y in ((caller, target), (target, caller)):
+                a, b = x & left, y & right
+                if a and b and len(a | b) >= 2:
+                    return True
+        return False
+
+    def _preview_pair(
+        self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
+    ) -> tuple[str, ...]:
+        """Confirm a live pair without introducing any file outside the preview."""
+        catalog = self.catalog
+        if org != catalog.org or namespace != catalog.namespace or not (stages := _stages(query)):
+            return ()
+        files = _checked_files(namespace, preview)
+        if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+            return ()
+        paths = tuple(files)[:2]
+        if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):
+            return ()
+        if files.keys() - {doc.path for doc in self._documents}:
+            return ()
+        words = tuple(_terms(query))
+        terms = sorted(set(words))
+        adjacent = {(a, b) for a, b in pairwise(words) if a != b}
+        ranked = sorted(
+            (self._match(doc, terms, adjacent, b"", 0) for doc in self._documents),
+            key=lambda m: -m.score,
+        )
+        if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
+            return ()
+        pair = ranked[0].doc, ranked[1].doc
+        if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages):
+            return ()
+        anchors = set(_ordered_anchors(query))
+        anchors.update(
+            name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners
+        )
+        for name in anchors:
+            # A declaration outside the pair can own a named operation.
+            owners = catalog._matches(name)
+            if ("." in name and not owners) or any(d.path not in paths for d in owners):
+                return ()
+            for part in name.split("."):
+                if _SPELLED.search(part) and all(
+                    _digest("@" + part) not in d.positions for d in pair
+                ):
+                    return ()
+        return paths
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Use the original catalog first, then require agreement on one source path."""

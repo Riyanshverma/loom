@@ -302,6 +302,7 @@
  "code_ingest_cpu_threads": 2,
  "code_ingest_denylist_builtin": false,
  "code_ingest_dependents_concurrency": 4,
+ "code_ingest_dependents_drain_per_pass": 2000,
  "code_ingest_dependents_enabled": true,
  "code_ingest_dependents_max_files": 200,
  "code_ingest_dependents_pending_max": 5000,

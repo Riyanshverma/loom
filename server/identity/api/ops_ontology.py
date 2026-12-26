@@ -2,7 +2,8 @@
 (`ops_namespace.py`): the confirmation of a possibly stale entry, the try of what a prompt
 or a file read delivers to agents, the follow, hide, show and memory-facts use of a seed
 term, the verbs facts store outside the vocabulary, the export of the vocabulary as a
-loom-ontology/1 document, and the plan and apply of one."""
+loom-ontology/1 document, the plan and apply of one or of a starter vocabulary, and the
+list of the starter vocabularies."""
 
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from server.identity.api.models_ontology_files import (
     NamespaceApplyOntologyOutput,
     NamespaceExportOntologyInput,
     NamespaceExportOntologyOutput,
+    NamespaceListOntologyStartersInput,
+    NamespaceListOntologyStartersOutput,
     NamespacePlanOntologyInput,
     NamespacePlanOntologyOutput,
 )
@@ -33,7 +36,10 @@ from server.identity.app.namespace_ontology_confirm import (
     handle_namespace_confirm_ontology,
 )
 from server.identity.app.namespace_ontology_try import handle_namespace_try_ontology
-from server.identity.app.ontology_files import handle_namespace_export_ontology
+from server.identity.app.ontology_files import (
+    handle_namespace_export_ontology,
+    handle_namespace_list_ontology_starters,
+)
 from server.identity.app.ontology_inherited import (
     handle_namespace_ontology_verbs,
     handle_namespace_set_inherited_ontology,
@@ -140,6 +146,20 @@ namespace_apply_ontology = Operation(
     audit_subject=apply_audit_subject,
 )
 
+namespace_list_ontology_starters = Operation(
+    name="namespace.list_ontology_starters",
+    maturity="experimental",
+    input_model=NamespaceListOntologyStartersInput,
+    output_model=NamespaceListOntologyStartersOutput,
+    handler=handle_namespace_list_ontology_starters,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+    # Loom's own documents, the same for every caller: no namespace to check
+    skip_namespace_authz=True,
+    deployment_scoped=True,
+)
+
 OPERATIONS: list[Operation] = [
     namespace_confirm_ontology,
     namespace_try_ontology,
@@ -148,4 +168,5 @@ OPERATIONS: list[Operation] = [
     namespace_export_ontology,
     namespace_plan_ontology,
     namespace_apply_ontology,
+    namespace_list_ontology_starters,
 ]

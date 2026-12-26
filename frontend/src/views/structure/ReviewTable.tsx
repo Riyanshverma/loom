@@ -14,6 +14,37 @@ export type Resolution = "keep_loom" | "take_file";
 /** What the person chose in the table: one resolution per term. */
 export type Choices = ReadonlyMap<string, Resolution>;
 
+/** A starter's ticks: the add rows Apply leaves out, by term. A refused row is never
+ *  ticked, so it never holds Apply back. */
+export interface Ticks {
+  off: ReadonlySet<string>;
+  onChange: (next: ReadonlySet<string>) => void;
+}
+
+/** The plan as an apply of the ticked rows writes it: an unticked add row is untouched. */
+export function ticked(plan: OntologyPlan, off: ReadonlySet<string>): OntologyPlan {
+  const rows = plan.rows.map(
+    (r): PlanRow => (r.action === "add" && off.has(termKey(r)) ? { ...r, action: "untouched" } : r),
+  );
+  return { ...plan, rows };
+}
+
+/** The plan with the rows a refused apply planned now in place of the preview's, by term,
+ *  and Loom's digest of each now in `expect`, so the next apply writes a moved term once
+ *  it is resolved, and every row the refusal did not name stays as previewed. */
+export function withRefusedRows(plan: OntologyPlan, rows: readonly PlanRow[]): OntologyPlan {
+  const now = new Map(rows.map((r) => [termKey(r), r]));
+  const listed = new Set(plan.rows.map(termKey));
+  return {
+    ...plan,
+    rows: [...plan.rows.map((r) => now.get(termKey(r)) ?? r), ...rows.filter((r) => !listed.has(termKey(r)))],
+    expect: [
+      ...plan.expect.filter((e) => !now.has(termKey(e))),
+      ...rows.map(({ kind, name, sha256 }) => ({ kind, name, sha256 })),
+    ],
+  };
+}
+
 /** The rows a page of the table draws. */
 const PAGE = 100;
 /** The actions the chips list, in this order; rows an apply leaves as they are come last. */
@@ -137,7 +168,8 @@ function causeLine(r: PlanRow): string {
  * the whole term, Keep Loom's or Use the file's, unset at first; a change over a term
  * changed in Loom, with no base to tell the edits apart, can keep Loom's. The table draws
  * 100 rows at a time, and under 769 px each row as a card, Action and Name first. The
- * dialog owns the choices and sends them with Apply.
+ * dialog owns the choices and sends them with Apply. With `ticks` (a starter), each add
+ * row has a checkbox "Add {name}", and a refused row's starts unticked and locked.
  */
 export function ReviewTable({
   plan,
@@ -146,6 +178,7 @@ export function ReviewTable({
   onChoices,
   filter,
   onFilter,
+  ticks,
 }: {
   plan: OntologyPlan;
   /** A base was sent: each field shows its base value too. */
@@ -154,6 +187,7 @@ export function ReviewTable({
   onChoices: (next: Choices) => void;
   filter: PlanAction | null;
   onFilter: (next: PlanAction | null) => void;
+  ticks?: Ticks;
 }) {
   const [limit, setLimit] = useState(PAGE);
   const counts = new Map<PlanAction, number>();
@@ -164,6 +198,13 @@ export function ReviewTable({
     if (value) next.set(termKey(r), value);
     else next.delete(termKey(r));
     onChoices(next);
+  };
+  const tick = (key: string, on: boolean) => {
+    if (!ticks) return;
+    const next = new Set(ticks.off);
+    if (on) next.delete(key);
+    else next.add(key);
+    ticks.onChange(next);
   };
   const options: ChoiceOption<Resolution>[] = [
     { value: "keep_loom", label: docsText("ui.structure.review.keep_loom") },
@@ -201,7 +242,20 @@ export function ReviewTable({
             id: key,
             ...marks,
             items: [
-              { label: docsText(`ui.structure.review.action.${r.action}`) },
+              {
+                label:
+                  ticks && (r.action === "add" || r.action === "refused") ? (
+                    <Checkbox
+                      label={docsText(`ui.structure.review.action.${r.action}`)}
+                      aria-label={docsText("ui.structure.starter.tick", { name: r.name })}
+                      checked={r.action === "add" && !ticks.off.has(key)}
+                      disabled={r.action === "refused"}
+                      onCheckedChange={(c) => tick(key, c === true)}
+                    />
+                  ) : (
+                    docsText(`ui.structure.review.action.${r.action}`)
+                  ),
+              },
               { label: <span className="break-all font-mono">{r.name}</span> },
               { label: kindLabel(r.kind) },
               {

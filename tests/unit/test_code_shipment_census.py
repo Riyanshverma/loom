@@ -358,6 +358,9 @@ DERIVED = {
     "code_repair_done": "the tombstones a repair of an entry indexed here wrote, by head",
     "code_registrations": "read from the source by a pass of an entry indexed here; an entry "
     "indexed elsewhere has no rows",
+    "code_hnsw": "copies of the code class's vectors that `code_vector_index` builds; the "
+    "graph only proposes keys, and the base table's read serves the rows",
+    "code_hnsw_staging": "a build's partitions before they replace `code_hnsw`'s",
 }
 # no freshness-bearing answer reads them as index rows
 UNREAD = {
@@ -375,6 +378,7 @@ UNREAD = {
     "code_search_outcome": "the outcomes callers report for answers given",
     "code_search_trace": "the trace of answers given",
     "code_unit_signal": "outcome counters per unit, from code.outcome",
+    "code_vector_state": "the class's search method and graph build per scope, a setting",
 }
 
 

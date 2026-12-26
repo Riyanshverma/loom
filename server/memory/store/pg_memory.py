@@ -4969,24 +4969,30 @@ async def unpublished_keepers(
 
 
 async def live_keys(
-    org: str, namespaces: Sequence[str], keys: Sequence[str], *, deleted: bool = False
+    org: str,
+    namespaces: Sequence[str],
+    keys: Sequence[str],
+    *,
+    deleted: bool = False,
+    label: LabelScope | None = None,
 ) -> set[str]:
     """Which of `keys` have a live head in any of `namespaces`, in any identity; with
     `deleted`, a head of any kind, a deleted one too. Each key is one probe that ends at
     its first such head, so a key every identity of the namespaces holds reads one of
-    them."""
+    them. A report supplies its label scope so an unreadable head cannot keep a sample."""
     wanted = [k for k in keys if not pg.unstorable(k)]  # no head holds one Postgres cannot store
     if not wanted or pg.unstorable((org, *namespaces)):
         return set()
     live = "" if deleted else " AND c.row->>'tombstoned_at' IS NULL"
+    args: list[Any] = [org, list(namespaces), wanted]
+    if label is not None:
+        live += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args), alias="c")
     rows = await pg.fetch(
         "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
         "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
         "AND c.namespace = ANY($2::text[]) "
         f"AND c.memory_key = w.memory_key{live})",
-        org,
-        list(namespaces),
-        wanted,
+        *args,
     )
     return {str(r["memory_key"]) for r in rows}
 

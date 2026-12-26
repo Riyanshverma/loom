@@ -5072,6 +5072,12 @@ type NamespaceListOntologyInput = wire.NamespaceListOntologyInput
 // NamespaceListOntologyOutput is the response from namespace.list_ontology.
 type NamespaceListOntologyOutput = wire.NamespaceListOntologyOutput
 
+// NamespaceListOntologyStartersInput is the request to namespace.list_ontology_starters.
+type NamespaceListOntologyStartersInput = wire.NamespaceListOntologyStartersInput
+
+// NamespaceListOntologyStartersOutput is the response from namespace.list_ontology_starters.
+type NamespaceListOntologyStartersOutput = wire.NamespaceListOntologyStartersOutput
+
 // NamespaceListOutput is the response from namespace.list.
 type NamespaceListOutput = wire.NamespaceListOutput
 
@@ -5257,6 +5263,9 @@ type OntologyNote = wire.OntologyNote
 
 // OntologyRef is a model used by Loom operations.
 type OntologyRef = wire.OntologyRef
+
+// OntologyStarter is a model used by Loom operations.
+type OntologyStarter = wire.OntologyStarter
 
 // OntologyVerb is a model used by Loom operations.
 type OntologyVerb = wire.OntologyVerb
@@ -6874,6 +6883,9 @@ type StackEntry = wire.StackEntry
 
 // StackSignatureFacet is a model used by Loom operations.
 type StackSignatureFacet = wire.StackSignatureFacet
+
+// StarterTerm is a model used by Loom operations.
+type StarterTerm = wire.StarterTerm
 
 // StatusSet is a model used by Loom operations.
 type StatusSet = wire.StatusSet
@@ -13942,9 +13954,8 @@ func (s MentorService) Guide(ctx context.Context, opts ...Option[MentorGuideInpu
 
 // ApplyOntology calls namespace.apply_ontology.
 // Use WithInput to supply additional request fields.
-func (s NamespaceService) ApplyOntology(ctx context.Context, document string, opts ...Option[NamespaceApplyOntologyInput]) (*NamespaceApplyOntologyOutput, error) {
+func (s NamespaceService) ApplyOntology(ctx context.Context, opts ...Option[NamespaceApplyOntologyInput]) (*NamespaceApplyOntologyOutput, error) {
 	in := applyOptions(opts)
-	in.Document = document
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -14210,6 +14221,16 @@ func (s NamespaceService) ListOntology(ctx context.Context, opts ...Option[Names
 	return callOperation[NamespaceListOntologyOutput](s.client, ctx, "namespace.list_ontology", in)
 }
 
+// ListOntologyStarters calls namespace.list_ontology_starters.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) ListOntologyStarters(ctx context.Context, opts ...Option[NamespaceListOntologyStartersInput]) (*NamespaceListOntologyStartersOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[NamespaceListOntologyStartersOutput](s.client, ctx, "namespace.list_ontology_starters", in)
+}
+
 // MarkSeen calls namespace.mark_seen.
 // Use WithInput to supply additional request fields.
 // The namespace must be named explicitly.
@@ -14241,9 +14262,8 @@ func (s NamespaceService) OntologyVerbs(ctx context.Context, opts ...Option[Name
 
 // PlanOntology calls namespace.plan_ontology.
 // Use WithInput to supply additional request fields.
-func (s NamespaceService) PlanOntology(ctx context.Context, document string, opts ...Option[NamespacePlanOntologyInput]) (*NamespacePlanOntologyOutput, error) {
+func (s NamespaceService) PlanOntology(ctx context.Context, opts ...Option[NamespacePlanOntologyInput]) (*NamespacePlanOntologyOutput, error) {
 	in := applyOptions(opts)
-	in.Document = document
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -16861,6 +16881,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.list_categories":              {idempotent: true, readOnly: true, replays: true},
 	"namespace.list_mine":                    {idempotent: true, readOnly: true, replays: true},
 	"namespace.list_ontology":                {idempotent: true, readOnly: true, replays: true},
+	"namespace.list_ontology_starters":       {idempotent: true, readOnly: true, replays: true},
 	"namespace.mark_seen":                    {idempotent: true, readOnly: false, replays: true},
 	"namespace.ontology_verbs":               {idempotent: true, readOnly: true, replays: true},
 	"namespace.plan_ontology":                {idempotent: true, readOnly: true, replays: true},
@@ -17416,6 +17437,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list":                         {{"audience", "audience"}},
 	"namespace.list_accessible":              {{"reply_offset", ""}},
 	"namespace.list_categories":              {{"reply_offset", ""}, {"audience", "audience"}},
+	"namespace.list_ontology_starters":       {{"reply_offset", ""}},
 	"namespace.ontology_verbs":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.plan_ontology":                {{"audience", "audience"}},
 	"namespace.search_categories":            {{"reply_offset", ""}, {"audience", "audience"}},

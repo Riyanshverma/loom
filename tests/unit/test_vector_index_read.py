@@ -648,6 +648,7 @@ _NOT_A_FILTER = {
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
     "measured_from",  # the rewrite leg's statement measures a column from it, keeps every row
+    "every_joined",  # which words of `every_token` its terms look up among a chunk's words
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],

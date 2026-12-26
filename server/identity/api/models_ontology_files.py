@@ -1,6 +1,7 @@
-"""Wire models of `namespace.export_ontology`, `namespace.plan_ontology` and
-`namespace.apply_ontology`: a namespace's vocabulary as a `loom-ontology/1` document, and
-what applying one does (docs/features/ontology-files.md)."""
+"""Wire models of `namespace.export_ontology`, `namespace.plan_ontology`,
+`namespace.apply_ontology` and `namespace.list_ontology_starters`: a namespace's vocabulary
+as a `loom-ontology/1` document, what applying one or a starter vocabulary does, and the
+starter vocabularies Loom ships (docs/features/ontology-files.md)."""
 
 from __future__ import annotations
 
@@ -74,6 +75,8 @@ PlanAction = Literal[
 ]
 LayerMove = Literal["follow", "copy", "hide", "show"]
 _TermName = Annotated[str, Field(min_length=1, max_length=200)]
+# A starter vocabulary's name, or name@version.
+STARTER_PATTERN = r"^[a-z]+(@[0-9]+)?$"
 
 
 class TermRef(ClosedModel):
@@ -94,14 +97,18 @@ class OntologyFileInput(PerItemInput, AudienceInput):
 
     org: str
     namespace: str
-    # The ontology document, loom-ontology/1, at most 2 MiB (document_too_large).
-    document: Annotated[str, CONTENT]
+    # The ontology document, loom-ontology/1, at most 2 MiB (document_too_large); send it
+    # or starter.
+    document: Annotated[str, CONTENT] | None = None
+    # A starter vocabulary, name or name@version (namespace.list_ontology_starters lists
+    # them); send it or document.
+    starter: str | None = Field(default=None, max_length=64, pattern=STARTER_PATTERN)
     # Format of document.
     format: DocumentFormat = "yaml"
     # The version of this file Loom last applied, in the document's format; turns on the
     # three-way check.
     base: Annotated[str, CONTENT] | None = None
-    # create_only never changes an existing term.
+    # create_only never changes an existing term; a starter is always create_only.
     mode: Literal["create_update", "create_only"] = "create_update"
     # Also retire terms not in the file (with base: only terms base listed).
     prune: bool = False
@@ -119,7 +126,7 @@ class OntologyFileInput(PerItemInput, AudienceInput):
     # Commit of the file, recorded with the apply.
     commit: str | None = Field(default=None, pattern=r"^[0-9a-f]{7,40}$")
     # Keep each changed term's recorded source; for edits built from listed terms, not
-    # from a file.
+    # from a file or a starter.
     keep_source: bool = False
     # stop writes nothing when any term is refused or a conflict is unresolved; skip
     # leaves refused terms out, and an unresolved conflict still stops.
@@ -129,14 +136,14 @@ class OntologyFileInput(PerItemInput, AudienceInput):
 
 
 class NamespacePlanOntologyInput(ReplyChars, OntologyFileInput):
-    """Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."""
+    """Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing."""
 
 
 class NamespaceApplyOntologyInput(OntologyFileInput):
-    """Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed.
+    """Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed.
 
-    A plan's expect makes the apply write what that plan previewed: a term written whose
-    sha256 moved since, or a write the plan did not list, is a conflict
+    An optional expect from a plan makes the apply write what that plan previewed: a term
+    written whose sha256 moved since, or a write the plan did not list, is a conflict
     changed_since_preview and nothing is written. Left out, the apply writes what the
     server plans now, with no such check."""
 
@@ -220,6 +227,8 @@ class NamespacePlanOntologyOutput(AudienceEcho):
     # How many accepted entity types extraction offers per input, those the input names
     # first.
     offered_per_input: int = 0
+    # The starter planned, as name@version, when starter is sent; null for a document.
+    version: str | None = None
 
 
 class AppliedCounts(BaseModel):
@@ -231,8 +240,51 @@ class AppliedCounts(BaseModel):
     # a skipped refusal left terms out, so the next three-way plan, from the version
     # recorded before, plans those terms again.
     recorded: bool = False
+    # The starter, as name@version, that every term row this apply stored records as its
+    # source; '' when it stored none, or rows of another source or of several starters.
+    starter: str = ""
 
 
 class NamespaceApplyOntologyOutput(NamespacePlanOntologyOutput):
     # What the apply wrote: the term rows it stored and the refused terms it left out.
     applied: AppliedCounts
+
+
+# ─── namespace.list_ontology_starters ────────────────────────────────────────
+
+
+class NamespaceListOntologyStartersInput(ReplyResume):
+    """List the starter vocabularies plan_ontology and apply_ontology take, with their terms."""
+
+    org: str = ""
+
+
+class StarterTerm(BaseModel):
+    kind: OntologyKind
+    name: str
+    # When to use the term, as extraction reads it.
+    description: str
+    # Other names the term takes.
+    aliases: list[str] = Field(default_factory=list)
+    # seed for a relation from the seed, which the starter follows and uses for memory
+    # facts; '' for a term of the starter's own.
+    follow: Literal["", "seed"] = ""
+
+
+class OntologyStarter(BaseModel):
+    # The starter's name, as plan_ontology's starter takes it.
+    name: str
+    # This document's version, so name@version names it.
+    version: int
+    # The starter's newest version; a starter without a version is its newest.
+    latest: int
+    title: str
+    # What the starter holds, in one line.
+    summary: str
+    # Its terms, by kind and name as the document lists them.
+    terms: list[StarterTerm]
+
+
+class NamespaceListOntologyStartersOutput(BaseModel):
+    # Each starter's versions, the newest last.
+    starters: list[OntologyStarter]

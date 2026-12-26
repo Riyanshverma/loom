@@ -550,7 +550,8 @@ class _OntologyEntry(BaseModel):
     # send it as if_match_sha256 to save only over what you read.
     sha256: str = "absent"
     # file:<label>[@<commit>] when a file last set the term; file: for a file applied
-    # with no label; '' otherwise.
+    # with no label; starter:<name>@<version> when a starter vocabulary added it; ''
+    # otherwise.
     source: str = ""
     # True: a relation reserved for decision lineage, which only Loom's lineage writer may
     # assert. A namespace cannot give it relation fields, and no source profile,

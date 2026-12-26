@@ -1815,6 +1815,76 @@ the check holds for every answer once every replica runs this release. No step i
 The chat app's check of a conversation just before it posts an answer holds whatever
 release the server runs: it reads only the platform and the audience the answer echoes.
 
+## Keyword search in Chinese, Japanese and Thai
+
+Migration 460 makes keyword search split Chinese, Japanese, Thai, Lao, Khmer and Myanmar
+text into words ([the word split](../architecture/clickhouse.md#the-word-split)), so a
+search finds a word written inside a sentence of these scripts. It changes the select of
+the views that count memory and knowledge terms and the expression of
+`loom.chunks.doc_len`, and adds `loom.chunks.unspaced_words`, which holds the words of a
+chunk of such text; all of it is metadata only and rewrites no row. ClickHouse splits
+every row inserted after it. What was folded or stored before it holds each run of such
+text as one word: the document frequencies, the knowledge postings and the stored chunk
+lengths. Until they are rebuilt, a search still finds a row by a word inside a run
+(memory by substring, a knowledge ranking from chunk text by the chunk's words), but
+the word has no document frequency from that row, and a namespace ranked from its
+postings misses the chunks they were written for. Once no replica of the earlier
+release runs workers or commands ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 925), for each namespace that holds such text:
+
+1. Count its terms again: one read of the namespace's live memory excerpts and chunks,
+   split as the views split them.
+
+   ```bash
+   loom lexical-stats-rebuild --org <org> --namespace <ns> --no-sessions
+   ```
+
+2. Write its document postings again, when it holds documents: the worker deletes the
+   namespace's postings and writes them from its chunks, and until it has refilled them
+   its searches rank from chunk text, which reads the text of every chunk of the
+   namespace each search.
+
+   ```bash
+   loom lexical-postings-reset --org <org> --namespace <ns>
+   ```
+
+3. Store the chunks' words, then write the stored chunk lengths again, once for the
+   deployment. A part written before the migration has no `unspaced_words`: each search
+   that reads its chunks of such text splits them again, about 75 µs of CPU per KB,
+   until a merge stores the column. A length stored before the migration counts a run as
+   one word, which lowers the mean length a namespace's BM25 divides by. Each mutation
+   reads `context_lc` and `content_lc` of every chunk of the deployment; the first writes
+   the words of the chunks of such text and an empty array for every other, the second
+   one `UInt32` column. Run them when the cluster is quiet, the second once the first is
+   done:
+
+   ```sql
+   ALTER TABLE loom.chunks MATERIALIZE COLUMN unspaced_words
+   ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len
+   ```
+
+Splitting costs about 75 µs per KB of such text, and next to nothing for text with none.
+This query lists the namespaces whose chunks hold a character the views split by in their
+text or in their title and breadcrumbs (`context`), whose words the frequencies and
+postings count too. The class is the views' own (`bm25.UNSPACED_BLOCKS`): besides these
+scripts it holds the CJK punctuation and the fullwidth forms, so it also lists a Korean
+namespace that writes `회의（서울）` or `10～20개`, whose runs the views now split there. It
+reads the text of every chunk, so name an org:
+
+```sql
+WITH '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]' AS unspaced
+SELECT namespace, count() AS chunks
+FROM loom.chunks
+WHERE org = '<org>'
+  AND ((NOT isASCII(content) AND match(content, unspaced))
+    OR (NOT isASCII(context) AND match(context, unspaced)))
+GROUP BY namespace
+ORDER BY chunks DESC
+```
+
+The same test on `content_excerpt` of `loom.memory_embeddings FINAL`, with
+`tombstoned_at IS NULL`, lists the memory namespaces.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

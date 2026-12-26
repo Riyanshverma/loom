@@ -220,7 +220,9 @@ to be a function. A declaration alone can point to an interface that
 another file implements. A condition or follow-up in the question
 rules out this shortcut.
 Two named endpoints can identify two files. A topic can match a
-module and its declarations.
+module and its declarations. A filename that only names the destination
+of a later action does not suffice. For example, “decode a frame and save it
+in the ledger” can refer to a decoder outside the ledger module.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
@@ -272,6 +274,21 @@ source index can suggest one file for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
+
+For a question about two locations, pass the result of `with_sources`
+as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
+The live call sends the usual query. The client can check an undecided
+preview against the local ranking without sending source, hashes or paths.
+Use the same authorized reader, repository and checkout throughout.
+
+For example, “Where does checkout record the invoice currency and where
+does the notification queue resume delivery?” asks about two operations.
+This check handles plain prose. It skips calls and quoted expressions.
+The rankings must agree on the first two files. The live reply must match
+the catalog scope and commit. Both files need matching declarations and
+support for the two operations. If the same words appear in both files,
+a relevant link can distinguish the pair. A suggestion follows the live
+ranking. Check the code before inferring a call or its direction.
 
 `source_paths` lists the required implementation files. It returns `()`
 for unsupported file types or missing size information. `with_sources`
@@ -372,8 +389,14 @@ to its signature and call site. Names alone cannot establish a call
 relationship. Pass `compress_callers=False` to keep more of the caller.
 
 Pass `compact=True` to omit weak matches for a second method or a called
-helper. In a long body, repeated words in the question can narrow the
-window around matching identifiers. This can hide useful context, and
+helper. When you describe a class in prose, the helper can pick a single
+method whose docstring agrees with the code. It looks for a repeated term
+in the method name and a value the method reads, or a phrase from the
+question in an error the method raises. If several methods match, it keeps
+the usual ranking.
+
+In a long body, repeated words in the question can narrow the window
+around matching identifiers. This can hide useful context, and
 reallocating space between methods can yield a longer excerpt. Leave
 `compact` off for the usual selection. The `compress_callers` option
 works independently.

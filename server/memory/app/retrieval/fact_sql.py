@@ -264,11 +264,11 @@ async def _fact_leg_sql(
     # every row of the scope, so the read takes nothing from the codes: the vector column
     # whole. Where `_neighbours_from_codes` says so, the test is asked of the nearest rows
     # instead (`_nearest_within_sql`): two reads the codes serve, for the rows of the one.
-    neighbour = token_or_neighbour()
+    neighbour = token_or_neighbour(unspaced=t.unspaced_hit)
     if neighbour in rest_clauses and _neighbours_from_codes(q, codes, _vs_settings):
         scope_clauses = [w for w in rest_clauses if w != neighbour]
         rest_clauses[rest_clauses.index(neighbour)] = token_or_neighbour(
-            _nearest_within_sql(prewhere_clauses, scope_clauses)
+            _nearest_within_sql(prewhere_clauses, scope_clauses), unspaced=t.unspaced_hit
         )
 
     select_from = f"""

@@ -762,8 +762,8 @@ claim is held answers `in_progress` and writes nothing.
 
 ### Census keys and recovery
 
-The residue census (`speaker_saga.speaker_residue`) counts per key, held documents left
-out:
+The residue census (`speaker_saga.speaker_residue`) counts per key; a document the saga
+listed `held` is left out where a wait row of the erasure names it:
 
 | Key                                                                                                                                                                  | Counts                                                                                                                                                                                                                                                                                                                                                                                                 | Reopens                  |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------ |
@@ -1868,7 +1868,12 @@ document yet; nothing was removed." and never resends.
 A hold wins over a speaker erasure. The saga lists a held document and leaves it, and a
 write that an entry hits on a held document stores the person's turns: both write a wait
 row (`erasure_hold_waits`, with the entry id and the turns kept) with `reopen_done`, so
-turns stored again under a later hold are erased at its release too. A held write where
+turns stored again under a later hold are erased at its release too.
+`speaker.purge_versions`, the census and the retitling of rule notes read a document as
+held where the saga listed it and a wait row of the erasure names it, `waiting` or
+`done` (`speaker_saga._held`). A listed document no wait row names is read as any other:
+the purge reads the holds before it purges there, the census counts what it holds of the
+person, and the retitling of rule notes reads the title of its head. A held write where
 the person only attends, or only a title names them, writes its wait row too, with no
 turn counted. A sync write reads the holds of where its document lives, a mirrored
 source's in its mirror: from its gate, or once per turn for a turn the gate does not

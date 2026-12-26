@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from server.core import bm25
 from server.core.errors import TooManyTokensError
 
@@ -20,6 +22,17 @@ def check_every_token(tokens: list[str]) -> None:
             "Shorten the query, or use contains for an exact string. match all takes at "
             f"most {MATCH_ALL_MAX_TOKENS} words and the query holds {len(tokens)}."
         )
+
+
+def joined_tokens(query: str, tokens: Sequence[str]) -> tuple[str, ...]:
+    """Of `tokens`, the words `query` writes in a run that holds a character of a script
+    written without spaces, a Latin word written against one included
+    (`bm25.joined_words`). The text indexes hold that run whole, so none of them is an
+    index token."""
+    if not tokens:
+        return ()
+    joined = set(bm25.joined_words(query, min_len=1))
+    return tuple(t for t in tokens if t in joined)
 
 
 def inner_tokens(needle: str) -> list[str]:

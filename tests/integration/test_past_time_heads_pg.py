@@ -106,6 +106,20 @@ _HEADS = [
 ]
 
 
+async def test_audit_samples_keep_only_visible_heads_including_deleted_ones(
+    heads: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import finding_evidence
+
+    org = unique_org("audit-sample-pg")
+    await _write(heads, org, _HEADS)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    label = await label_scope.scope(org, [NS])
+    keys = ["shadow_only", "stamped", "unread", "missing", "both", "deleted"]
+    held = await finding_evidence.keys_held(org, label, keys)
+    assert held == {"shadow_only", "stamped", "both", "deleted"}
+
+
 async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(heads: Any) -> None:
     """Fails when the heads are read from the namespace alone (a key whose only head is
     in the shadow then has none and is dropped from every page while still counted), when

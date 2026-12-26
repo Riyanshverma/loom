@@ -396,3 +396,44 @@ def test_generated_penalty_reads_code_search_generated_penalty(monkeypatch) -> N
     monkeypatch.setattr(settings, "code_search_generated_penalty", 0.4)
     assert _generated_penalty(eligible=True) == 0.4
     assert _generated_penalty(eligible=False) == 1.0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "_site/readme/index.html",
+        "manual/_site/cache.htm",
+        "docs/_build/html/index.html",
+        "help/_build/dirhtml/cache/index.html",
+    ],
+)
+def test_published_html_does_not_outrank_the_source_it_describes(path: str) -> None:
+    from server.code.app.search.preview import preview_source_path
+    from server.code.app.search.priors import is_prose_path
+
+    assert is_prose_path(path)
+    assert not preview_source_path(path)
+    notes = _u(path, 0.031)
+    impl = _u("lib/snapshots.py", 0.030)
+    out = _apply_fusion_signals([notes, impl], "updates change a frozen value", prose_penalty=0.25)
+    assert out[0].path == impl.path
+    out = _apply_fusion_signals([notes, impl], "where is the documentation", prose_penalty=0.25)
+    assert out[0].path == notes.path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "templates/index.html",
+        "site/cache.html",
+        "customer_site/cache.htm",
+        "src/_site/index.ts",
+        "docs/_build/templates/index.html",
+        "src/_build/html/cache.js",
+        "templates/cache.html.py",
+    ],
+)
+def test_a_template_or_program_is_not_a_published_html_document(path: str) -> None:
+    from server.code.app.search.priors import is_prose_path
+
+    assert not is_prose_path(path)

@@ -112,11 +112,13 @@ _CATALOGUE_FILE_RE = re.compile(
 
 
 # Prose files — documentation, release notes, changelogs — by extension or by a
-# changelog-style name, never by a directory word (`src/Coordination/Changelog.cpp`
-# is code). A bug report's words are the ones the release notes repeat, so prose
+# changelog-style name. Only published HTML uses the directory name.
+# A bug report's words are the ones the release notes repeat, so prose
 # outranks the source it describes: asked with public bug reports, a prose file
 # ranked first on a quarter of them although every fix changed only source.
 _PROSE_EXT_RE = re.compile(r"\.(?:md|mdx|markdown|rst|adoc|txt)$", re.I)
+# The same markup in a template or a hand-written page can be the implementation.
+_PUBLISHED_HTML_RE = re.compile(r"(?:^|/)(?:_site|_build/(?:dir)?html)/.+\.html?$", re.I)
 _PROSE_NAME_RE = re.compile(
     r"(?:^|/)(?:CHANGELOG|CHANGES|HISTORY|NEWS|RELEASE[-_]?NOTES)(?:\.[a-z]+)?$", re.I
 )
@@ -145,7 +147,7 @@ def is_prose_path(path: str) -> bool:
     """True for a documentation or release-notes file (`CMakeLists.txt` is build code)."""
     if path.rsplit("/", 1)[-1].lower() == "cmakelists.txt":
         return False
-    if _PROSE_EXT_RE.search(path):
+    if _PROSE_EXT_RE.search(path) or _PUBLISHED_HTML_RE.search(path):
         return True
     return bool(_PROSE_NAME_RE.search(path)) and not _CODE_EXT_RE.search(path)
 

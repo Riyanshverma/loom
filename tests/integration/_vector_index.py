@@ -179,15 +179,31 @@ async def audit_due(org: str, namespace: str) -> None:
     )
 
 
+# How long the helper waits for ClickHouse to apply the deletes of a rewrite's moved rows.
+REWRITES_APPLIED_S = 120.0
+
+
 async def ivf_until_ready(org: str, namespace: str, *, turns: int = 8) -> list[str]:
     """The `ivf` build's turns for a namespace until it is `ready`: below the scan
     threshold `ready` as one cluster; past it a training, the rewrite into the clusters
-    and the recall check first."""
+    and the recall check first. The check begins once ClickHouse applied the rewrite's
+    deletes, which a pass's interval gives it time for: the turns here follow one another
+    at once, so each waits for them first."""
     outcomes: list[str] = []
     while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
+        await _rewrites_applied(org, namespace)
         outcomes.append(await ivf_turn(org, namespace))
     assert outcomes[-1] == vi.READY, outcomes
     return outcomes
+
+
+async def _rewrites_applied(org: str, namespace: str) -> None:
+    """Wait until ClickHouse applied every delete of the rows the namespace's rewrite
+    moved into their clusters."""
+    deadline = time.monotonic() + REWRITES_APPLIED_S
+    while unapplied := await copy_repo.rewrites_unapplied(org, namespace):
+        assert time.monotonic() < deadline, unapplied
+        await asyncio.sleep(0.5)
 
 
 async def ivf_turn(org: str, namespace: str) -> str:

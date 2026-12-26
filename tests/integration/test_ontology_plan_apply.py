@@ -82,7 +82,7 @@ def test_an_unchanged_export_applies_as_all_same_and_records_its_commit(
     applied = space.ok(
         APPLY, document=document, expect=[], source="acme/shop:ontology.yaml", commit="3f2a1c9"
     )
-    assert applied["applied"] == {"written": 0, "skipped": [], "recorded": True}
+    assert applied["applied"] == {"written": 0, "skipped": [], "recorded": True, "starter": ""}
     files = space.ok(LIST, files_source="acme/shop:ontology.yaml")["files"]
     assert [(f["source"], f["commit"], f["terms_written"]) for f in files] == [
         ("acme/shop:ontology.yaml", "3f2a1c9", 0)
@@ -192,7 +192,7 @@ def test_a_refusal_under_stop_writes_nothing_and_records_no_commit(
         APPLY, document=document, on_refusal="skip", source="repo:o.yaml", commit="abcdef1"
     )["applied"]
     shopper = {"kind": "entity_type", "name": "shopper"}
-    assert skipped == {"written": 1, "skipped": [shopper], "recorded": False}
+    assert skipped == {"written": 1, "skipped": [shopper], "recorded": False, "starter": ""}
     # a term left out keeps the file's version unrecorded, so the next base plans it again
     assert space.ok(LIST, files_source="repo:o.yaml")["files"] == []
 

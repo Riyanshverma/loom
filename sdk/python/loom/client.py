@@ -4343,6 +4343,15 @@ class NamespaceOps:
             await self._agent.call("namespace.list_ontology", body, **options),
         )
 
+    async def list_ontology_starters(
+        self, body: _ops.NamespaceListOntologyStartersBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceListOntologyStartersOutput:
+        """`namespace.list_ontology_starters`."""
+        return cast(
+            "_ops.NamespaceListOntologyStartersOutput",
+            await self._agent.call("namespace.list_ontology_starters", body, **options),
+        )
+
     async def mark_seen(
         self, body: _ops.NamespaceMarkSeenBody | None = None, /, **options: Any
     ) -> _ops.NamespaceMarkSeenOutput:

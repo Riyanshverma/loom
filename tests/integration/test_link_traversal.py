@@ -20,6 +20,7 @@ import httpx
 import pytest
 
 from server.core.datetimes import naive_utc_now_ms
+from server.transport import lean_results
 from tests.integration._links import HUB_DEGREE, LinkOrg, hops
 from tests.integration._resources import past_rate_limit_sync
 
@@ -75,11 +76,15 @@ def test_http_mcp_and_the_sdk_answer_one_graph(chain: LinkOrg) -> None:
     reader = chain.reader(chain.pub)
     arguments = {"namespace": chain.pub, "source_uri": ISSUE, "links": {"depth": 2}}
 
-    http = chain.get(reader, ISSUE, depth=2)["graph"]
+    answer = chain.get(reader, ISSUE, depth=2)
+    http = answer["graph"]
     mcp = _mcp_fetch(chain.url, reader, arguments)["graph"]
     sdk = asyncio.run(_sdk_get(chain, reader, ISSUE, {"depth": 2}))["graph"]
 
-    assert _sorted(mcp) == _sorted(http)
+    # MCP answers the lean shape, which leaves out an edge's empty attributes and validity.
+    lean = lean_results.mcp_op_result("knowledge.get", answer, arguments, None, toolset="context")
+    assert _sorted(mcp) == _sorted(lean["graph"])
+    assert hops(mcp) == hops(http)
     assert _sorted(sdk) == _sorted(http)
     assert hops(http) == {ISSUE: 0, FIX: 1, BACKPORTS[0]: 2, BACKPORTS[1]: 2}
 

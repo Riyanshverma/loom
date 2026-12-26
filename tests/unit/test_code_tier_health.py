@@ -139,7 +139,7 @@ def test_a_full_dependents_queue_is_its_own_kind_whose_fix_is_the_drain() -> Non
     error = f"commit {'c' * 12}: {caller_text(ScanQueueFull(19, 57))}"
     record = tier_health.failed(None, "ingest", error, T0)
     assert record.kind == "dependents_backlog"
-    assert "LOOM_CODE_RECONCILE_HEAL_PER_PASS" in record.fix
+    assert "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS" in record.fix
     assert tier_health.owner(record.kind) == "operator"
     assert tier_health.reason(record.kind) == "repair queue full"
     assert tier_health.error_line(record.kind, record.error) == error

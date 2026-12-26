@@ -232,6 +232,25 @@ def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     return bool(left and right - left)
 
 
+def _incidental_file(query: str, stem: str) -> bool:
+    """A name only in the target of a later action may identify the wrong file."""
+    first, *later = re.split(r"\b(?:and|or|then)\b", query, flags=re.I)
+    if not later:
+        return False
+    # In "decode a frame and save it in the ledger", the ledger can
+    # receive the result without implementing either operation.
+    subjects = [first]
+    for part in later:
+        subjects.append(
+            re.split(r"\b(?:in|into|to|for|from|on|with)\b", part, maxsplit=1, flags=re.I)[0]
+        )
+    key = _root(stem)
+    return not any(
+        _root(word) == key or (len(stem) >= 4 and word.startswith(stem.lower()))
+        for word in re.findall("[a-z]{3,}", " ".join(subjects).lower())
+    )
+
+
 def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
     """A file has to win on both rank and name. Check competing directories too."""
     words = _terms(query)
@@ -242,6 +261,8 @@ def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
     if not _terms(stem) <= words and not (
         len(stem) >= 4 and any(word.startswith(stem.lower()) for word in words)
     ):
+        return ()
+    if _incidental_file(query, stem):
         return ()
     root = set(PurePosixPath(first).parent.parts)
     for other in candidates:
@@ -597,6 +618,9 @@ def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[st
         module = PurePosixPath(path).stem.strip("_")
         member = terms & _parts(leaf)
         scope = terms & _parts(owner)
+        # Repeating that filename in a class or function adds no evidence.
+        if scope | member == {_root(module)} and _incidental_file(query, module):
+            continue
         # Exact case can disambiguate two files that share a common noun.
         if owner in words and owner[:1].isupper():
             if path != rows[0]["path"]:

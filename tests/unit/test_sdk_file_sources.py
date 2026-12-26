@@ -81,6 +81,14 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
         local.catalog = catalog
 
 
+def test_published_html_does_not_disable_source_selection():
+    catalog = _catalog({**_SOURCES, "src/_site/readme/index.html": ""})
+    assert catalog.source_paths == tuple(_SOURCES)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
 def test_exact_named_linked_and_topic_decisions_win():
     sources = {
         **_SOURCES,
@@ -674,3 +682,219 @@ def test_the_contextual_name_cannot_stand_in_for_the_requested_declaration(quest
     local = catalog.with_sources(sources, expected_commit=_COMMIT)
     assert local is not None
     assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+_TWO_STEPS = (
+    "Where does checkout record the invoice currency "
+    "and where does the notification queue resume delivery?"
+)
+_PAIR = ("src/jobs.py", "src/worker.py")
+_QUEUE = {
+    _PAIR[0]: _SOURCES[_PAIR[0]].replace("process_order", "write_invoice"),
+    _PAIR[1]: _SOURCES[_PAIR[1]].replace("flush", "send_notification"),
+    "src/empty.py": "def cache():\n    pass\n",
+}
+
+
+def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
+    return {
+        "as_of": {"status": "fresh", "commit": _COMMIT},
+        "retrieval_risk": "low",
+        "results": [
+            {
+                "namespace": "code-a",
+                "path": path,
+                "symbol": _row(path, _QUEUE[path])["declarations"][0]["qualified_name"],
+                "via": "both",
+                "body": "1\t" + _QUEUE[path].splitlines()[0] + "\n",
+                "granularity": "preview",
+                "elided": False,
+                "next": "code.read expected_commit=" + _COMMIT,
+                "start_line": 1,
+                "end_line": 1,
+                "kind": "function",
+            }
+            for path in paths
+        ],
+    }
+
+
+async def _select(
+    preview: dict[str, Any],
+    query: str = _TWO_STEPS,
+    sources: dict[str, str] = _QUEUE,
+    *,
+    org: str = "org",
+    linked: bool = False,
+    namespace: str = "code-a",
+) -> tuple[str, ...]:
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    catalog = _catalog(sources)
+    if linked:
+        files = [_row(path, text) | {"links": []} for path, text in sources.items()]
+        for entry in files:
+            text = sources[entry["path"]]
+            if "\ndef " in text:
+                line = text.splitlines()[-1]
+                extra = _row(entry["path"], line)["declarations"][0]
+                extra["start_line"] = extra["end_line"] = len(text.splitlines())
+                entry["declarations"].append(extra)
+        files[0]["links"] = [[0, 1, 0, "calls"]]
+        extended = from_files(
+            "org",
+            "code-a",
+            {
+                "files": files,
+                "total": len(files),
+                "truncated": False,
+                "as_of": {"status": "fresh", "commit": _COMMIT},
+            },
+            include_links=True,
+        )
+        assert extended is not None and extended._links
+        catalog = extended
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    agent = Mock(org=org)
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(query, namespace=namespace, sources=local)
+    assert result.preview is preview
+    request = agent.transport.post.await_args.args[1]
+    assert request["query"] == query and "sources" not in request
+    assert result.path is None
+    agent.transport.post.assert_awaited_once()
+    return result.shortlist
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _TWO_STEPS,
+        "Show where checkout records the invoice currency and where the notification queue resumes delivery.",
+        "Trace a checkout from recording the invoice currency to resuming notification delivery.",
+        "Follow the invoice currency from checkout through the pending notification queue.",
+    ],
+)
+async def test_live_preview_and_source_ranking_agree_on_two_files(question: str) -> None:
+    assert await _select(_preview(), question) == _PAIR
+    reverse = _PAIR[::-1] + ("src/empty.py",)
+    assert await _select(_preview(reverse), question) == _PAIR[::-1]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does checkout record the invoice currency?",
+        "Show where checkout records the invoice currency and where the queue resumes delivery.",
+        _TWO_STEPS + " Where is the shipping label?",
+        _TWO_STEPS[:-1] + ". What validates the shipping label?",
+        "Show where checkout records the invoice currency and where the notification queue resumes delivery. Why is shipping delayed?",
+        _TWO_STEPS[:-1] + " and how do I disable it?",
+        _TWO_STEPS.replace("checkout", "unknown.module checkout"),
+        _TWO_STEPS.replace("and where", "or where"),
+        _TWO_STEPS.replace("does checkout", "doesn't checkout"),
+        _TWO_STEPS.replace("does checkout", "doesn’t checkout"),
+        _TWO_STEPS.replace("does checkout", "does not checkout"),
+        _TWO_STEPS.replace("does checkout", "can't checkout"),
+        _TWO_STEPS.replace("does checkout", "can’t checkout"),
+        _TWO_STEPS.replace("does checkout", "cannot checkout"),
+        _TWO_STEPS.replace("notification queue", "test notification queue"),
+        _TWO_STEPS.replace("resume delivery", "resume delivery without locks"),
+        _TWO_STEPS.replace("the notification queue resume delivery", "it run"),
+        _TWO_STEPS.replace("the notification queue resume delivery", "a printer load paper"),
+        _TWO_STEPS.replace("the notification queue resume delivery", "checkout record the invoice"),
+        _TWO_STEPS.replace("the notification queue", "cache_data and the notification queue"),
+        "Explain Query.where and WHERE clauses in checkout and notification delivery.",
+        "Follow the checkout invoice currency and resume notification delivery.",
+        "Where " * 48 + _TWO_STEPS,
+    ],
+)
+async def test_a_pair_needs_two_supported_requests(question: str) -> None:
+    assert not await _select(_preview(), question)
+
+
+async def test_source_confirmation_stays_in_one_scope_revision_and_live_ranking() -> None:
+    assert not await _select(_preview(), org="other")
+    preview = _preview()
+    for row in preview["results"]:
+        row["namespace"] = "code-b"
+    assert not await _select(preview, namespace="code-b")
+    preview = _preview()
+    preview["as_of"]["commit"] = "c" * 40
+    for row in preview["results"]:
+        row["next"] = "code.read expected_commit=" + "c" * 40
+    assert not await _select(preview)
+    for change in ({"degraded": True}, {"retrieval_risk": "high"}, {"partial": True}):
+        assert not await _select(_preview() | change)
+    preview = _preview()
+    preview["results"][1]["via"] = "lexical"
+    assert not await _select(preview)
+    assert not await _select(_preview(_PAIR[:1]))
+    assert not await _select(_preview((_PAIR[0], "src/empty.py", _PAIR[1])))
+    assert not await _select(
+        _preview(_PAIR + ("src/empty.py",)), sources=dict(list(_QUEUE.items())[:2])
+    )
+
+
+async def test_a_caller_repeating_the_whole_request_cannot_supply_both_ends() -> None:
+    duplicate = _QUEUE | {_PAIR[0]: _QUEUE[_PAIR[0]] + _QUEUE[_PAIR[1]]}
+    assert not await _select(_preview(), sources=duplicate)
+    rival = _QUEUE | {"src/other.py": _QUEUE[_PAIR[1]]}
+    assert not await _select(_preview(), sources=rival)
+
+
+async def test_only_a_relevant_link_can_confirm_two_files_repeating_the_same_terms() -> None:
+    shared = "    # Checkout record invoice currency and notification queue resume delivery.\n"
+    sources = {k: v + shared for k, v in _QUEUE.items() if k in _PAIR}
+    assert not await _select(_preview(), sources=sources)
+    assert await _select(_preview(), sources=sources, linked=True) == _PAIR
+    unrelated = {
+        _PAIR[0]: sources[_PAIR[0]].replace("write_invoice", "send_batch")
+        + "def write_invoice(): pass\n",
+        _PAIR[1]: sources[_PAIR[1]].replace("send_notification", "flush")
+        + "def send_notification(): pass\n",
+    }
+    assert not await _select(_preview(), sources=unrelated, linked=True)
+    unrelated[_PAIR[0]] = unrelated[_PAIR[0]].replace("send_batch", "fetch_invoice_logo")
+    preview = _preview()
+    for row in preview["results"]:
+        source = unrelated[row["path"]]
+        row["symbol"] = _row(row["path"], source)["declarations"][0]["qualified_name"]
+        row["body"] = "1\t" + source.splitlines()[0] + "\n"
+    assert not await _select(preview, sources=unrelated, linked=True)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "`Refund`",
+        "Refund",
+        "REFUND",
+        "`refund`",
+        "refund_work",
+        "RefundWork",
+    ],
+)
+async def test_preview_pair_cannot_ignore_a_named_declaration_in_another_file(target: str) -> None:
+    sources = _QUEUE | {"src/other.py": f"def {target.strip('`')}(): pass\n"}
+    query = _TWO_STEPS.replace("checkout", target)
+    assert not await _select(_preview(), query, sources)
+
+
+@pytest.mark.parametrize("word", ["`missing`", "`Refund`", "refund"])
+async def test_preview_pair_does_not_identify_a_missing_definition(word: str) -> None:
+    question = _TWO_STEPS.replace("does checkout", f"is {word} defined for checkout")
+    assert not await _select(_preview(), question)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["refund()", "refund(order)", "refund2()", '"refund"', "'refund'", "“refund”", "‘refund’"],
+)
+async def test_a_call_or_quoted_name_is_not_a_prose_handoff(spelling: str) -> None:
+    name = "refund2" if "2" in spelling else "refund"
+    sources = _QUEUE | {"src/other.py": f"def {name}(): pass\n"}
+    assert not await _select(_preview(), _TWO_STEPS.replace("checkout", spelling), sources)

@@ -1030,6 +1030,55 @@ export const DOCS_TEXT = {
     "Another change to {namespace}'s vocabulary is being saved; try again shortly. Nothing was changed.",
   "ui.structure.review.entries_max":
     "{namespace} holds {n} live terms, the limit; retire terms first, or ask an operator to raise the limit.",
+  // Add starter vocabulary (`namespace.list_ontology_starters`, then a plan and an apply
+  // with `starter`), and the bulk Accept of a starter's pending terms.
+  "ui.structure.starter.open": "Add starter vocabulary",
+  "ui.structure.starter.open_first": "Add a starter vocabulary",
+  "ui.structure.starter.preview_first": "Preview a starter vocabulary",
+  "ui.structure.starter.title": "Add starter vocabulary",
+  "ui.structure.starter.loading": "Loading starter vocabularies…",
+  "ui.structure.starter.load_failed": "Could not read the starter vocabularies.",
+  "ui.structure.starters_unsupported":
+    "This server does not support starter vocabularies yet; try again after its upgrade.",
+  "ui.structure.starter.pick": "Starter vocabulary",
+  "ui.structure.starter.option": "{title}: {summary} ({n} terms)",
+  "ui.structure.starter.newer": "{starter} is available: {n} new terms",
+  "ui.structure.starter.newer_one": "{starter} is available: 1 new term",
+  "ui.structure.starter.add_as": "Add as",
+  "ui.structure.starter.accepted": "Accepted (extraction uses them within a minute)",
+  "ui.structure.starter.pending": "Pending (extraction uses them once accepted)",
+  "ui.structure.starter.checking": "Checking {starter}…",
+  "ui.structure.starter.nothing": "Nothing to add: {namespace} holds every term of {starter}.",
+  "ui.structure.starter.tick": "Add {name}",
+  "ui.structure.starter.apply": "Add {n} terms",
+  "ui.structure.starter.apply_one": "Add 1 term",
+  "ui.structure.starter.plan_failed": "Could not check the starter vocabulary.",
+  "ui.structure.starter.apply_failed": "Could not add the starter vocabulary.",
+  "ui.structure.starter.busy_retrying": "Too many vocabulary checks in {namespace} right now; trying again in {s} s",
+  "ui.structure.starter.busy": "Too many vocabulary checks in {namespace} right now; try again in {s} s",
+  "ui.structure.starter.added":
+    "Added {n} terms from {starter}. Extraction uses them within a minute; agents are told nothing new until a term has usage notes.",
+  "ui.structure.starter.added_one":
+    "Added 1 term from {starter}. Extraction uses it within a minute; agents are told nothing new until a term has usage notes.",
+  "ui.structure.starter.added_pending": "Added {n} terms from {starter}; extraction uses them once they are accepted.",
+  "ui.structure.starter.added_pending_one": "Added 1 term from {starter}; extraction uses it once it is accepted.",
+  // Under Pending, the seed relations a starter puts in use are written accepted.
+  "ui.structure.starter.added_some_pending":
+    "Added {written} terms from {starter}; {n} of them are pending, and extraction uses those once they are accepted.",
+  "ui.structure.starter.added_some_pending_one":
+    "Added {written} terms from {starter}; 1 of them is pending, and extraction uses it once it is accepted.",
+  "ui.structure.bulk.pending": "{n} terms from {starter} are pending.",
+  "ui.structure.bulk.pending_one": "1 term from {starter} is pending.",
+  "ui.structure.bulk.accept": "Accept all {n} terms from {starter}",
+  "ui.structure.bulk.accept_one": "Accept 1 term from {starter}",
+  "ui.structure.bulk.confirm_title": "Accept {n} terms from {starter}?",
+  "ui.structure.bulk.confirm_title_one": "Accept 1 term from {starter}?",
+  "ui.structure.bulk.confirm_body": "{names} are accepted in one change; extraction uses them within a minute.",
+  "ui.structure.bulk.confirm_body_one": "{names} is accepted; extraction uses it within a minute.",
+  "ui.structure.bulk.accepted": "Accepted {n} terms from {starter}.",
+  "ui.structure.bulk.accepted_one": "Accepted 1 term from {starter}.",
+  "ui.structure.bulk.nothing": "Nothing to accept: no term from {starter} is still pending in {namespace}.",
+  "ui.structure.bulk.failed": "Could not accept the terms from {starter}.",
   // Where a file or a starter last set a term, on its row, and the latest file applied.
   "ui.structure.source_file": "Applied from {source}",
   "ui.structure.source_file_at": "Applied from {source} at {commit}",

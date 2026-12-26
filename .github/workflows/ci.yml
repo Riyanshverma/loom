@@ -1587,6 +1587,7 @@ jobs:
           tests/integration/test_label_shadow_reads.py
           tests/integration/test_label_lapse.py
           tests/integration/test_labelled_audit_rows.py
+          tests/integration/test_label_ingest.py
           tests/integration/test_stewardship_labels.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
@@ -2255,6 +2256,7 @@ jobs:
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
           tests/integration/test_memory_unicode_excerpt.py
+          tests/integration/test_unspaced_words.py
           tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
           tests/integration/test_names_replaced.py

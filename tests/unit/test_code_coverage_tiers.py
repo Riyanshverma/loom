@@ -911,6 +911,9 @@ async def test_callers_of_a_sql_name_walk_the_class_and_say_so(monkeypatch) -> N
         async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
             return set()
 
+        async def get_states(self, org, ns, keys):
+            return {}
+
         def __getattr__(self, name):
             async def _none(*a, **k):
                 return [] if name != "class_of_method" else None

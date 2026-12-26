@@ -7,8 +7,10 @@ the real `loom.chunks`, whose lower-case text columns and text indexes the terms
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -16,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from server.core import errors
+from server.core import bm25, errors
 from server.core.cursor_envelope import filters_digest
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
@@ -185,6 +187,26 @@ async def test_more_tokens_than_the_bound_is_refused(monkeypatch: pytest.MonkeyP
     await ks.handle_knowledge_search(_input(query=" ".join(words[1:]), match="all", **served))
     await ks.handle_knowledge_search(_input(query=over, **served))
     assert len(_chunk_reads(ch)) == 2
+
+
+async def test_a_run_written_without_spaces_counts_as_its_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound counts a Chinese sentence's words as ICU finds them, the words each of
+    its terms tests: fails when eight sentences written as one run of 57 words pass it as
+    one word, or when four of them, 31 words, are refused."""
+    ch = _handler(monkeypatch)
+    fixture = Path(__file__).with_name("fixtures") / "unspaced_sentences.json"
+    sentences = [s["text"] for s in json.loads(fixture.read_text())["zh"]]
+    over, under = "".join(sentences), "".join(sentences[:4])
+    assert len(bm25.query_tokens(over, min_len=bm25.MIN_TERM_LEN)) > MATCH_ALL_MAX_TOKENS
+    assert len(bm25.query_tokens(under, min_len=bm25.MIN_TERM_LEN)) <= MATCH_ALL_MAX_TOKENS
+    with pytest.raises(errors.TooManyTokensError):
+        await ks.handle_knowledge_search(_input(query=over, match="all", namespaces=["n"]))
+    assert ch.calls == []
+    served = {"search_mode": "lexical", "order": "recent", "namespaces": ["n"]}
+    await ks.handle_knowledge_search(_input(query=under, match="all", **served))
+    assert len(_chunk_reads(ch)) == 1
 
 
 # --- match: all ----------------------------------------------------------------------

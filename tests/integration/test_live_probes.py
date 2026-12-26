@@ -1,10 +1,10 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """Golden-parameter probes of an approved live source's operations, against real ClickHouse
-users on the test's own server, through the check worker's pass in this process: a column
+users on the test's own server, through the check worker's pass in this process: a table
 renamed under the approved spec turns every operation that reads it failing on the
 source's list, its catalogue card and its search hit, counts the failure on each
 operation's row and tells the owners once; a later failing probe counts again and tells
-nothing; the restored column turns them ok; an open breaker writes nothing; and a column
+nothing; the restored table turns them ok; an open breaker writes nothing; and a column
 whose type changed fails the one operation that reads it."""
 
 from __future__ import annotations
@@ -164,7 +164,9 @@ async def test_a_failing_probe_shows_in_the_catalogue_and_notifies_the_owner(
 
     monkeypatch.setattr(inbox_notices, "deliver", delivered)
     db = live_targets.database
-    live_targets.ch.command(f"ALTER TABLE {db}.errors RENAME COLUMN service TO service_name")
+    # Every operation reads the table, and the two columns they all read are its sorting
+    # key, which ClickHouse renames no column of: the table is renamed.
+    live_targets.ch.command(f"RENAME TABLE {db}.errors TO {db}.errors_moved")
 
     out = await _pass()
     assert (out["probed"], out["probe_failing"], out["probes_left"]) == (4, 4, 0)
@@ -221,8 +223,8 @@ async def test_a_failing_probe_shows_in_the_catalogue_and_notifies_the_owner(
     assert len(await _audit(ch_client, org, "live.source.notice", 2, wait_s=2)) == 1
     assert len(await _audit(ch_client, org, "live.probe", 5, wait_s=2)) == 4
 
-    # The column restored, the next probe reads ok and the count resets.
-    live_targets.ch.command(f"ALTER TABLE {db}.errors RENAME COLUMN service_name TO service")
+    # The table restored, the next probe reads ok and the count resets.
+    live_targets.ch.command(f"RENAME TABLE {db}.errors_moved TO {db}.errors")
     await _aged(org, digest)
     out = await _pass()
     assert (out["probed"], out["probe_failing"]) == (4, 0)

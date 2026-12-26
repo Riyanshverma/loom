@@ -70,6 +70,16 @@ def test_more_distinct_words_win_over_an_earlier_window():
     assert w.start <= 700 and 715 <= w.end
 
 
+def test_a_word_inside_unspaced_chinese_text_is_in_the_window():
+    # Fullwidth punctuation ends no run, so the whole passage is one run of
+    # `splitByNonAlpha`: the window finds the word as the lexical leg splits it.
+    filler = "今天天气很好，我们一起去公园散步。"
+    text = filler * 40 + "他们的研究发表在期刊上。" + filler * 10
+    w = _cut(text, 100, terms=("研究",))
+    assert w.end - w.start <= 100
+    assert "研究" in text[w.start : w.end]
+
+
 def test_no_query_word_gives_the_head():
     text = _filler(1_200)
     w = _cut(text, 300, terms=("kestrel",))

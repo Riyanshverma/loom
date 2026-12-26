@@ -8,14 +8,27 @@ average document length, in the unit the plane's tf counts.
 
     idf(t)   = ln(1 + (N - df + 0.5) / (df + 0.5))
     score(d) = sum_t idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avgdl))
+
+The memory and knowledge planes split text into words one way on both sides: the
+term-frequency views and the ranked statements with `words_sql`, the query with
+`query_tokens`. A word is a run `splitByNonAlpha` keeps, except in a run that holds a
+character of a script written without spaces (Chinese, Japanese, Thai, Lao, Khmer,
+Myanmar): ICU's word break iterator splits that run into the words its dictionaries
+find, ClickHouse's `icu` tokenizer on the write side and icu4py on the query side. The
+session plane keeps whole runs on both sides (`run_tokens`).
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import re
 import string
+import unicodedata
+from collections.abc import Iterable, Iterator
 from typing import Any
+
+from icu4py.breakers import WordBreaker
 
 log = logging.getLogger(__name__)
 
@@ -34,11 +47,120 @@ MIN_TERM_LEN = 3
 # punctuation except `~`. Everything else, digits and non-ASCII bytes
 # included, stays inside a token.
 SEPARATORS = frozenset(string.whitespace + string.punctuation.replace("~", ""))
+# A run of the characters `splitByNonAlpha` keeps inside a token.
+_RUN = re.compile(f"[^{re.escape(''.join(sorted(SEPARATORS)))}]+")
+
+# The blocks of the scripts written without spaces between words: Thai, Lao, Myanmar,
+# Khmer, and Chinese and Japanese with the CJK punctuation and fullwidth forms they are
+# written with. A run that holds one of their characters is split into words by ICU's
+# word break iterator, whose dictionaries cover these scripts: here by icu4py, in
+# ClickHouse by the `icu` tokenizer (`words_sql`), which agree word for word on them.
+# Korean is written with spaces and is split as Latin text is.
+UNSPACED_BLOCKS = (
+    (0x0E00, 0x0EFF),  # Thai, Lao
+    (0x1000, 0x109F),  # Myanmar
+    (0x1780, 0x17FF),  # Khmer
+    (0x19E0, 0x19FF),  # Khmer symbols
+    (0x2E80, 0x30FF),  # CJK radicals, CJK symbols and punctuation, Hiragana, Katakana
+    (0x31F0, 0x31FF),  # Katakana phonetic extensions
+    (0x3400, 0x4DBF),  # CJK extension A
+    (0x4E00, 0x9FFF),  # CJK unified ideographs
+    (0xA9E0, 0xA9FF),  # Myanmar extended-B
+    (0xAA60, 0xAA7F),  # Myanmar extended-A
+    (0xF900, 0xFAFF),  # CJK compatibility ideographs
+    (0xFF00, 0xFFEF),  # halfwidth and fullwidth forms
+    (0x1AFF0, 0x1B16F),  # kana extensions and supplement
+    (0x20000, 0x3FFFF),  # CJK extensions B on
+)
+_UNSPACED = re.compile("[" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in UNSPACED_BLOCKS) + "]")
+# The same class as an RE2 pattern inside a ClickHouse string literal.
+UNSPACED_SQL = (
+    "[" + "".join(f"\\\\x{{{lo:04X}}}-\\\\x{{{hi:04X}}}" for lo, hi in UNSPACED_BLOCKS) + "]"
+)
+# The locale both iterators open: the dictionaries are chosen by script, not locale.
+ICU_LOCALE = "en"
+# The categories of the characters that make an ICU segment a word: a letter, a digit or
+# a letter number. A segment of punctuation, spaces or symbols is no word, as ClickHouse
+# keeps only segments whose rule status is a word's.
+_WORD_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl"})
 
 
 def is_separator(ch: str) -> bool:
     """Whether `splitByNonAlpha` ends a token at the character `ch`."""
     return ch in SEPARATORS
+
+
+def has_unspaced(text: str) -> bool:
+    """Whether `text` holds a character of a script written without spaces. A text index
+    splits by `splitByNonAlpha` and holds such a word only when it is a whole run, so the
+    statements test it as a substring (`holds_any_sql`)."""
+    return _UNSPACED.search(text) is not None
+
+
+def unspaced(tokens: Iterable[str]) -> list[str]:
+    """The tokens of `tokens` that hold a character of a script written without spaces
+    (`has_unspaced`), in order."""
+    return [t for t in tokens if has_unspaced(t)]
+
+
+def holds_any_sql(column: str, param: str) -> str:
+    """SQL for: the String expression `column` holds one of the strings bound as the
+    `Array(String)` parameter `param` as a substring. `multiSearchAny` would refuse more
+    than 255 needles, and a long query holds more words than that."""
+    return f"arrayExists(w -> position({column}, w) > 0, {{{param}:Array(String)}})"
+
+
+def word_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Where each word of `text` lies, as `words_sql` splits it in ClickHouse: each run
+    `splitByNonAlpha` keeps, and inside a run that holds a character of a script written
+    without spaces, the words ICU's dictionaries find there in its place."""
+    for run in _RUN.finditer(text):
+        piece = run.group()
+        if not _UNSPACED.search(piece):
+            yield run.span()
+            continue
+        # The segments cover the run end to end; their offsets are counted here in
+        # characters, since the iterator's own are UTF-16 units.
+        at = run.start()
+        for segment in WordBreaker(piece, ICU_LOCALE):
+            end = at + len(segment)
+            if any(unicodedata.category(ch) in _WORD_CATEGORIES for ch in segment):
+                yield at, end
+            at = end
+
+
+def words(text: str) -> list[str]:
+    """The words of `text` in order, as `words_sql` splits it (`word_spans`)."""
+    return [text[start:end] for start, end in word_spans(text)]
+
+
+def joined_words(text: str, *, min_len: int) -> list[str]:
+    """The words of `query_tokens` that lie in a run holding a character of a script
+    written without spaces, a Latin word written against such text (`使用ClickHouse`)
+    included. A text index holds the whole run, so none of them is an index token, and a
+    pattern that needs a word boundary finds none between `用` and `C`."""
+    runs = _RUN.findall((text or "").lower())
+    return _kept((word for run in runs if _UNSPACED.search(run) for word in words(run)), min_len)
+
+
+def unspaced_sql(text: str) -> str:
+    """SQL for: the String expression `text` holds a character of a script written without
+    spaces. `isASCII` answers an ASCII row before the pattern is read. An `AND`, to be
+    parenthesised inside an `OR`."""
+    return f"NOT isASCII({text}) AND match({text}, '{UNSPACED_SQL}')"
+
+
+def words_sql(text: str) -> str:
+    """SQL for the words of the String expression `text`, as `words` splits it: the runs
+    of `splitByNonAlpha`, and in place of a run that holds a character of
+    `UNSPACED_BLOCKS` the words of ClickHouse's `icu` tokenizer. A row of ASCII text, or
+    one with no such character, is split by `splitByNonAlpha` alone."""
+    split = f"splitByNonAlpha({text})"
+    return (
+        f"if({unspaced_sql(text)}, "
+        f"arrayFlatten(arrayMap(piece -> if(match(piece, '{UNSPACED_SQL}'), "
+        f"tokens(piece, 'icu', '{ICU_LOCALE}'), [piece]), {split})), {split})"
+    )
 
 
 def idf(df: int, n: int) -> float:
@@ -59,29 +181,23 @@ def term(
 
 
 def query_tokens(text: str, *, min_len: int) -> list[str]:
-    """The query's terms as the term-frequency views write them:
-    `splitByNonAlpha` over `lowerUTF8`, kept when `length(t) >= min_len`
-    (bytes, as ClickHouse counts), de-duplicated in order (IDFs are aligned
-    by position). Digits stay in the token: `s3bucket`, `k8s`, `ipv6`."""
-    out: list[str] = []
-    seen: set[str] = set()
-    buf: list[str] = []
+    """The query's terms as the memory and knowledge term-frequency views write them:
+    `words` over the lower-cased text, kept when `length(t) >= min_len` (bytes, as
+    ClickHouse counts), de-duplicated in order (IDFs are aligned by position). Digits
+    stay in the token: `s3bucket`, `k8s`, `ipv6`."""
+    return _kept(words((text or "").lower()), min_len)
 
-    def flush() -> None:
-        if buf:
-            tok = "".join(buf)
-            if len(tok.encode()) >= min_len and tok not in seen:
-                seen.add(tok)
-                out.append(tok)
-            buf.clear()
 
-    for ch in (text or "").lower():
-        if ch in SEPARATORS:
-            flush()
-        else:
-            buf.append(ch)
-    flush()
-    return out
+def run_tokens(text: str, *, min_len: int) -> list[str]:
+    """The query's terms as the session plane's views and statements write them:
+    `splitByNonAlpha` over the lower-cased text, which keeps a run of a script written
+    without spaces whole; kept and de-duplicated as `query_tokens` keeps them."""
+    return _kept(_RUN.findall((text or "").lower()), min_len)
+
+
+def _kept(tokens: Iterable[str], min_len: int) -> list[str]:
+    """`tokens` of at least `min_len` bytes, each once, in order."""
+    return list(dict.fromkeys(t for t in tokens if len(t.encode()) >= min_len))
 
 
 def floor_tokens(tokens: list[str]) -> list[str]:
@@ -91,11 +207,11 @@ def floor_tokens(tokens: list[str]) -> list[str]:
 
 
 def terms_sql(column: str) -> str:
-    """The distinct terms of `column` as the term-frequency views write them:
-    `splitByNonAlpha` over `lowerUTF8`, at least `MIN_TERM_LEN` bytes."""
+    """The distinct terms of `column` as the term-frequency views write them: its words
+    (`words_sql`) lower-cased, at least `MIN_TERM_LEN` bytes."""
     return (
         f"arrayDistinct(arrayFilter(t -> length(t) >= {MIN_TERM_LEN}, "
-        f"arrayMap(t -> lowerUTF8(t), splitByNonAlpha({column}))))"
+        f"arrayMap(t -> lowerUTF8(t), {words_sql(column)})))"
     )
 
 
@@ -165,15 +281,27 @@ def record_stats_failure(plane: str, exc: BaseException) -> None:
 
 __all__ = [
     "B",
+    "ICU_LOCALE",
     "K1",
     "MIN_TERM_LEN",
+    "UNSPACED_BLOCKS",
+    "UNSPACED_SQL",
     "bm25_sum_sql",
     "bm25_term_sql",
     "floor_tokens",
+    "has_unspaced",
+    "holds_any_sql",
     "idf",
+    "joined_words",
     "query_tokens",
     "record_stats_failure",
+    "run_tokens",
     "term",
     "terms_sql",
     "tf_array_sql",
+    "unspaced",
+    "unspaced_sql",
+    "word_spans",
+    "words",
+    "words_sql",
 ]

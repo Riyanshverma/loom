@@ -259,6 +259,28 @@ def test_a_dependents_batch_skips_an_oversize_file(tmp_path, monkeypatch) -> Non
     assert got == {"a.py": b"x = 1\n"} and out.skipped == 2
 
 
+@pytest.mark.parametrize(("round_files", "at_once"), [(0, 1), (3, 3)])
+def test_a_dependents_batch_reads_at_most_a_round_at_once(monkeypatch, round_files, at_once):
+    """Each read starts a git process: a drain that is one batch (`round_files` 0) reads one
+    path at a time, and a round's batch reads its paths side by side."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    open_reads: list[int] = [0]
+    peak: list[int] = [0]
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        open_reads[0] += 1
+        peak[0] = max(peak[0], open_reads[0])
+        await asyncio.sleep(0)
+        open_reads[0] -= 1
+        return b"x = 1\n"
+
+    paths = [f"p{i}.py" for i in range(6)]
+    out = dependents.DependentsResult()
+    got = asyncio.run(dependents._batch_sources(paths, "/git", "a" * 40, show, out))
+    assert sorted(got) == paths and out.skipped == 0
+    assert peak[0] == at_once
+
+
 def test_a_heal_records_an_oversize_file_and_counts_it(tmp_path, monkeypatch) -> None:
     git_dir, sha = _commit(tmp_path, {"big.json": _BIG, "a.py": b"x = 1\n"})
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)

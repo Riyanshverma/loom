@@ -1,7 +1,8 @@
 """Loom Lite from an installed `clickhouse-loom-lite`, as an application starts it: the
 Python SDK's `loom.lite.start` runs it on a fresh data directory, then a memory is
-written and found, a Word file is ingested through the bundled extractor, the
-dashboard is served, and the supervisor stops cleanly. Then the backup and
+written and found, a Chinese sentence is found by a word written inside it, a Word file
+is ingested through the bundled extractor, the dashboard is served, and the supervisor
+stops cleanly. Then the backup and
 restore of docs/operations/backup-and-recovery.md#loom-lite: the stopped directory is
 copied, `--restore-cleanup` runs on the copy (a dry run, then `--apply`), and the copy,
 started with its workers off on another port, serves the same memory and the Word
@@ -41,6 +42,11 @@ PORT = int(os.environ.get("LITE_SMOKE_PORT", "7777"))
 # The cleanup refuses while a worker's last pass is within two lease terms
 # (LOOM_SUPERVISOR_LEASE_TTL_S, 30 s by default) of the stop.
 RECENT_PASS_S = 2 * int(os.environ.get("LOOM_SUPERVISOR_LEASE_TTL_S", "30")) + 30
+# A document of one Chinese sentence and a word written inside it. The engine splits the
+# sentence into words with its ICU tokenizer on insert (the term views,
+# `chunks.unspaced_words`), and the server splits the query with icu4py: an engine without
+# ICU's dictionaries refuses the insert, and splits that differ find no chunk for the word.
+UNSPACED = ("kb://lite-smoke/unspaced", "他补充道，这项研究将在明年发表。", "研究")
 
 
 def _agent(url: str) -> Agent:
@@ -55,9 +61,23 @@ async def exercise(url: str) -> str:
         )
         hits = await agent.memory.search("which days do deploys run")
         assert [h.memory_key for h in hits][:1] == ["deploy_window"], hits
+        await find_unspaced(agent)
         status = await agent.knowledge.ingest_file(DOCUMENT, timeout_s=300)
         assert status["state"] == "ready", status
         return str(status["ingestion_id"])
+
+
+async def find_unspaced(agent: Agent) -> None:
+    """Add `UNSPACED`'s document and find it by its word in a lexical search, waiting up to
+    30 s for it as tests/integration/test_unspaced_words.py does."""
+    uri, text, word = UNSPACED
+    await agent.knowledge.add(text, source_uri=uri)
+    for _ in range(30):
+        hits = await agent.knowledge.search(word, search_mode="lexical")
+        if hits:
+            break
+        await asyncio.sleep(1)
+    assert [h.source_uri for h in hits] == [uri], hits
 
 
 async def exercise_copy(url: str, ingestion_id: str) -> None:

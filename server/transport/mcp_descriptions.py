@@ -2904,12 +2904,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "you cannot read are counted, never named."
     ),
     "namespace.plan_ontology": (
-        "Preview what applying a loom-ontology/1 file would change in this namespace, term by "
-        "term; writes nothing."
+        "Preview what applying a loom-ontology/1 file or a starter vocabulary would change in "
+        "this namespace; writes nothing."
     ),
     "namespace.apply_ontology": (
-        "Apply a loom-ontology/1 file to this namespace; send the plan's expect to write "
-        "exactly what it previewed (admin)."
+        "Apply a loom-ontology/1 file or a starter vocabulary to this namespace; send the "
+        "plan's expect to write exactly what it previewed (admin)."
+    ),
+    "namespace.list_ontology_starters": (
+        "List the starter vocabularies that namespace.plan_ontology and "
+        "namespace.apply_ontology take as starter, with their terms."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "

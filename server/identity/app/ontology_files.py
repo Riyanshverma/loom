@@ -1,5 +1,7 @@
 """namespace.export_ontology: a namespace's vocabulary as a `loom-ontology/1` document
-(`server/identity/domain/ontology_doc.py`), for a repository or a review.
+(`server/identity/domain/ontology_doc.py`), for a repository or a review; and
+namespace.list_ontology_starters: the starter vocabularies Loom ships
+(`server/identity/domain/ontology_starters.py`), read from no store.
 
 The export reads every row of the namespace in the list's one statement and takes no
 lease, since it writes nothing. Code refs are written in display form for the repositories
@@ -23,9 +25,13 @@ from server.identity.api.models_ontology_files import (
     ExportPartial,
     NamespaceExportOntologyInput,
     NamespaceExportOntologyOutput,
+    NamespaceListOntologyStartersInput,
+    NamespaceListOntologyStartersOutput,
+    OntologyStarter,
+    StarterTerm,
 )
 from server.identity.app.namespace_ontology import ref_view, shown_refs
-from server.identity.domain import ontology_doc, ontology_hash, ontology_layers
+from server.identity.domain import ontology_doc, ontology_hash, ontology_layers, ontology_starters
 from server.identity.domain.ontology_doc import Document, Key, TermEntry
 from server.identity.store import ontology as store
 
@@ -90,3 +96,39 @@ def _comments(terms: dict[Key, TermEntry]) -> dict[Key, str]:
             if shared := ontology_layers.inherited_fields(*key):
                 out[key] = ontology_doc.inherited_comment(entry.layer_of, shared)
     return out
+
+
+async def handle_namespace_list_ontology_starters(
+    _input: NamespaceListOntologyStartersInput,
+) -> NamespaceListOntologyStartersOutput:
+    return NamespaceListOntologyStartersOutput(
+        starters=[
+            _starter(name, version)
+            for name, versions in ontology_starters.STARTERS.items()
+            for version in sorted(versions)
+        ]
+    )
+
+
+def _starter(name: str, version: int) -> OntologyStarter:
+    described = ontology_starters.DESCRIBED[name]
+    terms = [
+        StarterTerm.model_validate(
+            {
+                "kind": t.kind,
+                "name": t.name,
+                "description": t.values.get("description") or "",
+                "aliases": t.values.get("aliases") or [],
+                "follow": "seed" if t.layer == "follow" else "",
+            }
+        )
+        for t in ontology_starters.document(name, version).terms.values()
+    ]
+    return OntologyStarter(
+        name=name,
+        version=version,
+        latest=ontology_starters.latest(name),
+        title=described.title,
+        summary=described.summary,
+        terms=terms,
+    )

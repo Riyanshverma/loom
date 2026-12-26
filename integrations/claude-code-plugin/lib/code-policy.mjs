@@ -1176,6 +1176,7 @@ async function grepVerdict(job, ctx, { compound, word }) {
       name: symbol,
       include_body: false,
       include_history: false,
+      include_relationships: false,
       include_examples: false,
       include_lessons: false,
       lead: false,

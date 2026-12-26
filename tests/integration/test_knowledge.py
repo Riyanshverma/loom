@@ -15,6 +15,7 @@ import os
 import pytest
 
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.store.lexical import WORDS
 
 
 @pytest.mark.asyncio
@@ -107,7 +108,7 @@ async def test_knowledge_search_names_the_reranker_and_refuses_a_url(agent) -> N
 
 # A chunk's length in words, split as the ranked lexical statement splits it: what the
 # stored `doc_len` must equal.
-_WORDS = "length(splitByNonAlpha(context_lc)) + length(splitByNonAlpha(content_lc))"
+_WORDS = f"length({WORDS})"
 # N and the mean length by splitting each chunk's text, and each term's document
 # frequency summed over the namespaces: the numbers the statistics must equal.
 _SPLIT_CORPUS_SQL = (
@@ -125,7 +126,11 @@ _SUMMED_DF_SQL = (
 _STATS_DOCS = [
     ("doc://stats-refunds", "Refund policy", "Refunds are available within 14 days. " * 3),
     ("doc://stats-shipping", "Shipping", "Orders ship in 2 days; refunds follow the policy."),
-    ("doc://stats-alphabet", "", "~ k8s snake_case naïve café a b cd 2024 refunds"),
+    (
+        "doc://stats-alphabet",
+        "",
+        "~ k8s snake_case naïve café a b cd 2024 refunds 这项研究将在明年发表",
+    ),
 ]
 
 

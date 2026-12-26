@@ -498,8 +498,8 @@ async def _owes_drain(plan: RepoPass) -> bool:
 
 async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """Re-extract the entry's queued dependents at its head, up to
-    `code_reconcile_heal_per_pass` paths within `budget`, the entry's share of the leg
-    (`_run_leg`)."""
+    `code_ingest_dependents_drain_per_pass` paths within `budget`, the entry's share of the
+    leg (`_run_leg`)."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import drain_staged
@@ -518,7 +518,7 @@ async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudge
             cfg.namespace,
             head=plan.head,
             git_dir=cfg.git_dir,
-            budget=int(settings.code_reconcile_heal_per_pass),
+            budget=settings.code_ingest_dependents_drain_per_pass,
             show_file=gitrepo.show_file,
             ingest_file=ingest_file,
             embedding_model=get_embedder().model_name,

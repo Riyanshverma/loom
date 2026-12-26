@@ -2726,7 +2726,7 @@ as a reconciliation does, so a run stopped between a heal and that step, or whos
 fails, leaves them for the next `--heal` or reconciliation, which runs the step even with
 nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
 `dependents_pending` for the drain of the worker's next passes, up to
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths a pass.
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` paths a pass.
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
 (`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the index's
@@ -3040,17 +3040,17 @@ names the cap.
 
 A commit whose dependents step finds its record full (`dependents_scans`) lands with the
 step owed, and the next commit waits for the drain to free room: its pass fails the ingest
-tier with kind `dependents_backlog`, whose fix names `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
-(the files a drain re-extracts), and `code.index_status` warns that indexing waits. A first
-index waits the same way when a slice finds the record full: it runs that slice again on
-every pass, re-ingesting its files, and lands it once the drain has freed room. The tier's
-record clears once the drain makes room and the owed step runs. The pass's errors and the
-worker log name the lookup the step stopped at and how many it has
-(`dependents scan queue full at lookup 20 of 57`), so the step's progress can be followed
-from pass to pass. A drain whose own write would pass the record's limit fails, and the
-worker log names it: `dependents scan record write passes its size limit`. The drain then
-cannot write the record, no setting clears it and the entry stays stalled: report it as a
-defect with that log line.
+tier with kind `dependents_backlog`, whose fix names
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` (the files a drain re-extracts), and
+`code.index_status` warns that indexing waits. A first index waits the same way when a slice
+finds the record full: it runs that slice again on every pass, re-ingesting its files, and
+lands it once the drain has freed room. The tier's record clears once the drain makes room
+and the owed step runs. The pass's errors and the worker log name the lookup the step
+stopped at and how many it has (`dependents scan queue full at lookup 20 of 57`), so the
+step's progress can be followed from pass to pass. A drain whose own write would pass the
+record's limit fails, and the worker log names it: `dependents scan record write passes its
+size limit`. The drain then cannot write the record, no setting clears it and the entry
+stays stalled: report it as a defect with that log line.
 
 A tier's record is read where each reader already looks:
 

@@ -218,7 +218,7 @@ def _turn_filter(q: SessionQuery, reach: Reach) -> TurnFilter:
         namespaces=q.namespaces,
         reach=reach,
         mine=q.mine,
-        phrase_tokens=bm25.query_tokens(phrase, min_len=1),
+        phrase_tokens=bm25.run_tokens(phrase, min_len=1),
         phrase_re=phrase_pattern(phrase),
         since=q.since,
         until=q.until,
@@ -250,11 +250,11 @@ async def _words(q: SessionQuery, turns: TurnFilter, reach: Reach, window: int) 
     left out. The query's words narrow the read (in semantic mode only the phrase does) and
     a phrase narrows it too. A query whose words are all too short to index matches
     nothing."""
-    tokens = bm25.query_tokens(q.query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
+    tokens = bm25.run_tokens(q.query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
     if q.query.strip() and not tokens and q.phrase is None:
         return _NO_WORDS
     # The phrase's indexed words, whose statistics bound the turns holding the phrase.
-    phrase_words = bm25.query_tokens(q.phrase or "", min_len=bm25.MIN_TERM_LEN)
+    phrase_words = bm25.run_tokens(q.phrase or "", min_len=bm25.MIN_TERM_LEN)
     stat_tokens = list(dict.fromkeys([*tokens, *phrase_words]))[: bm25_app.MAX_STAT_TOKENS]
     stats = None
     if stat_tokens:
@@ -600,7 +600,7 @@ async def _numbered(org: str, hits: list[SessionHit]) -> list[SessionHit]:
 def excerpt_needles(query: str, phrase: str | None) -> list[str]:
     """What a hit's excerpt is centred on (`excerpt`): `phrase`, then the words of
     `query` in query order."""
-    words = bm25.query_tokens(query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
+    words = bm25.run_tokens(query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
     return [phrase or "", *words]
 
 

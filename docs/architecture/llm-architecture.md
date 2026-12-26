@@ -280,8 +280,10 @@ query lane where the pin sets one (`fit_search_query` in `server/embedding/bound
   served another's vector, nor shares an in-flight call with it: a fast answer would tell
   it that another org embedded the same text. A call outside a request (a worker, a CLI,
   the startup probe) has no org to scope by and skips the cache: a worker's identity
-  carries the org of the row it last worked on, which is no scope for the next text.
-  Batch entries use a separate key over the raw text, so the paths never serve each
+  carries the org of the row it last worked on, which is no scope for the next text. A
+  probe of the provider (`server.embedding.outage.send_probe`) skips it inside a request
+  too: a cached vector would answer for a provider that is down. Batch entries use a
+  separate key over the raw text, so the paths never serve each
   other. A cache failure falls through to the provider. The local embedder reads the cache
   too. The sections of one `context.pack` and the legs of one search that embed the same
   query at the same moment share one inference. The cache keys include the model's alias

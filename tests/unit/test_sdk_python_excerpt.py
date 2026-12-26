@@ -972,3 +972,154 @@ def test_compact_keeps_a_helper_with_named_evidence(clue: str, check: str) -> No
         f"Check Parser.parse against {clue}", [("a.py", 2)], {"a.py": source}, compact=True
     )
     assert f"return {check}" in result.context
+
+
+def _compact_report(query: str, source: str, *, compact: bool = True) -> PythonExcerpt:
+    text = "def scan():\n    return 1\ndef probe():\n    return 2\n" + source
+    return python_edit_excerpt(
+        query,
+        [("service.py", 1), ("service.py", 3)],
+        {"service.py": text},
+        compact=compact,
+        compress_callers=True,
+    )
+
+
+def test_compact_recognizes_a_repeated_term_in_a_documented_member() -> None:
+    source = '''class WorkScheduler:
+    def reserve_slot(self, jobs):
+        """The scheduler reserves one slot per job."""
+        return allocate(self.slots, jobs)
+'''
+    query = "A scheduler skips the first slot and reuses the second slot."
+    assert "reserve_slot" not in _compact_report(query, source, compact=False).context
+    result = _compact_report(query, source)
+    assert result.lines[-1] == ExcerptLine(
+        "service.py",
+        8,
+        "        return allocate(self.slots, jobs)",
+        "WorkScheduler.reserve_slot",
+        True,
+    )
+    assert "per job" not in result.context
+
+
+def test_compact_recognizes_a_documented_diagnostic_on_a_class_named_in_prose() -> None:
+    source = '''class BatchWriter:
+    def emit(self, row):
+        """Write a quoted field."""
+        if not row:
+            raise ValueError("missing quoted field")
+        return row
+'''
+    query = "A batch writer should accept a quoted field without a value."
+    assert "emit" not in _compact_report(query, source, compact=False).context
+    result = _compact_report(query, source)
+    assert (
+        ExcerptLine(
+            "service.py",
+            9,
+            '            raise ValueError("missing quoted field")',
+            "BatchWriter.emit",
+            True,
+        )
+        in result.lines
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '"""Find a slot."""\n        return self.slots',
+        '"""The scheduler reserves a slot."""\n        return "slots"',
+        '"""The scheduler reserves a slot."""\n        self.slots = []',
+        '"""The scheduler reserves a slot."""\n        return lambda: self.slots',
+        '"""The scheduler reserves a slot."""\n        return self.slots_remaining',
+        '"""The scheduler reserves a slot."""\n        return self.reserve_slot',
+        '"""The scheduler reserves a slot."""\n        return (self\n' + " " * 220 + ".slots)",
+    ],
+)
+def test_compact_needs_a_visible_read_of_the_documented_term(body: str) -> None:
+    source = f"class WorkScheduler:\n    def reserve_slot(self):\n        {body}\n"
+    result = _compact_report("A scheduler skips one slot and reuses another slot.", source)
+    assert {line.method for line in result.lines} == {"scan", "probe"}
+
+
+@pytest.mark.parametrize(
+    ("owner", "doc", "action"),
+    [
+        ("BatchReader", "Parse a quoted field.", 'raise ValueError("missing quoted field")'),
+        ("BatchWriter", "Write a blank cell.", 'raise ValueError("missing quoted field")'),
+        ("BatchWriter", "Use the batch writer.", 'raise ValueError("batch writer")'),
+        ("BatchWriter", "Write a quoted field.", 'raise ValueError("missing value")'),
+        ("BatchWriter", "Write a quoted field.", 'return "missing quoted field"'),
+    ],
+)
+def test_compact_requires_the_class_and_a_matching_diagnostic(
+    owner: str, doc: str, action: str
+) -> None:
+    source = f'class {owner}:\n    def emit(self):\n        """{doc}"""\n        {action}\n'
+    result = _compact_report("A batch writer should accept a quoted field without a value.", source)
+    assert {line.method for line in result.lines} == {"scan", "probe"}
+
+
+def test_compact_ambiguous_member_clues_and_direct_names_keep_the_ranked_hits() -> None:
+    source = '''class WorkScheduler:
+    def reserve_slot(self):
+        """The scheduler reserves a slot."""
+        return self.slots
+'''
+    query = "A scheduler skips one slot and reuses another slot."
+    ambiguous = source + source.replace("WorkScheduler", "JobScheduler")
+    assert _compact_report(query, ambiguous) == _compact_report(query, ambiguous, compact=False)
+    assert "scan" in _compact_report(query + " Check scan.", source).context
+
+
+def test_compact_needs_an_operation_term_beyond_the_class_name() -> None:
+    source = '''class Queue:
+    def select_queue(self):
+        """Choose a queue."""
+        return self.queues
+'''
+    result = _compact_report("A queue sometimes chooses the wrong queue.", source)
+    assert {line.method for line in result.lines} == {"scan", "probe"}
+
+
+def test_documented_member_keeps_its_high_ranking_caller() -> None:
+    source = '''class WorkScheduler:
+    def allocate(self, jobs):
+        return self.reserve_slot(jobs)
+
+    def reserve_slot(self, jobs):
+        """The scheduler reserves one slot per job."""
+        return self.slots.pop()
+'''
+    result = python_edit_excerpt(
+        "A scheduler skips the first slot and reuses the second slot.",
+        [("service.py", 2)],
+        {"service.py": source},
+        compact=True,
+        compress_callers=True,
+    )
+    assert "return self.reserve_slot(jobs)" in result.context
+    assert "return self.slots.pop()" in result.context
+
+
+@pytest.mark.parametrize(("label", "value"), [("LIMIT", "LIMIT"), ("X-Id", 'headers["x-id"]')])
+def test_compact_documented_member_cannot_displace_named_values(label: str, value: str) -> None:
+    source = f'''def scan():
+    return {value}
+def probe():
+    return 2
+class WorkScheduler:
+    def reserve_slot(self):
+        """The scheduler reserves a slot."""
+        return self.slots
+'''
+    result = python_edit_excerpt(
+        f"A scheduler ignores {label} after skipping one slot and reusing another slot.",
+        [("service.py", 1), ("service.py", 3)],
+        {"service.py": source},
+        compact=True,
+    )
+    assert f"return {value}" in result.context

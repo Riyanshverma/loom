@@ -2643,9 +2643,8 @@ settings:
   # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run; also the queued dependents an entry's drain leg
-  # re-extracts per ingest pass, the rows a retirement scan reads a page and the refused
-  # paths a pass retires, with reconciliation on or off. [restart]
+  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
+  # the refused paths a pass retires, with reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
@@ -2744,6 +2743,10 @@ settings:
   # drain stages at least one path from a cursor even when the queue size is zero.
   # [restart]
   # code_ingest_dependents_pending_max: 5000
+
+  # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
+  # of the pass time; also what a first index slice's drains share. [live]
+  # code_ingest_dependents_drain_per_pass: 2000
 
   # Closure repair: a bare function name the commit added with exactly ONE live
   # definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several

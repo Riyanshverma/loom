@@ -453,7 +453,7 @@ module ClickHouse
         "memory_schema.register" => OpSpec.new("memory_schema.register", "memory_schema", "register", false, false, "admin", "stable", %w[org namespace name description fields created_by status link].freeze, %w[org namespace name fields].freeze),
         "mentor.brief" => OpSpec.new("mentor.brief", "mentor", "brief", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent window_seconds].freeze, %w[org namespace].freeze),
         "mentor.guide" => OpSpec.new("mentor.guide", "mentor", "guide", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org part].freeze, [].freeze),
-        "namespace.apply_ontology" => OpSpec.new("namespace.apply_ontology", "namespace", "apply_ontology", true, false, "admin", "experimental", %w[audience org namespace document format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status expect include_per_item].freeze, %w[org namespace document].freeze),
+        "namespace.apply_ontology" => OpSpec.new("namespace.apply_ontology", "namespace", "apply_ontology", true, false, "admin", "experimental", %w[audience org namespace document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status expect include_per_item].freeze, %w[org namespace].freeze),
         "namespace.audit" => OpSpec.new("namespace.audit", "namespace", "audit", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_seconds sample_limit].freeze, %w[org namespace].freeze),
         "namespace.browse" => OpSpec.new("namespace.browse", "namespace", "browse", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org query limit include_closed kinds include_per_item].freeze, %w[org].freeze),
         "namespace.cancel_request" => OpSpec.new("namespace.cancel_request", "namespace", "cancel_request", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
@@ -474,9 +474,10 @@ module ClickHouse
         "namespace.list_categories" => OpSpec.new("namespace.list_categories", "namespace", "list_categories", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace include_per_item].freeze, %w[org namespace].freeze),
         "namespace.list_mine" => OpSpec.new("namespace.list_mine", "namespace", "list_mine", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org subject include_review_counts include_per_item].freeze, %w[org].freeze),
         "namespace.list_ontology" => OpSpec.new("namespace.list_ontology", "namespace", "list_ontology", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace kind status origin names counts files_source include_per_item].freeze, %w[org namespace].freeze),
+        "namespace.list_ontology_starters" => OpSpec.new("namespace.list_ontology_starters", "namespace", "list_ontology_starters", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org].freeze, [].freeze),
         "namespace.mark_seen" => OpSpec.new("namespace.mark_seen", "namespace", "mark_seen", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
         "namespace.ontology_verbs" => OpSpec.new("namespace.ontology_verbs", "namespace", "ontology_verbs", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace limit stored_form_of include_per_item].freeze, %w[org namespace].freeze),
-        "namespace.plan_ontology" => OpSpec.new("namespace.plan_ontology", "namespace", "plan_ontology", true, true, "viewer", "experimental", %w[audience org namespace document format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status reply_chars include_per_item].freeze, %w[org namespace document].freeze),
+        "namespace.plan_ontology" => OpSpec.new("namespace.plan_ontology", "namespace", "plan_ontology", true, true, "viewer", "experimental", %w[audience org namespace document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status reply_chars include_per_item].freeze, %w[org namespace].freeze),
         "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email expected_owner_email description kind tags classification traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep user_corrections link_suggestions consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence document_repo document_auto_anchors protected_prefixes document_review proposal_policy code_change_policy curator_mode review_policy writer_proposals memory_protection clean_up_auto archived_on preferred_namespaces archived_down_rank_factor decision_categories assistant_default_namespaces attribution_opt_out_add attribution_opt_out_remove facet_person_grouping dry_run preview_sha256 default_label working_for declassify_role label_person_writes declassify_review].freeze, %w[org namespace owner_email].freeze),
         "namespace.register_category" => OpSpec.new("namespace.register_category", "namespace", "register_category", false, false, "writer", "experimental", %w[org namespace name description summary if_match_sha256].freeze, %w[org namespace name].freeze),
         "namespace.register_ontology" => OpSpec.new("namespace.register_ontology", "namespace", "register_ontology", true, false, "admin", "stable", %w[audience org namespace kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 include_per_item].freeze, %w[org namespace kind name].freeze),
@@ -966,6 +967,7 @@ module ClickHouse
         "namespace.list" => { "audience" => "audience" }.freeze,
         "namespace.list_accessible" => { "reply_offset" => "" }.freeze,
         "namespace.list_categories" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "namespace.list_ontology_starters" => { "reply_offset" => "" }.freeze,
         "namespace.ontology_verbs" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.plan_ontology" => { "audience" => "audience" }.freeze,
         "namespace.search_categories" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -4175,8 +4177,8 @@ module ClickHouse
       # The `namespace.*` operations.
       class NamespaceOps < OpGroup
         # `namespace.apply_ontology` (admin, Idempotency-Key, experimental).
-        # Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed.
-        # Required: org, namespace, document.
+        # Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed.
+        # Required: org, namespace.
         def apply_ontology(body = nil, request_options: nil, **fields)
           call_op("namespace.apply_ontology", body, fields, request_options)
         end
@@ -4308,6 +4310,12 @@ module ClickHouse
           call_op("namespace.list_ontology", body, fields, request_options)
         end
 
+        # `namespace.list_ontology_starters` (viewer, read-only, experimental).
+        # List the starter vocabularies plan_ontology and apply_ontology take, with their terms.
+        def list_ontology_starters(body = nil, request_options: nil, **fields)
+          call_op("namespace.list_ontology_starters", body, fields, request_options)
+        end
+
         # `namespace.mark_seen` (viewer, Idempotency-Key, experimental).
         # Required: org, namespace.
         def mark_seen(body = nil, request_options: nil, **fields)
@@ -4322,8 +4330,8 @@ module ClickHouse
         end
 
         # `namespace.plan_ontology` (viewer, read-only, experimental).
-        # Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing.
-        # Required: org, namespace, document.
+        # Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing.
+        # Required: org, namespace.
         def plan_ontology(body = nil, request_options: nil, **fields)
           call_op("namespace.plan_ontology", body, fields, request_options)
         end

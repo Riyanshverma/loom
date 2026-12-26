@@ -108,7 +108,10 @@ class ValidationError(LoomServerError):
     `document_too_large` for a document over 2 MiB and `document_invalid` for a document
     that is no `loom-ontology/1` file (with the 1-based `line` where the file has one),
     each with the `document` it refuses, `file` or `base`, and `document_invalid` for
-    `keep_source` with `source` or `commit`, or `prune` with `mode: "create_only"`;
+    `keep_source` with `source`, `commit` or `starter`, `prune` with
+    `mode: "create_only"`, neither or both of `document` and `starter`, or a starter with
+    `base`, `prune`, `source` or `commit`, and `starter_unknown` for a starter Loom does not
+    ship;
     `namespace.apply_ontology` answers it with `reason` `plan_refused`, the plan's `rows`
     and nothing written, for a term the plan refused or a conflict left unresolved. A
     register, a seed move or an apply that would leave a namespace more live terms than

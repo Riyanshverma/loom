@@ -983,6 +983,51 @@ async def test_one_owner_does_not_settle_two_location_questions(query: str) -> N
     assert tool_files(query, "code-lib", preview) == (None, ())
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("What normalizes a record and stores it in the current ledger?", ()),
+        ("What normalizes a record and updates the ledger?", ("pkg/ledger.py",)),
+        ("How does a ledger record values and link them to the ledger?", ("pkg/ledger.py",)),
+    ],
+)
+async def test_only_the_destination_matches_a_filename(
+    query: str, expected: tuple[str, ...]
+) -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/ledger.py", "pkg.ledger::apply", "def apply(entry):"),
+        ("pkg/storage.py", "pkg.storage::flush", "def flush(stream):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview
+    assert result.shortlist == expected
+    assert tool_files(query, "code-lib", preview) == (None, expected)
+
+
+@pytest.mark.parametrize(
+    ("name", "opening", "expected"),
+    [
+        ("Ledger", "class Ledger:", ()),
+        ("get_ledger", "def get_ledger():", ()),
+        ("decode_frame", "def decode_frame(data):", ("pkg/ledger.py",)),
+    ],
+)
+async def test_a_declaration_must_add_evidence_to_an_incidental_module(
+    name: str, opening: str, expected: tuple[str, ...]
+) -> None:
+    preview = _python_preview(
+        ("pkg/ledger.py", f"pkg.ledger::{name}", opening),
+        ("pkg/storage.py", "pkg.storage::flush", "def flush(stream):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Decode a frame and save it in the ledger", namespace="code-lib"
+    )
+    assert result.shortlist == expected
+    assert result.preview is preview
+
+
 async def test_distinct_named_owners_can_settle_two_location_questions() -> None:
     from loom.file_selection import tool_files
 
