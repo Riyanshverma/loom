@@ -683,10 +683,11 @@ past it.
 ## Posting only verified answers
 
 The app reads the whole stream before it posts. Text arrives before its citations, and
-Loom may take back text it streamed (`loom.text_retry`) and write it again, so nothing is
-posted from a text event: the only input of an answer post is `Final`, which holds the
-corrected text, the citations Loom verified and the completion. A stream that fails
-after its text posts Loom's next step and none of the text.
+the app asks for the correction turn (`loom.citation_retry`), in which Loom takes back
+text it streamed (`loom.text_retry`) and writes it again, so nothing is posted from a
+text event: the only input of an answer post is `Final`, which holds the corrected text,
+the citations Loom verified and the completion. A stream that fails after its text posts
+Loom's next step and none of the text.
 
 An answer with nothing to show, such as no text or only markers Loom did not verify,
 posts the `empty_answer` entry and settles `failed` with the outcome `error` and the

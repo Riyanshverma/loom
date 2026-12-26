@@ -659,6 +659,9 @@ async function answer(
         },
         // Display only: the steps are not said (the live region keeps card lines and the end).
         onSteps: (read) => update(() => ({ steps: read.steps, stepsCut: read.cut })),
+        // The answer writes its text again: the pieces that follow replace what streamed,
+        // and the steps stay.
+        onTextRetry: () => update(() => ({ answer: "" })),
         // The turn is done and Stop goes; Ask still waits for the checks, which hold the
         // namespace's answer slot.
         onTextDone: () => {

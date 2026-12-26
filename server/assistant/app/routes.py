@@ -32,6 +32,7 @@ from starlette.requests import ClientDisconnect
 from server.assistant.api.models import AskOptions
 from server.assistant.api.models_chat import (
     ChatAnswerMessage,
+    ChatAskOptions,
     ChatChoice,
     ChatCompletionAnswer,
     ChatLoomOptions,
@@ -408,14 +409,14 @@ _UNLISTED_OPTIONS = (
 
 
 def ask_options(raw: Any) -> tuple[AskOptions, str, list[str]]:
-    """The body's `loom` object as the answer's options, the audience it names ('': none)
-    and the keys of it this build does not read, each as `loom.<key>`. Absent: the
-    defaults. Not an object, an audience that is no string, a value an option refuses, or
-    unread keys that cannot all be listed (`names_fit`): 422 `option_invalid`, or
-    `namespaces_over_limit` for a namespace list past the wire's bound, as
+    """The body's `loom` object as the answer's options (`ChatAskOptions`), the audience it
+    names ('': none) and the keys of it this build does not read, each as `loom.<key>`.
+    Absent: the defaults. Not an object, an audience that is no string, a value an option
+    refuses, or unread keys that cannot all be listed (`names_fit`): 422 `option_invalid`,
+    or `namespaces_over_limit` for a namespace list past the wire's bound, as
     `assistant.ask` reads the same errors (`validation_reason`)."""
     if raw is None:
-        return AskOptions(), "", []
+        return ChatAskOptions(), "", []
     if not isinstance(raw, dict):
         raise ValidationError("the loom options must be a JSON object", reason="option_invalid")
     audience = raw.get("audience")
@@ -427,7 +428,7 @@ def ask_options(raw: Any) -> tuple[AskOptions, str, list[str]]:
     if not names_fit(ignored):
         raise ValidationError(_UNLISTED_OPTIONS, reason="option_invalid")
     try:
-        options = AskOptions.model_validate(raw)
+        options = ChatAskOptions.model_validate(raw)
     except pydantic.ValidationError as e:
         first = e.errors()[0]
         name = ".".join(str(part) for part in first["loc"])
@@ -555,7 +556,7 @@ def _effective_caller(request: Request, bearer: AuthInfo, row: _Row) -> AuthInfo
 @router.post("/v1/assistant/chat/completions")
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
-    `stream`) and the answer's options and audience in `loom` (`AskOptions`,
+    `stream`) and the answer's options and audience in `loom` (`ChatAskOptions`,
     `audience`); any `model`, `conversation_id`, system message, tool or file is ignored.
     The caller needs `viewer` on the namespace. Every response echoes the answer's
     request id, the caller's `X-Request-Id` when it is one short token."""

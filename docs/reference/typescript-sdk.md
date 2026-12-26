@@ -319,7 +319,8 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, effort, namespaces, audience, live, signal, readTimeoutMs })` asks the
+historyBudgetChars, effort, namespaces, audience, live, citationRetry, requireQuotes,
+signal, readTimeoutMs })` asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
 yields `{ type: "text", text }` for each piece of the answer, then one
 `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -331,7 +332,9 @@ a discussion `discussion` (`chat` or `meeting`) and its `topic`, such as a chann
 its store names one, both empty otherwise; and for a `live` citation the call it
 verified against: `operation`, `operationTitle`, `parameterDigest`, `fetchedAt` and
 `rowCount` ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server), and `decision`, a `CitationDecision` for a citation of a decision
+server), the `quote` a doc, memory or live citation ends with
+([quotes](../architecture/assistant.md#quotes)), and `decision`, a `CitationDecision`
+for a citation of a decision
 ([decision citations](../architecture/assistant.md#decision-citations); null for any
 other citation and from an older server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
@@ -388,16 +391,23 @@ spec whose inline values are the rows it plots), read from its `loom.chart` even
 `charts: false`, sent in the `loom` object, offers the answer no chart. `screenWithheld`
 says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
 withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
-with no text, citation or chart; `''` when it did not, and from an older server. The live
-`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
-server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
-its typed error before any text; an `error` event after the answer began throws the same
-way. An answer that began is never resent, nor one refused with a 429; a 401 with a
-token provider, which comes before the answer starts, is sent once more with a fresh
-token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
-silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
-`signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
-answer.
+with no text, citation or chart; `''` when it did not, and from an older server.
+`citationRetry: true` gives a citation or name that fails its check one correction turn
+([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
+server runs only when asked, and its `loom.text_retry` event yields
+`{ type: "textRetry" }`: the text yielded so far is void, and the answer's `text` holds
+only the text after the last one. `requireQuotes: true` refuses an answer whose doc,
+memory or live citation carries no verified quote; an answer from a server that did not
+apply it, one with such a citation without a quote, throws `NotAppliedError`. Both are
+sent in the body's `loom` object when true. The live `loom.step` events, `loom.text_done`
+and any other `loom.*` event, such as one a newer server sends, are skipped, and
+`loom.done` is read into `completion`. A refusal throws its typed error before any text;
+an `error` event after the answer began throws the same way. An answer that began is
+never resent, nor one refused with a 429; a 401 with a token provider, which comes before
+the answer starts, is sent once more with a fresh token. `readTimeoutMs` (300,000) bounds
+the request and then each read, as an answer is silent while a tool call runs: past it
+the stream throws `TimeoutError`. An abort through `signal` closes the answer on the
+server too. `loom.assistant.ask` is the op: one whole answer.
 
 `loom.assistant.feedback(runId, label, { note, org })` labels one answer's run through
 `assistant.feedback.submit`, in `org` or else the token's org: `label` (`AnswerLabel`) is

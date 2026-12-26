@@ -116,6 +116,10 @@ export interface AssistantAskInput {
   live?: boolean | null;
   /** Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. */
   charts?: boolean;
+  /** Give the answer one turn to fix a citation or name that fails its check; true by default. */
+  citation_retry?: boolean;
+  /** Refuse the answer when a doc, memory or live citation carries no verified quote; false by default. */
+  require_quotes?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -124,6 +128,7 @@ export interface AssistantCitation {
   text: string;
   verified?: boolean;
   reason?: string;
+  quote?: string;
   ref?: string;
   anchor?: string;
   /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
@@ -32392,7 +32397,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience", "answer_chars": "", "charts": "", "effort": "", "history": "", "history_budget_chars": "", "include_per_item": "", "question": "", "turn_key": ""} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience", "answer_chars": "", "charts": "", "citation_retry": "", "effort": "", "history": "", "history_budget_chars": "", "include_per_item": "", "question": "", "require_quotes": "", "turn_key": ""} },
   { name: "assistant.feedback.close", group: "assistant", method: "feedbackClose", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"label": "", "note": ""} },

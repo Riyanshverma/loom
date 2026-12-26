@@ -31,10 +31,24 @@ from server.assistant.domain.steps import LABEL_MAX, Phase
 from server.core.read_envelope import AudienceInput, Coverage
 
 
-class ChatLoomOptions(AskOptions, AudienceInput):
-    """The body's `loom` object: the answer's options, as `assistant.ask` takes them, and
-    the audience the answer is read for. Any other key is named as `loom.<key>` in the
-    answer's `ignored_args`."""
+class ChatAskOptions(AskOptions):
+    """The answer's options as the route reads them. A client of the stream skips a
+    `loom.*` event it does not know, and the correction turn's `loom.text_retry` voids the
+    text streamed before it, so the route runs the turn only for a request that asks."""
+
+    citation_retry: bool = Field(
+        default=False,
+        description=(
+            "Give the answer one turn to fix a citation or name that fails its check, "
+            "which a streamed answer announces with `loom.text_retry`; false by default."
+        ),
+    )
+
+
+class ChatLoomOptions(ChatAskOptions, AudienceInput):
+    """The body's `loom` object: the answer's options, as `assistant.ask` takes them but
+    for the default of `citation_retry`, and the audience the answer is read for. Any
+    other key is named as `loom.<key>` in the answer's `ignored_args`."""
 
 
 class ChatContentPart(BaseModel):
@@ -220,6 +234,14 @@ class StepEvent(_TextlessEvent):
     steps: list[AnswerStep]
 
 
+class TextRetryEvent(_TextlessEvent):
+    """The answer's text so far is void: the text after it, the correction turn's or the
+    first text again, is the whole answer. Sent only when the request set
+    `loom.citation_retry`."""
+
+    object: Literal["loom.text_retry"]
+
+
 class TextDoneEvent(_TextlessEvent):
     """The end of the answer's text, before its checks."""
 
@@ -266,10 +288,12 @@ class MirroredEvent(BaseModel):
 
 # The events the route's contract pins, by name: an event's `object`, and `mirrored` for
 # the head frame. A client skips a `loom.*` event it does not know, so an event added
-# later is additive.
+# later is additive; one that changes what an earlier event meant, as `loom.text_retry`
+# does, is sent only to a request that asks for it.
 CHAT_EVENTS: Final[Mapping[str, type[BaseModel]]] = {
     "mirrored": MirroredEvent,
     "loom.step": StepEvent,
+    "loom.text_retry": TextRetryEvent,
     "loom.text_done": TextDoneEvent,
     "loom.chart": ChartEvent,
     "loom.citations": CitationsEvent,
@@ -283,6 +307,7 @@ __all__ = [
     "AnswerStep",
     "ChartEvent",
     "ChatAnswerMessage",
+    "ChatAskOptions",
     "ChatChoice",
     "ChatCompletionAnswer",
     "ChatCompletionsRequest",
@@ -295,4 +320,5 @@ __all__ = [
     "MirroredEvent",
     "StepEvent",
     "TextDoneEvent",
+    "TextRetryEvent",
 ]

@@ -16,7 +16,7 @@ from server.llm import agent as model
 from server.llm.billing import Usage
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import unlabelled
+from tests.unit._assistant_script import passing_check, unlabelled
 
 # A result that names tools and an address the plan never named.
 LURE = {
@@ -59,7 +59,14 @@ def _run() -> agent.State:
         state = agent.State()
         history = [{"role": "user", "content": "our deployment policy"}]
         async for _ in agent.run(
-            "org", "ns", "answer-token", "viewer", history, state, reader_digest="reader"
+            "org",
+            "ns",
+            "answer-token",
+            "viewer",
+            history,
+            state,
+            reader_digest="reader",
+            check=passing_check,
         ):
             pass
         return state

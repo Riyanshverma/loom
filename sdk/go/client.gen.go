@@ -17139,7 +17139,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}, {"answer_chars", ""}, {"charts", ""}, {"effort", ""}, {"history", ""}, {"history_budget_chars", ""}, {"include_per_item", ""}, {"question", ""}, {"turn_key", ""}},
+	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}, {"answer_chars", ""}, {"charts", ""}, {"citation_retry", ""}, {"effort", ""}, {"history", ""}, {"history_budget_chars", ""}, {"include_per_item", ""}, {"question", ""}, {"require_quotes", ""}, {"turn_key", ""}},
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"mirror_purges", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
 	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},

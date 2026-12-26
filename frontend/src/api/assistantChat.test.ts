@@ -304,6 +304,49 @@ describe("an answer's charts", () => {
   });
 });
 
+describe("streamAssistantChat", () => {
+  const event = (data: object) => `data: ${JSON.stringify(data)}\n\n`;
+  const QUOTE = "Invoices go out on the first weekday of the month.";
+
+  it("voids the text on a correction turn and reads each citation's quote", async () => {
+    const stream = [
+      event({ id: "msg-1", choices: [{ delta: { content: "Invoices go out daily." } }] }),
+      event({ object: "loom.text_retry", id: "msg-1", choices: [] }),
+      event({ id: "msg-1", choices: [{ delta: { content: "On the first weekday." } }] }),
+      event({
+        object: "loom.citations",
+        id: "msg-1",
+        citations: [
+          { kind: "doc", text: `[doc:billing.md | "${QUOTE}"]`, verified: true, ref: "billing.md", quote: QUOTE },
+          { kind: "memory", text: "[memory:billing/day@v2]", verified: true, ref: "billing/day", quote: "" },
+        ],
+        support: "supported",
+      }),
+      "data: [DONE]\n\n",
+    ].join("");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } })),
+    );
+    const seen: string[] = [];
+    let cited: Citation[] = [];
+    await streamAssistantChat(
+      "team",
+      [{ role: "user", content: "When do invoices go out?" }],
+      {
+        onText: (t) => seen.push(t),
+        onTextRetry: () => seen.push("<retry>"),
+        onCitations: (c) => {
+          cited = c;
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(seen).toEqual(["Invoices go out daily.", "<retry>", "On the first weekday."]);
+    expect(cited.map((c) => c.quote)).toEqual([QUOTE, undefined]);
+  });
+});
+
 describe("completionOf", () => {
   const RUN = `assistant-${"0".repeat(32)}`;
 

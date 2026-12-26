@@ -13,7 +13,7 @@ from server.assistant.app import agent, runtime
 from server.assistant.app.tools import Tools
 from server.llm import agent_vertex, customer, vertex_auth
 from server.settings import settings
-from tests.unit._assistant_script import unlabelled
+from tests.unit._assistant_script import passing_check, unlabelled
 
 
 def _sse(parts: list[dict[str, Any]], usage: dict[str, int]) -> httpx.Response:
@@ -127,6 +127,7 @@ async def test_vertex_assistant_replays_parallel_and_sequential_calls(
                     [{"role": "user", "content": question}],
                     state,
                     reader_digest="reader",
+                    check=passing_check,
                 )
             ]
 

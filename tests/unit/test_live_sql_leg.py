@@ -21,7 +21,7 @@ import pydantic
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.assistant.app import agent, runtime
+from server.assistant.app import agent, evidence, runtime
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import live_cites
 from server.assistant.domain.answer_set import AnswerSet
@@ -248,7 +248,6 @@ async def test_an_answer_keeps_the_statement_it_cites_from_the_live_reply_and_no
     monkeypatch.setattr(runtime.live_proven, "keep", keep)
     monkeypatch.setattr(runtime, "create_deferred_task", lambda coro, *, name: tasks.append(coro))
     monkeypatch.setattr(runtime.citation_rows, "fill", nothing)
-    monkeypatch.setattr(runtime.citations, "unknown_names", nothing)
     answer_set = AnswerSet("team", ("team",))
     ticket = runtime.Ticket(
         org="acme",
@@ -261,10 +260,11 @@ async def test_an_answer_keeps_the_statement_it_cites_from_the_live_reply_and_no
     )
     for text in (f"Three events today {cited['cite']}.", "Three events today."):
         state = agent.State(receipts=[Receipt(live_cites.LIVE_OP, arguments, result, "model", 1)])
+        state.checked = evidence.check(text, state.receipts, unknown_names=[], require_quotes=False)
         answer = runtime.Answer(
             run_id=state.run_id, text=[text], state=state, answer_set=answer_set
         )
-        await runtime._verify(ticket, answer)
+        await runtime._verify(ticket, answer, require_quotes=False)
         for task in tasks:
             await task
         tasks.clear()

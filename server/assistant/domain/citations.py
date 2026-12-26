@@ -3,8 +3,9 @@
 `[help:<docs path> § <section>]` (a page of Loom's documentation, the section optional),
 `[code:<path>:<line>]`, `[live:<12 to 64 hex>]` (the start of a `live.query` call's
 receipt digest, as its `cite` marker gives it), and each fenced `sql` block, which holds a
-statement exactly as a query op (`QUERY_STATEMENTS`) ran it. Pure: the checks against
-Loom are in the app layer."""
+statement exactly as a query op (`QUERY_STATEMENTS`) ran it. A memory, doc or live
+citation may end with `| "<quote>"`, words copied from what the answer read. Pure: the
+checks against Loom are in the app layer."""
 
 from __future__ import annotations
 
@@ -14,17 +15,35 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-# A key may hold `@` (an email): it runs to the last `@v<version>]`.
-_MEMORY = re.compile(r"\[memory:(?P<key>[^\]\s]+)@v(?P<version>\d+)\]")
+# The longest quote a marker parses: a longer one is no quote. A quote verifies only within
+# the narrower folded bounds in `quotes`, so one past them is reported, not ignored.
+QUOTE_PARSE_CHARS: Final = 2000
+# The citation kinds whose marker takes a quote.
+QUOTED_KINDS: Final = frozenset({"doc", "memory", "live"})
+# A marker never spans lines: its parts are apart by spaces or tabs alone, and no part holds
+# a line break or a square bracket, so none of them runs into the start of another marker.
+_GAP = r"[ \t]*"
+# Every repeat in a bracket marker but a gap is bounded, and a source or section ends on a
+# character no gap takes, so a run of unterminated markers or of blanks is cheap to reject.
+_QUOTE = rf'(?:{_GAP}\|{_GAP}"(?P<quote>[^"\[\]\n]{{1,{QUOTE_PARSE_CHARS}}})")?'
+_SECTION = rf"(?:{_GAP}§{_GAP}(?P<section>[^\[\]\n]{{0,511}}?[^\[\]\s]))?"
+# A key may hold `@` (an email): it runs to the last `@v<version>` before the quote or `]`.
+_MEMORY = re.compile(
+    r"\[memory:(?P<key>[^\[\]\s]{1,1024})@v(?P<version>\d{1,20})" + _QUOTE + _GAP + r"\]"
+)
 # An optional `, revision <n>` note follows the section; any other comma is the section's.
 _DOC = re.compile(
-    r"\[doc:(?P<uri>[^\]§]+?)(?:\s*§\s*(?P<section>[^\]]+?))?\s*"
-    r"(?:,\s*revision\s+(?P<revision>\d+))?\]"
+    r"\[doc:(?P<uri>[^\[\]§\n]{0,2047}?[^\[\]§\s])"
+    + _SECTION
+    + rf"(?:{_GAP},{_GAP}revision[ \t]+(?P<revision>\d{{1,20}}))?"
+    + _QUOTE
+    + _GAP
+    + r"\]"
 )
-_HELP = re.compile(r"\[help:(?P<path>[^\]§\s]+?)(?:\s*§\s*(?P<section>[^\]]+?))?\s*\]")
-_CODE = re.compile(r"\[code:(?P<path>[^\]\s]+?):(?P<line>\d+)\]")
+_HELP = re.compile(r"\[help:(?P<path>[^\[\]§\s]{1,512}?)" + _SECTION + _GAP + r"\]")
+_CODE = re.compile(r"\[code:(?P<path>[^\[\]\s]{1,2048}?):(?P<line>\d{1,20})\]")
 # Twelve hex digits at least: a shorter marker stays plain text.
-_LIVE = re.compile(r"\[live:(?P<digest>[0-9a-f]{12,64})\]")
+_LIVE = re.compile(r"\[live:(?P<digest>[0-9a-f]{12,64})" + _QUOTE + _GAP + r"\]")
 _SQL = re.compile(r"```sql[ \t]*\n(?P<sql>.*?)\n```", re.DOTALL | re.IGNORECASE)
 _BRACKETED = (_MEMORY, _DOC, _HELP, _CODE, _LIVE)
 
@@ -44,6 +63,10 @@ class Citation:
     revision: str = ""
     # For live: the start of the receipt digest it names.
     digest: str = ""
+    # For memory: the version it names, in decimal.
+    version: str = ""
+    # For memory, doc and live: the quote as written between its double quotes; '' for none.
+    quote: str = ""
 
     @property
     def ref(self) -> str:
@@ -112,38 +135,39 @@ def strip(answer: str) -> str:
     return answer
 
 
-def parse(answer: str) -> list[Citation]:
-    """Every distinct citation in `answer`, in the order it first appears."""
-    found: list[tuple[int, Citation]] = []
+def parse_spans(answer: str) -> list[tuple[int, int, Citation]]:
+    """Every citation in `answer` with its `[start, end)` there, in text order, repeats
+    kept."""
+    found: list[tuple[int, int, Citation]] = []
     for m in _MEMORY.finditer(answer):
-        found.append((m.start(), Citation("memory", m.group(0), key=m["key"])))
+        cited = Citation("memory", m[0], key=m["key"], version=m["version"], quote=m["quote"] or "")
+        found.append((m.start(), m.end(), cited))
     for m in _DOC.finditer(answer):
-        section = section_path(m["section"] or "")
-        found.append(
-            (
-                m.start(),
-                Citation(
-                    "doc",
-                    m.group(0),
-                    source_uri=m["uri"].strip(),
-                    section=section,
-                    revision=m["revision"] or "",
-                ),
-            )
+        cited = Citation(
+            "doc",
+            m[0],
+            source_uri=m["uri"].strip(),
+            section=section_path(m["section"] or ""),
+            revision=m["revision"] or "",
+            quote=m["quote"] or "",
         )
+        found.append((m.start(), m.end(), cited))
     for m in _HELP.finditer(answer):
-        section = section_path(m["section"] or "")
-        found.append((m.start(), Citation("help", m.group(0), path=m["path"], section=section)))
+        cited = Citation("help", m[0], path=m["path"], section=section_path(m["section"] or ""))
+        found.append((m.start(), m.end(), cited))
     for m in _CODE.finditer(answer):
-        found.append((m.start(), Citation("code", m.group(0), path=m["path"])))
+        found.append((m.start(), m.end(), Citation("code", m[0], path=m["path"])))
     for m in _LIVE.finditer(answer):
-        found.append((m.start(), Citation("live", m.group(0), digest=m["digest"])))
+        cited = Citation("live", m[0], digest=m["digest"], quote=m["quote"] or "")
+        found.append((m.start(), m.end(), cited))
     for m in _SQL.finditer(answer):
-        found.append((m.start(), Citation("sql", m.group(0), sql=m["sql"])))
-    seen: set[str] = set()
-    out: list[Citation] = []
-    for _, c in sorted(found, key=lambda pair: pair[0]):
-        if c.text not in seen:
-            seen.add(c.text)
-            out.append(c)
-    return out
+        found.append((m.start(), m.end(), Citation("sql", m[0], sql=m["sql"])))
+    return sorted(found, key=lambda span: span[0])
+
+
+def parse(answer: str) -> list[Citation]:
+    """Every distinct citation in `answer`, by its text, in the order it first appears."""
+    seen: dict[str, Citation] = {}
+    for _, _, c in parse_spans(answer):
+        seen.setdefault(c.text, c)
+    return list(seen.values())

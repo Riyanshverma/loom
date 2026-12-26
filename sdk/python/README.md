@@ -127,15 +127,22 @@ other anonymous caller to the ledger, the mentor and the cost views.
 The Loom assistant answers a question about a namespace as your token: it reads
 only what you may read, and each answer spends from the namespace's daily model
 cost cap. `stream` yields the text as it is written, then one `AssistantAnswer`
-whose citations the server checked against Loom:
+whose citations the server checked against Loom. `citation_retry=True` gives a
+citation or name that fails its check one correction turn, which voids the text
+so far: the pieces yielded before it stay yielded, `stream(progress=True)` yields
+an `AssistantTextRetry` where it starts, and the answer's `text` holds only what
+follows.
 
 ```python
-from loom import AssistantText
+from loom import AssistantAnswer, AssistantText, AssistantTextRetry
 
-async for event in bot.assistant.stream("When are production deploys frozen?"):
+question = "When are production deploys frozen?"
+async for event in bot.assistant.stream(question, citation_retry=True, progress=True):
     if isinstance(event, AssistantText):
         print(event.text, end="")
-    elif not event.verified:
+    elif isinstance(event, AssistantTextRetry):  # the text so far is void
+        print("\n(the answer is written again)")
+    elif isinstance(event, AssistantAnswer) and not event.verified:
         print("\n(no verified citation: treat the answer as unsupported)")
 ```
 

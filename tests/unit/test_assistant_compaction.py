@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.assistant.api.models import AskOptions
 from server.llm import agent as model
 from server.llm import agent_bedrock, agent_http
 from server.llm.customer import Customer
@@ -365,6 +366,8 @@ def test_a_read_cited_after_a_search_hit_of_its_address_verifies_where_its_index
             Turn(frames=_citing(index, SHIPPING_HIT["source_uri"], INTERNATIONAL)),
         ],
         tools_answer=found,
+        # A citation that fails its check stays in the one text the model writes.
+        options=AskOptions(citation_retry=False),
         assistant_provider_compaction=clearing,
         **ANTHROPIC,
     )

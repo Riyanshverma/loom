@@ -8,6 +8,7 @@ carries that operation's title. Pure: the receipts belong to the app layer."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
@@ -135,3 +136,26 @@ def _placed(
         for at, (request, reply) in enumerate(zip(sent, calls(result), strict=False))
         if reply.get("id") == (request.get("id") or f"c{at}")
     ]
+
+
+def call_text(call: Mapping[str, Any]) -> str:
+    """One call's rows as text, in any format it answered in: a csv text as it is; else a
+    line for each row, an object's or a table's cells joined by a space, then one for a
+    table's `constants`, the values every row shares. A cell is a text as itself, any
+    other value its JSON, as the call's reply writes it: what a quote of the call is
+    checked against."""
+    rows = call.get("rows")
+    if isinstance(rows, str):
+        return rows
+    lines: list[Iterable[Any]] = [
+        row.values() if isinstance(row, Mapping) else row
+        for row in (rows if isinstance(rows, list) else ())
+        if isinstance(row, Mapping | list)
+    ]
+    if isinstance(constants := call.get("constants"), Mapping):
+        lines.append(constants.values())
+    return "\n".join(" ".join(map(_cell, cells)) for cells in lines)
+
+
+def _cell(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)

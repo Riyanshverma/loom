@@ -26,7 +26,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import _http
 from server.llm import customer
 from server.settings import settings
-from tests.unit._assistant_script import unlabelled
+from tests.unit._assistant_script import passing_check, unlabelled
 
 ORG = "acme"
 MIRROR = "acl-" + "0123456789abcdef01234567"
@@ -226,6 +226,7 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
             state,
             reads_mirrors=reads_mirrors,
             reader_digest="reader",
+            check=passing_check,
         )
         with customer.for_org(ORG, namespace="open"):
             async for _ in frames:

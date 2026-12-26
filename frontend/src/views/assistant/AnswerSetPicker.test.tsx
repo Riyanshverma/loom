@@ -17,6 +17,8 @@ import { AssistantChat } from "./Chat";
 import { resetChat, useChat } from "./chatStore";
 import { adoptEpoch, readChosen, saveChosen } from "./conversations";
 
+// Every ask's `loom` object asks for the correction turn, beside any set it sends.
+const RETRY = { citation_retry: true };
 const alice = { subject: "alice", org: "acme", scope: "-", user: "-" };
 const jwt = (payload: Record<string, unknown>) => {
   const b64 = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -154,7 +156,7 @@ describe("the Reads chip", () => {
     expect(within(popover()).getByRole("group", { name: "Personal and working namespaces" })).toBeInTheDocument();
     expect(await axeViolations(popover())).toEqual([]);
     await user.keyboard("{Escape}");
-    expect((await ask(user)).loom).toEqual({ namespaces: ["docs-public"] });
+    expect((await ask(user)).loom).toEqual({ ...RETRY, namespaces: ["docs-public"] });
   });
 
   it("sends no set while the home's settings load, and says the default set applies", async () => {
@@ -164,7 +166,7 @@ describe("the Reads chip", () => {
     const user = await open();
     expect(popover()).toHaveTextContent("Loading namespaces…");
     await user.keyboard("{Escape}");
-    expect(await ask(user)).not.toHaveProperty("loom");
+    expect((await ask(user)).loom).toEqual(RETRY);
   });
 
   it("sends no set after the home's settings failed, and Try again reads them again", async () => {
@@ -174,7 +176,7 @@ describe("the Reads chip", () => {
     await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
     expect(chip()).toHaveTextContent("Reads: default set");
     await user.keyboard("{Escape}");
-    expect(await ask(user)).not.toHaveProperty("loom");
+    expect((await ask(user)).loom).toEqual(RETRY);
 
     settings = { assistant_default_namespaces: ["docs-public"], assistant_max_namespaces: 16 };
     await open(user);
@@ -191,11 +193,11 @@ describe("the Reads chip", () => {
     expect(box("docs-public")).not.toBeChecked();
     expect(popover()).not.toHaveTextContent("Couldn't load namespaces");
     await user.keyboard("{Escape}");
-    expect((await ask(user)).loom).toEqual({ namespaces: [] });
+    expect((await ask(user)).loom).toEqual({ ...RETRY, namespaces: [] });
     await open(user);
     await user.click(box("docs-public"));
     await user.keyboard("{Escape}");
-    expect((await ask(user)).loom).toEqual({ namespaces: ["docs-public"] });
+    expect((await ask(user)).loom).toEqual({ ...RETRY, namespaces: ["docs-public"] });
   });
 
   it("sends no set after the list failed, and Try again reads the list again", async () => {
@@ -205,7 +207,7 @@ describe("the Reads chip", () => {
     await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
     expect(settingsReads).toBe(0);
     await user.keyboard("{Escape}");
-    expect(await ask(user)).not.toHaveProperty("loom");
+    expect((await ask(user)).loom).toEqual(RETRY);
 
     mineAgain = async () => json({ rows: [row("docs"), row("docs-public")] });
     await open(user);
@@ -267,7 +269,7 @@ describe("the Reads chip", () => {
     await user.click(box("Release notes"));
     expect(chip()).toHaveTextContent("Reads: Team docs +1");
     await user.keyboard("{Escape}");
-    expect((await ask(user)).loom).toEqual({ namespaces: ["col-ab12"] });
+    expect((await ask(user)).loom).toEqual({ ...RETRY, namespaces: ["col-ab12"] });
   });
 
   it("starts from a default member the asker reads only through a group, by its title, and sends it", async () => {
@@ -280,7 +282,7 @@ describe("the Reads chip", () => {
     expect(box("Handbook")).toBeChecked();
     expect(within(popover()).getByRole("group", { name: "Collections" })).toHaveTextContent("Handbook");
     await user.keyboard("{Escape}");
-    expect((await ask(user)).loom).toEqual({ namespaces: ["col-hb"] });
+    expect((await ask(user)).loom).toEqual({ ...RETRY, namespaces: ["col-hb"] });
   });
 
   it("names a home collection the asker reads through everyone by its title", async () => {
@@ -300,7 +302,7 @@ describe("the Reads chip", () => {
     await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
     expect(chip()).toHaveTextContent("Reads: default set");
     await user.keyboard("{Escape}");
-    expect(await ask(user)).not.toHaveProperty("loom");
+    expect((await ask(user)).loom).toEqual(RETRY);
 
     collections = [];
     await open(user);
@@ -326,7 +328,7 @@ describe("the Reads chip", () => {
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +2"));
     later.mockRestore();
     expect(collectionReads).toBe(2);
-    expect((await ask()).loom).toEqual({ namespaces: ["docs-public", "col-ab12"] });
+    expect((await ask()).loom).toEqual({ ...RETRY, namespaces: ["docs-public", "col-ab12"] });
 
     // A save of another namespace's settings reads nothing; a save of the home's does.
     settings = { assistant_default_namespaces: [], assistant_max_namespaces: 16 };
@@ -334,7 +336,7 @@ describe("the Reads chip", () => {
     expect(settingsReads).toBe(2);
     act(() => settingsSaved("acme", "docs"));
     await waitFor(() => expect(chip()).toHaveTextContent(/^Reads: docs$/));
-    expect((await ask()).loom).toEqual({ namespaces: [] });
+    expect((await ask()).loom).toEqual({ ...RETRY, namespaces: [] });
   });
 
   it("keeps the last read and the choice made on it when a read again fails", async () => {
@@ -348,7 +350,7 @@ describe("the Reads chip", () => {
     act(() => settingsSaved("acme", "docs"));
     await waitFor(() => expect(settingsReads).toBe(2));
     // The ask sends the choice, never no set, which would read the member it took off.
-    expect((await ask(user)).loom).toEqual({ namespaces: [] });
+    expect((await ask(user)).loom).toEqual({ ...RETRY, namespaces: [] });
     expect(chip()).toHaveTextContent(/^Reads: docs$/);
     await open(user);
     expect(box("docs-public")).not.toBeChecked();
@@ -366,7 +368,7 @@ describe("the Reads chip", () => {
     expect(within(popover()).queryAllByRole("checkbox")).toEqual([]);
     expect(chip()).toHaveTextContent("Reads: default set");
     await user.keyboard("{Escape}");
-    expect(await ask(user)).not.toHaveProperty("loom");
+    expect((await ask(user)).loom).toEqual(RETRY);
   });
 
   it("filters a long list by name or title", async () => {
@@ -425,7 +427,7 @@ describe("the Reads chip", () => {
     await user.keyboard("{Escape}");
     // Another tab's Delete all resets this one's chat, its person unchanged.
     act(() => resetChat(alice));
-    expect((await ask(user)).loom).toEqual({ namespaces: ["docs-public", "col-ab12"] });
+    expect((await ask(user)).loom).toEqual({ ...RETRY, namespaces: ["docs-public", "col-ab12"] });
   });
 
   it("sends the choice of another person whose choice reads the same as the one before", async () => {
@@ -433,7 +435,7 @@ describe("the Reads chip", () => {
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
     // Neither remembers a choice: both start from the default set.
     act(() => resetChat({ ...alice, subject: "bob" }));
-    expect((await ask()).loom).toEqual({ namespaces: ["docs-public"] });
+    expect((await ask()).loom).toEqual({ ...RETRY, namespaces: ["docs-public"] });
   });
 
   it("keeps a change for this tab alone once it may not write, as after a sign-out elsewhere", async () => {
@@ -455,7 +457,7 @@ describe("the Reads chip", () => {
     expect(popover()).toHaveTextContent("This server reads the home namespace only.");
     expect(within(popover()).getAllByRole("checkbox")).toHaveLength(1);
     await user.keyboard("{Escape}");
-    expect(await ask(user)).not.toHaveProperty("loom");
+    expect((await ask(user)).loom).toEqual(RETRY);
   });
 
   it("calls a collection home a collection in both lines that say only the home is read", async () => {
@@ -487,9 +489,9 @@ describe("the Reads chip", () => {
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs"));
     // A replica of this release answers the next ask, which sends no set, with what it read.
     echo = { namespaces_read: ["docs", "docs-public"], namespaces_unread_count: 0 };
-    expect(await ask()).not.toHaveProperty("loom");
+    expect((await ask()).loom).toEqual(RETRY);
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
-    expect((await ask()).loom).toEqual({ namespaces: ["docs-public"] });
+    expect((await ask()).loom).toEqual({ ...RETRY, namespaces: ["docs-public"] });
   });
 });
 
@@ -500,21 +502,21 @@ describe("an answer's namespace set", () => {
     echo = { namespaces_read: ["docs", "docs-public"], namespaces_unread_count: 1 };
     show();
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
-    expect((await ask()).loom).toEqual({ namespaces: ["docs-public"] });
+    expect((await ask()).loom).toEqual({ ...RETRY, namespaces: ["docs-public"] });
     expect(screen.getByText(UNREAD)).toBeInTheDocument();
     cleanup();
 
     resetChat(alice);
     settings = held;
     show();
-    expect(await ask()).not.toHaveProperty("loom");
+    expect((await ask()).loom).toEqual(RETRY);
     expect(screen.getByText(UNREAD)).toBeInTheDocument();
     cleanup();
 
     resetChat(alice);
     settings = async () => json({ detail: { code: "INTERNAL_ERROR", message: "down" } }, 500);
     show();
-    expect(await ask()).not.toHaveProperty("loom");
+    expect((await ask()).loom).toEqual(RETRY);
     expect(screen.getByText(UNREAD)).toBeInTheDocument();
   });
 

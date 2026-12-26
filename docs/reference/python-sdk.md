@@ -464,7 +464,7 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., history_budget_chars=..., effort=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., history_budget_chars=..., effort=..., citation_retry=..., require_quotes=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
 asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
 the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
@@ -473,7 +473,9 @@ usage, and the `citations` the server checked, each an `AssistantCitation` with
 `verified`, `reason` and `ref`, and for a verified one the display fields of the item it
 matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server); a citation of a decision also carries `decision`, the server's dict
+server), the `quote` a doc, memory or live citation ends with
+([quotes](../architecture/assistant.md#quotes)), and for a citation of a decision
+`decision`, the server's dict
 ([decision citations](../architecture/assistant.md#decision-citations); None for any
 other citation and from an older server); `.verified` holds the verified ones), and its
 `support`
@@ -546,9 +548,15 @@ acting for that person, and `extra_headers` adds headers of the caller's own: on
 like a header the SDK sets, the transport's defaults and `X-Loom-Session-Protection`
 among them, in any letter case, is left out, so none replaces or doubles one, and a
 header value a request cannot carry, or an `Authorization`, raises the `input`
-`LoomError` before anything is sent. A `loom.text_retry` event voids the text streamed
-so far: the pieces already yielded stay yielded, and `AssistantAnswer.text` holds only
-the text written after it. With `progress=True` the stream also yields an
+`LoomError` before anything is sent. `citation_retry=True` gives a citation or name
+that fails its check one correction turn
+([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
+server runs only when asked, and its `loom.text_retry` event voids the text streamed so
+far: the pieces already yielded stay yielded, and `AssistantAnswer.text` holds only the
+text written after it. `require_quotes=True` refuses an answer whose doc, memory or
+live citation carries no verified quote, and an answer from a server that did not apply
+it, one with such a citation without a quote, raises `NotAppliedError`. Both are sent in
+the body's `loom` object when true. With `progress=True` the stream also yields an
 `AssistantProgress` (`steps`) at each `loom.step` and an `AssistantTextRetry` at each
 `loom.text_retry`, in stream order. Otherwise those events, `loom.text_done` and any
 other `loom.*` event, such as one a newer server sends, are skipped, and `loom.done` is

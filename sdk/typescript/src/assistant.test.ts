@@ -52,6 +52,7 @@ const NO_FIELDS = {
   parameterDigest: "",
   fetchedAt: "",
   rowCount: null,
+  quote: "",
   decision: null,
 };
 
@@ -274,6 +275,7 @@ describe("loom.assistant.stream", () => {
     [{ audience: "public" }, { namespaces_read: ["handbook"] }, ["audience"]],
     [{ namespaces: ["docs"], audience: "public" }, {}, ["namespaces", "audience"]],
     [{ live: false }, { namespaces_read: ["handbook"] }, ["live"]],
+    [{ requireQuotes: true }, { citations: [{ kind: "doc", text: "[doc:a.md]", verified: true }] }, ["require_quotes"]],
   ])(
     "throws NotAppliedError in place of the answer from a server that did not apply %j",
     async (named, echo, fields) => {
@@ -288,6 +290,40 @@ describe("loom.assistant.stream", () => {
       expect(out).toEqual([{ type: "text", text: "Seven." }]);
     },
   );
+
+  it("sends citationRetry and requireQuotes in the loom object when true", async () => {
+    const quoted = { kind: "doc", text: '[doc:a.md | "Deploys freeze on Fridays at noon"]', verified: true };
+    const stream = sse(chunk("Seven."), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [{ ...quoted, quote: "Deploys freeze on Fridays at noon" }],
+    });
+    const { loom, sent } = client(() => new Response(body(stream)));
+    const input = { namespace: "handbook", question: "q", citationRetry: true, requireQuotes: true };
+    expect((await collect(loom, input)).at(-1)?.type).toBe("answer");
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ citation_retry: true, require_quotes: true });
+    // Off by default, so false is not sent.
+    await collect(loom, { namespace: "handbook", question: "q", citationRetry: false });
+    expect(JSON.parse(String(sent[1].init.body))).not.toHaveProperty("loom");
+  });
+
+  it("yields textRetry on a correction turn and keeps only the text after it", async () => {
+    const stream = sse(
+      chunk("Deploys never freeze."),
+      { object: "loom.text_retry", id: "chatcmpl-1", choices: [] },
+      chunk("Deploys freeze on Fridays."),
+      { object: "loom.citations", id: "chatcmpl-1", citations: [] },
+    );
+    const { loom } = client(() => new Response(body(stream)));
+    const out = await collect(loom);
+    expect(out.slice(0, 3)).toEqual([
+      { type: "text", text: "Deploys never freeze." },
+      { type: "textRetry" },
+      { type: "text", text: "Deploys freeze on Fridays." },
+    ]);
+    const last = out.at(-1);
+    expect(last?.type === "answer" && last.answer.text).toBe("Deploys freeze on Fridays.");
+  });
 
   it("carries the steps on the answer and yields nothing for a step or end-of-text event", async () => {
     const step = { op: "namespace.audit", ok: true, origin: "host_context", duration_ms: 12, phase: "reading" };
@@ -580,6 +616,7 @@ describe("loom.assistant.stream", () => {
       tags: ["deploys", "policy"],
       snippet: "Deploys freeze from Friday noon until Monday morning.",
       sql_digest: "sha256:5d1c",
+      quote: "Deploys freeze from Friday noon",
     };
     const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [shown] });
     const { loom } = client(() => new Response(body(stream, [])));
@@ -617,6 +654,7 @@ describe("loom.assistant.stream", () => {
         parameterDigest: "",
         fetchedAt: "",
         rowCount: null,
+        quote: "Deploys freeze from Friday noon",
         decision: null,
       },
     ]);

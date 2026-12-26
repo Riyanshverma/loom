@@ -29,7 +29,7 @@ from server.observability import cost_accumulator
 from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, unlabelled
+from tests.unit._assistant_script import ScriptedModel, Turn, passing_check, run_answer, unlabelled
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_assistant_authorization import HEADERS, ROUTE
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -238,6 +238,7 @@ async def _answer(question: str = QUESTION, *, asker: str = "viewer") -> agent.S
         [{"role": "user", "content": question}],
         state,
         reader_digest="reader",
+        check=passing_check,
     ):
         pass
     return state

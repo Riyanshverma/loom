@@ -45,7 +45,7 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
-from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
+from tests.unit._assistant_script import Turn, passing_check, run_answer, tool_call, unlabelled
 from tests.unit.clock_fake import ManualClock
 
 SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "web"}
@@ -188,7 +188,14 @@ def _run(
         history = [{"role": "user", "content": question}]
         keywords = {"reader_digest": READER, **run}
         async for _ in agent.run(
-            "acme", "handbook", "answer-token", "viewer", history, state, **keywords
+            "acme",
+            "handbook",
+            "answer-token",
+            "viewer",
+            history,
+            state,
+            check=passing_check,
+            **keywords,
         ):
             pass
         return state

@@ -20,7 +20,7 @@ from server.llm import agent as model
 from server.observability import provider_budget
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel, Turn, unlabelled
+from tests.unit._assistant_script import ScriptedModel, Turn, passing_check, unlabelled
 from tests.unit.clock_fake import ManualClock, idle_time
 
 ABSTAIN = "Nothing stored in Loom answers this."
@@ -137,6 +137,7 @@ def _answer(
                     [{"role": "user", "content": "hi"}],
                     state,
                     reader_digest="reader",
+                    check=passing_check,
                 ):
                     frames.append(frame)
             except LoomServerError as e:

@@ -172,6 +172,20 @@ class AskOptions(BaseModel):
             "answer declare charts over the rows of its own queries."
         ),
     )
+    citation_retry: bool = Field(
+        default=True,
+        description=(
+            "Give the answer one turn to fix a citation or name that fails its check; true "
+            "by default."
+        ),
+    )
+    require_quotes: bool = Field(
+        default=False,
+        description=(
+            "Refuse the answer when a doc, memory or live citation carries no verified "
+            "quote; false by default."
+        ),
+    )
 
 
 # The options of a request that sets none; shared, so never mutated.
@@ -353,6 +367,12 @@ class AssistantCitation(BaseModel):
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
+    # The quote it ends with (`| "<quote>"`), as written, which the parse bounds
+    # (`citations.QUOTE_PARSE_CHARS`); '' for none. A verified citation's quote is in the
+    # text of the item it matched; one a provider citation span verified carries the read
+    # text the span cites. It sets no length bound: an MCP answer fences it, and a fenced
+    # string runs longer than the text it holds.
+    quote: str = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""

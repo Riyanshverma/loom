@@ -60,6 +60,9 @@ export interface Citation {
   fetchedAt?: string;
   rowCount?: number | null;
   complete?: boolean;
+  /** The quote a doc, memory or live citation ends with, as written; "" for none. A verified
+   *  citation's quote is in the text of the item it matched. */
+  quote?: string;
 }
 
 /** One leg of an answer's coverage (server/core/read_envelope.py): a state or reason this
@@ -286,6 +289,9 @@ export interface ChatHandlers {
   /** How the answer ran, once its checks passed (`loom.done`; a server that sends none
    *  never calls it). */
   onDone?: (completion: Completion) => void;
+  /** The text so far is void: a citation or name failed its check and the answer writes
+   *  its text again (`loom.text_retry`); the pieces that follow are the whole answer. */
+  onTextRetry?: () => void;
   /** Each chart of the answer, in order, once its checks passed (`loom.chart`; a server
    *  that sends none never calls it). */
   onChart?: (chart: Chart) => void;
@@ -368,6 +374,7 @@ function citationOf(raw: unknown): Citation | null {
     date: textOf(raw.date),
     dateKind: raw.date_kind === "created" || raw.date_kind === "modified" ? raw.date_kind : "",
     namespace: textOf(raw.namespace),
+    ...(typeof raw.quote === "string" && raw.quote !== "" && { quote: raw.quote }),
     ...(raw.kind === "live" && {
       operation: textOf(raw.operation),
       operationTitle: textOf(raw.operation_title),
@@ -449,6 +456,10 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
     if (completion) on.onDone?.(completion);
     return false;
   }
+  if (chunk.object === "loom.text_retry") {
+    on.onTextRetry?.();
+    return false;
+  }
   const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
   for (const choice of choices) {
     const delta = isRecord(choice) && isRecord(choice.delta) ? choice.delta : null;
@@ -460,8 +471,9 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
 /** Ask the assistant in `namespace`, with the whole conversation in `messages` (its last is
  *  the question). `namespaces`: the namespaces it reads besides `namespace`, sent in the
  *  body's `loom` object ([] reads `namespace` alone); omitted, the server reads the
- *  namespace's default set. Resolves when the answer ends; an abort of `signal` closes the
- *  request and rejects with the abort. */
+ *  namespace's default set. The `loom` object also asks for the correction turn, whose
+ *  `loom.text_retry` the panel reads (`onTextRetry`). Resolves when the answer ends; an
+ *  abort of `signal` closes the request and rejects with the abort. */
 export async function streamAssistantChat(
   namespace: string,
   messages: ChatMessage[],
@@ -471,7 +483,7 @@ export async function streamAssistantChat(
 ): Promise<void> {
   const r = await postStreaming(
     CHAT_PATH,
-    { stream: true, messages, ...(namespaces && { loom: { namespaces } }) },
+    { stream: true, messages, loom: { citation_retry: true, ...(namespaces && { namespaces }) } },
     { "X-Loom-Namespace": namespace, Accept: "text/event-stream" },
     signal,
   );

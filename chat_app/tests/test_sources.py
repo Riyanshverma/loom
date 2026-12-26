@@ -87,6 +87,39 @@ def test_two_markers_of_one_document_share_its_number_and_a_longer_marker_is_rep
     assert numbered == [Numbered(1, section)]
 
 
+def _quoted(kind: str, marker: str, quote: str, **fields: Any) -> AssistantCitation:
+    """A verified citation of `marker` that ends with `quote`."""
+    return AssistantCitation(kind, f'{marker[:-1]} | "{quote}"]', True, quote=quote, **fields)
+
+
+def test_two_quotes_of_one_memory_version_share_its_number_and_its_line_shows_the_version() -> None:
+    first = _quoted(
+        "memory", "[memory:freeze@alice@v3]", "Deploys freeze on Friday", ref="freeze@alice"
+    )
+    second = _quoted(
+        "memory", "[memory:freeze@alice@v3]", "until Monday morning", ref="freeze@alice"
+    )
+    newer = AssistantCitation("memory", "[memory:freeze@alice@v4]", True, ref="freeze@alice")
+    body, numbered = sources.number(
+        f"Friday {first.text}, Monday {second.text}, now Sunday {newer.text}.",
+        [first, second, newer],
+    )
+    assert body == "Friday [1], Monday [1], now Sunday [2]."
+    assert numbered == [Numbered(1, first), Numbered(2, newer)]
+    assert texts(line(numbered[0])) == ["[1] Memory freeze@alice, version 3"]
+
+
+def test_two_quotes_of_one_live_call_share_its_number() -> None:
+    first = _quoted("live", "[live:0123456789ab]", "INC-1 open since Monday", source="tickets")
+    second = _quoted("live", "[live:0123456789ab]", "INC-2 open since Tuesday", source="tickets")
+    other = AssistantCitation("live", "[live:ba9876543210]", True, source="tickets")
+    body, numbered = sources.number(
+        f"Two open {first.text} {second.text}, one closed {other.text}.", [first, second, other]
+    )
+    assert body == "Two open [1] [1], one closed [2]."
+    assert [n.number for n in numbered] == [1, 2]
+
+
 CHAT = AssistantCitation(
     "doc",
     "[doc:chat/design/1]",
