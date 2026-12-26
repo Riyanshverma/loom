@@ -635,6 +635,7 @@ test("a one-file grep that asks for lines runs as content, and a symbol grep is 
         ["/v1/code.outline", "src/a.cpp"],
       ],
     );
+    assert.equal(seen[0].body.include_relationships, false);
     const sha = headOf(dir).slice(0, 7);
     assert.equal(
       first.text,

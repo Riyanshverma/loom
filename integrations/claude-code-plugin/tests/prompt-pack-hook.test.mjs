@@ -1340,6 +1340,7 @@ test("compact planning resolves one location or name without sending a report or
     const body = seen.at(-1).body;
     assert.equal(body.name, name);
     assert.equal(body.include_body, false);
+    assert.equal(body.include_relationships, false);
     assert.equal(body.include_lessons, false);
     assert.equal("report" in body, false);
     assert.ok(out.includes(target.path));

@@ -243,6 +243,7 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
       token_budget: 600,
       include_body: !lookup.compact && lookup.includeBody === true,
       include_history: false,
+      include_relationships: false,
       include_examples: false,
       uses: false,
       uses_brief: false,
