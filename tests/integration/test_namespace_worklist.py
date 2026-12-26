@@ -67,7 +67,7 @@ from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration import _corrections, _knowledge_reports
 from tests.integration._eventually import overrides_adopted_sync, wait_until
 from tests.integration._in_process import run
-from tests.integration._resources import unique_org
+from tests.integration._resources import from_outside, in_postgres, unique_org
 from tests.integration._skills import folder
 from tests.integration._sources import put_source
 from tests.integration.test_stewardship import AGENT, _at_the_ceiling, _Team, _wording
@@ -104,6 +104,7 @@ _LISTING_ROLES = {
     SECTION: "viewer",
     "stale_term": "admin",
     REPORT: "admin",
+    "answer_report": "admin",
     STALE: "viewer",
     REVIEW: "viewer",
     DISCUSSION_DECISION: "viewer",
@@ -121,6 +122,7 @@ _LISTING_ROLES = {
     PROPOSED: "admin",
     QUESTION: "viewer",
     CORRECTION: "writer",
+    "labelled_output": "viewer",
     "names_replaced": "viewer",
 }
 _NO_WORK = dict.fromkeys(_LISTING_ROLES, 0)
@@ -184,7 +186,7 @@ class _Tenant:
     def post(self, op: str, body: dict[str, Any] | None = None, token: str = "") -> httpx.Response:
         return self.http.post(
             f"/v1/{op}",
-            json={"org": self.org, "namespace": self.ns, **(body or {})},
+            json=from_outside(op, {"org": self.org, "namespace": self.ns, **(body or {})}),
             headers={"Authorization": f"Bearer {token or self.token}"},
         )
 
@@ -314,6 +316,25 @@ class _Tenant:
                 "drafted_at",
             ],
         )
+        if pg.enabled():
+            self._copy_suites()
+
+    def _copy_suites(self) -> None:
+        """Seed the authority from the same rows the ClickHouse read measures."""
+        from server.knowledge.store import pg_suites
+
+        async def copy(conn: Any) -> None:
+            for name in ("loom.knowledge_suites", "loom.knowledge_suite_drafts"):
+                table = pg_suites.PG_TABLES[name]
+                result = self.ch.query(
+                    f"SELECT {', '.join(pg_suites.TABLES[table])} FROM {name} "
+                    "WHERE org = {org:String} AND namespace = {ns:String}",
+                    parameters={"org": self.org, "ns": self.ns},
+                )
+                rows = [{**row, "id": uuid.uuid4()} for row in result.named_results()]
+                await pg_suites.copy(conn, table, self.org, self.ns, rows)
+
+        in_postgres(copy)
 
     def _skill_rows(self, skills: list[tuple[str, datetime]], revisions: int) -> None:
         self.ch.insert(
@@ -2259,12 +2280,12 @@ def test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget(
         took.append((time.perf_counter() - started) * 1000)
         assert r.status_code == 200, r.text
         out = r.json()
+        assert out["not_listed"] == []
         kind = _kinds(out)[SUITE]
         assert (kind["total"], kind["truncated"], kind["capped"]) == (suites, True, False)
         # The suite whose drafts were filed first leads, and each names its own count.
         assert [e["ref"] for e in out["entries"]] == [f"suite-{n:03d}" for n in range(100)]
         assert {e["label"] for e in out["entries"]} == {f"{drafts} draft cases"}
-        assert out["not_listed"] == []
     took.sort()
     median = took[len(took) // 2]
     answered, read_rows, statement_ms = _suite_read_rows(tenant.org, tenant.ns, 100)

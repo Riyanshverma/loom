@@ -435,6 +435,10 @@ async def test_drafts_are_pending_until_dismissed_or_taken(
     assert await _drafts(org, ns) == ([], 0)
     assert await _waiting_suites(org, ns) == (0, [])
     assert await _dismiss(org, ns, [first, second]) == 0
+    # The next revision drops the case. The earlier one still took the draft.
+    assert (await _publish(org, ns, 2, "a")).revision == 3
+    assert await _drafts(org, ns) == ([], 0)
+    assert await _waiting_suites(org, ns) == (0, [])
     # two drafts and one dismissal
     assert await _pg_count(stores, "loom.suite_drafts", org, ns) == 3
 
