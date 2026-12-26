@@ -22527,15 +22527,17 @@ in ClickHouse as before.
      (`loom_memory_update`, `loom_op`) passes through no SDK, so its caller reads
      `ignored_args`, and `span` on a replay. A call that sends none of the fields writes
      the same span on both builds. Without a `value`, N keeps the row's stored `value`
-     and `value_json`, and its `content_sha256` unless a redaction left it the hash of
-     another text; N-1 stores the value as served and its hash, which has no null member
-     and no empty object member, so the two rows read the same and can hold another text. N also takes the hash of the stored text in
-     `if_match_sha256`, which a committed replay of such an update answers; N-1 compares the
-     served hash alone and refuses the other with 409 `PRECONDITION_FAILED`, whose
-     `current_sha256` the caller can retry with (empty for a `high` row). Neither build
-     takes the hash of a text a redaction removed, which the row's `content_sha256` still
-     holds. Otherwise the row is the same unless
-     the conflict verdict differs as above. A keyed retry does not cross the builds. The
+     and `value_json`, and its `content_sha256`, replaced by the hash of the text when
+     it is of neither the text nor the value as served, as a redaction leaves it; N-1
+     stores the value as served and its hash, which has no null member and no empty
+     object member, so the two rows read the same and can hold another text. N also
+     takes the hash of the stored text in `if_match_sha256`, which a committed replay of
+     such an update answers; N-1 compares the served hash alone and refuses the other
+     with 409 `PRECONDITION_FAILED`, whose `current_sha256` the caller can retry with
+     (empty for a `high` row). Neither build takes the hash of a text a redaction
+     removed, which the row's `content_sha256` still holds. Otherwise the row is the
+     same unless the conflict verdict differs as above. A keyed retry does not cross the
+     builds. The
      idempotency row keys the validated input, and N's input holds the three fields with
      their defaults while N-1's does not. So a call sent to N-1 and sent again to N under
      the same `Idempotency-Key` (or `_idempotency_key`) is refused with

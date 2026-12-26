@@ -35,7 +35,8 @@ from server.memory.domain.embed_text import _build_embed_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.past_time import decide
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, conflict_candidates
+from server.memory.store.conflict_candidates import PinnedHolder
 from tests.unit.memory_store import one_holder
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
@@ -897,6 +898,37 @@ async def test_an_update_without_a_value_drops_the_hash_of_a_redacted_text(
     [version] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
     assert version["value"] == REDACTED_VALUE
     assert version["content_sha256"] == out.content_sha256 == served_content_sha256("[REDACTED]")
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+@pytest.mark.asyncio
+async def test_a_new_text_that_reopens_an_ended_row_meets_the_pin(
+    wired, monkeypatch: pytest.MonkeyPatch, by_id: bool
+) -> None:
+    """Fails when the pin check before the embedding reads the end the row had, not the one
+    the revision writes: a row past its end passes beside another agent's pin."""
+
+    async def holders(_ch: Any, _writer: Any, keys: Any, scope_ids: Any, **_: Any) -> Any:
+        pin = PinnedHolder(
+            scope_id=scope_ids[0],
+            memory_id=_ID_B,
+            user_id="-",
+            session_id="-",
+            content_sha256=served_content_sha256("Deploys happen on Monday"),
+            own=False,
+        )
+        return {(keys[0], scope_ids[0]): pin}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    ch = wired([_cand(_ID_A)], _row(valid_to=_NOW - timedelta(days=5)))
+    with pytest.raises(HTTPException) as refused:
+        await _revise(by_id, value="Deploys happen on Thursday", clear_valid_to=True)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "PINNED_CONFLICT"
+    assert not [rows for table, rows in ch.inserts if table == "loom.memory"]
+    # Left ended, the same text stands beside the pin.
+    assert (await _revise(by_id, value="Deploys happen on Thursday")).updated
 
 
 _NULL_MEMBER = '{"rate": 5, "note": null}'

@@ -1901,3 +1901,39 @@ def test_private_notes_and_live_rows_keep_a_section_from_stating_a_label_not_the
 def test_an_empty_declaration_list_survives_beside_a_file_with_no_listing() -> None:
     payload = {"files": [{"path": "one.py", "declarations": []}, {"path": "two.py"}]}
     assert lean(payload) == payload
+
+
+@pytest.mark.parametrize("valid_to", [None, "2025-06-01T00:00:00"], ids=["open", "ended"])
+@pytest.mark.parametrize("op_name", ["memory.update", "memory.update_by_id"])
+def test_an_updates_span_keeps_its_null_bounds_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, valid_to: str | None
+) -> None:
+    """Fails when the served or the replayed answer of an update leaves out a null bound of
+    its `span`: a caller takes a missing `span` for a server that ignored its fields."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    op = OPERATIONS_BY_NAME[op_name]
+    by_id = op_name == "memory.update_by_id"
+    named = {"memory_id": "11111111-1111-1111-1111-111111111111"} if by_id else {"memory_key": "k"}
+    ends = {"valid_to": valid_to} if valid_to else {"clear_valid_to": True}
+    arguments = {"org": "acme", "namespace": "team", **named, **ends}
+    span = {"valid_at": None, "valid_to": valid_to}
+    answer = op.output_model(updated=True, new_version=2, span=span)
+
+    served = _served(monkeypatch, op_name, arguments, answer)
+
+    async def hit(*args: Any, **kwargs: Any) -> Any:
+        stored = SimpleNamespace(body=answer.model_dump(mode="json"))
+        return SimpleNamespace(conflict=False, hit=stored, scope=None, body_hash=None)
+
+    monkeypatch.setattr(gates, "idempotency_check", hit)
+    target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+    call = mcp_call._AdmittedCall(
+        1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
+    )
+    reply, _scope, _hash = asyncio.run(mcp_call._idempotency_gate(call, "k", "k"))
+    assert reply is not None and reply["result"]["_meta"]["idempotentReplay"] is True
+    for result in (served, reply["result"]):
+        assert result["structuredContent"]["span"] == span
+        assert json.loads(result["content"][0]["text"])["span"] == span

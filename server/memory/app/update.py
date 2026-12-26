@@ -1643,7 +1643,7 @@ async def _write_revision(
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
     behind = await _standing_behind(existing, new_sha, pipeline=pipeline)
     pin_asked = await pin_guard.refuse_new_text(
-        existing, new_value, new_sha, new_tags, behind.columns, ch=ch
+        existing, new_value, new_sha, new_tags, {**behind.columns, **span}, ch=ch
     )
 
     # The new value meets memory.set's conflict check BEFORE the version is written, so a pinned

@@ -137,6 +137,11 @@ def _empty(v: Any) -> bool:
 _STAGE_KEYS = frozenset({"said_by", "stage"})
 
 
+# The validity an update answers (`MemoryValiditySpan`): a null bound says the memory is open
+# on that side, and a missing `span` says the server ignored the bounds it was sent.
+_SPAN_KEYS = frozenset({"valid_at", "valid_to"})
+
+
 def _drops_stage(payload: dict[str, Any]) -> bool:
     return "said_by" in payload and payload.get("stage") != "undecided"
 
@@ -158,8 +163,9 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     collections), order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
-    "broken". A non-empty `degraded` is kept at the top only: a section's copy
-    repeats the request's notes, which the top one carries (`on_response`)."""
+    "broken", and an update's `span` keeps its null bounds. A non-empty `degraded` is kept
+    at the top only: a section's copy repeats the request's notes, which the top one
+    carries (`on_response`)."""
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         drop_stage = _drops_stage(payload)
@@ -172,6 +178,9 @@ def lean(payload: Any, *, top: bool = False) -> Any:
             ):
                 continue
             if k == "agent" and v == "" and _has_memory_address(payload):
+                out[k] = v
+                continue
+            if top and k == "span" and isinstance(v, dict) and v.keys() == _SPAN_KEYS:
                 out[k] = v
                 continue
             lv = lean(v)
