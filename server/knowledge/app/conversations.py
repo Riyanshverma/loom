@@ -50,7 +50,7 @@ from server.core.read_envelope import CoverageView, fanout_coverage
 from server.embedding import get_embedder
 from server.embedding._provider import EmbedderInputTooLarge
 from server.embedding.documents import document_vectors
-from server.embedding.outage import PROBE_TEXT, refused_text
+from server.embedding.outage import refused_text, send_probe
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import ledger_reads
 from server.erasure.app.saga_steps import SESSION_STEPS
@@ -134,7 +134,7 @@ from server.memory.domain.sensitivity import (
     without_high,
 )
 from server.observability.budget_shape import note_budget_shape
-from server.observability.genai import staged, uncached
+from server.observability.genai import staged
 from server.observability.otel import traced
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -1025,11 +1025,10 @@ def _shedding(e: Exception) -> bool:
 
 
 async def _probe(embedder: Any) -> Exception | None:
-    """None when the provider embeds `PROBE_TEXT`: the texts of the call it failed were the
-    cause. Otherwise the probe's failure as every call meets it (`_hold`)."""
+    """None when the provider embeds the probe (`send_probe`): the texts of the call it
+    failed were the cause. Otherwise the probe's failure as every call meets it (`_hold`)."""
     try:
-        with uncached():  # a vector cached by an earlier probe would answer for it
-            await embedder.embed_many([PROBE_TEXT])
+        await send_probe(embedder)
     except Exception as e:  # noqa: BLE001 — a failed probe says nothing of the texts
         return _hold(e)
     return None
