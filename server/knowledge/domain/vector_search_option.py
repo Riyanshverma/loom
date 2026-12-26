@@ -31,6 +31,7 @@ from server.core.vectors.index.classes import Method, VectorClass
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_BUILDS_SETTING,
+    VECTOR_MIN_CHUNKS_SETTING,
     VECTOR_ORG_BUILDS_SETTING,
     VECTOR_ORG_SHARE_SETTING,
 )
@@ -112,6 +113,13 @@ REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
 REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
 REASON_DELETES_PENDING: Final = "deletes_pending"
+# A documents whole-namespace scope that follows the class default, a graph, with no
+# build asked for: below the graph minimum (the read path's `below_min_size`), or past
+# it while a source of the namespace has not completed its first full listing or while
+# its graph would pass the memory budget or the org's share of it.
+REASON_BELOW_MIN: Final = vi.SKIP_BELOW_MIN
+REASON_BACKFILL_PENDING: Final = "backfill_pending"
+REASON_OVER_BUDGET: Final = "over_budget"
 # The warning of a scope the upgrade kept on its scan although it holds the graph
 # minimum's chunks: its class default would serve it a graph.
 KEPT_BY_UPGRADE: Final = "kept_by_upgrade"
@@ -196,6 +204,21 @@ DETAIL: Final[Mapping[str, str]] = {
     REASON_DEFAULT_NOT_BUILT: (
         "No build begins for a scope that follows the class default, {configured}; "
         "{serving} serves until {configured} is set for it."
+    ),
+    REASON_BELOW_MIN: (
+        "This namespace holds fewer chunks than a graph pays off from "
+        f"({VECTOR_MIN_CHUNKS_SETTING}); {{serving}} serves, and the graph is built on "
+        "its own once the namespace passes that size."
+    ),
+    REASON_BACKFILL_PENDING: (
+        f"This namespace is past the graph minimum ({VECTOR_MIN_CHUNKS_SETTING}); "
+        "{serving} serves until each of its sources has completed its first full "
+        "listing, and the graph is built on its own then."
+    ),
+    REASON_OVER_BUDGET: (
+        f"This namespace is past the graph minimum ({VECTOR_MIN_CHUNKS_SETTING}), and its "
+        f"graph would pass {VECTOR_BUDGET_SETTING} or {VECTOR_ORG_SHARE_SETTING}; "
+        "{serving} serves, and the graph is built on its own once it fits."
     ),
     REASON_DELETES_PENDING: (
         "The build waits for ClickHouse to apply {deletes} deletes of the rows it moved "

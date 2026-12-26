@@ -1068,8 +1068,10 @@ class VectorIndexSkip(BaseModel):
     # (`brute_force`), `unverified` (nothing vouched for the index in the last ten
     # minutes), `cold` (a ClickHouse replica has not loaded the index since it started
     # or dropped it from its cache, or a read of the index passed
-    # vector_index_read_timeout_ms) or `failed` (a read of the index, the clusters or the
-    # copy failed or came back short, or a read of the clusters or the copy timed out).
+    # vector_index_read_timeout_ms), `failed` (a read of the index, the clusters or the
+    # copy failed or came back short, or a read of the clusters or the copy timed out) or
+    # `below_min_size` (the namespace follows the class default, `hnsw`, and holds fewer
+    # chunks than knowledge_vector_index_min_chunks, so no index is built for it).
     reason: str
 
 
@@ -1131,8 +1133,9 @@ class KnowledgeSearchOutput(AudienceEcho):
     vector_methods: list[str] = Field(default_factory=list)
     # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
     # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
-    # `requested`, `unverified`, `cold` or `failed`. A namespace scanned in place of its
-    # copy read is named too, `failed` when that read failed. Empty when there is none.
+    # `requested`, `unverified`, `cold`, `failed` or `below_min_size`. A namespace
+    # scanned in place of its copy read is named too, `failed` when that read failed.
+    # Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty

@@ -65,11 +65,13 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         "write_reset_every_index": {"server/core/vectors/index/state.py"},
         "write_restore_reset": {"server/core/vectors/index/state.py"},
         # an erasure's step, a write, a move or a restore that raced an erasure, and the
-        # switch of a method to a graph, which writes it before the queued build row
+        # switch of a method to a graph and the build's discovery of a namespace past the
+        # graph minimum, which write it before the queued build row
         "request_reset": {
             "server/core/vectors/index/methods.py",
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
+            "server/knowledge/app/vector_index_discovery.py",
         },
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
@@ -77,14 +79,16 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         "request_restore_reset": {"server/knowledge/app/restore_reconcile.py"},
     },
     # the index build, which alone says what an index is and writes the check of a move
-    # to a scan or to clusters (`build.rewrite`), and the switch of a method, which queues
-    # its build before the method row; core's state module sends the document index's to
+    # to a scan or to clusters (`build.rewrite`), the switch of a method, which queues its
+    # build before the method row, and the build's discovery, which queues the graph of a
+    # namespace past the graph minimum; core's state module sends the document index's to
     # Postgres under its authority
     vi.BUILD: {
         "write_build": {
             "server/core/vectors/index/build.py",
             "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
+            "server/knowledge/app/vector_index_discovery.py",
             "server/knowledge/app/vector_ivf_build.py",
         }
     },
@@ -774,6 +778,43 @@ def test_a_graph_a_move_keeps_serving_is_read_and_counted(tmp_path: Path) -> Non
 
 
 @needs_clickhouse
+def test_a_graph_of_the_class_default_is_asked_for_by_its_reset_and_build_row(
+    tmp_path: Path,
+) -> None:
+    """With no `method` override, a reset and a build row naming `hnsw` ask for the
+    namespace's graph (`vi.asks_graph`): the state read, the embedding rebuild's reset
+    and the budget's sums take it as they take an `hnsw` method row. A build row with no
+    reset, as a pass leaves one behind an erasure, one that names no method, and one
+    beside a scan's method row ask for nothing."""
+    ch = _Local(tmp_path)
+    graph = json.dumps({"method": "hnsw", vi.GRAPH_BYTES: 10})
+    ch.run(_METHOD_ROW, org="o", ns="set", value="hnsw", at=0)
+    ch.run(_GRAPH_ROW, org="o", ns="set", value="ready", detail=json.dumps({vi.GRAPH_BYTES: 1}))
+    for ns in ("auto", "cleared", "left", "other", "scan"):
+        detail = json.dumps({vi.GRAPH_BYTES: 100}) if ns == "other" else graph
+        ch.run(_GRAPH_ROW, org="o", ns=ns, value="ready", detail=detail)
+    ch.run(_METHOD_ROW, org="o", ns="cleared", value="default", at=0)
+    ch.run(_METHOD_ROW, org="o", ns="scan", value="codes_first", at=0)
+    reset = {"org": "o", "detail": '{"reason": "auto"}', "actor": "x"}
+    ch.run(S.write_reset, ns=["auto", "cleared", "other", "scan"], **reset)
+
+    asked = {"set", "auto", "cleared"}
+    rows = ch.run(S.state, org="o")
+    assert vi.indexed_namespaces(rows) == asked
+    assert index_state.SlotValues.of_rows(rows).graphs == asked
+    assert {s.namespace for s in map(vi.index_state, ch.run(S.build_states)) if s.asks_graph()} == (
+        asked
+    )
+    (held,) = ch.run(S.graph_bytes_held, org="o", ns="auto")
+    assert (int(held["org_bytes"]), int(held["namespace_bytes"])) == (21, 10)
+    ch.run(S.write_reset_every_index, detail='{"reason": "reembed"}', actor="r")
+    reembedded = {
+        ns for (ns, slot), r in ch.state().items() if slot == vi.RESET and "reembed" in r["detail"]
+    }
+    assert reembedded == asked
+
+
+@needs_clickhouse
 def test_the_build_state_holds_when_the_build_row_was_written(tmp_path: Path) -> None:
     ch = _Local(tmp_path)
     ch.run(_METHOD_ROW, org="o", ns="a", value="hnsw", at=0)
@@ -806,11 +847,11 @@ def test_a_postgres_reset_locks_its_rows_in_the_byte_order_of_the_key() -> None:
         '\'{"drop": "pending", "reason": "erasure"}\'::jsonb'
     )
     for sql in (every, restore):
-        assert 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C"' in sql
+        assert 'ORDER BY b.org COLLATE "C", b.namespace COLLATE "C"' in sql
     for sql in (pg_state.WRITE_RESET, every):
         assert sql.endswith(unless_pending)
-    assert "m.value IN ('hnsw') " in every
-    assert "m.value IN ('hnsw', 'ivf') " in restore
+    assert "b.value IN ('hnsw')) " in every
+    assert "b.value IN ('hnsw', 'ivf')) " in restore
     assert every.replace("('hnsw')", "('hnsw', 'ivf')") == restore + unless_pending
 
 
@@ -1151,8 +1192,8 @@ def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
         {"org": "o", "namespace": "a", "method": vi.HNSW, "build": vi.READY, "build_detail": "{}"}
     )
     empty = [vi.index_state({"org": "o", "namespace": ns}) for ns in ("p", "q")]
-    without = index_state.Verified({"a": ready}, 0, 0.0)
-    padded = index_state.Verified({s.namespace: s for s in [ready, *empty]}, 0, 0.0)
+    without = index_state.Verified({"a": ready}, 0, 0, 0.0)
+    padded = index_state.Verified({s.namespace: s for s in [ready, *empty]}, 0, 0, 0.0)
     for ns in ("a", "p", "q", "z"):
         assert padded.indexed(ns) == without.indexed(ns) == (ns == "a")
     assert padded.refusal("a", model="m", width=4) == without.refusal("a", model="m", width=4)

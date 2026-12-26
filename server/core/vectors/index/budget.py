@@ -176,14 +176,15 @@ async def limit_bytes(*, ch: _CHClient | None = None) -> int:
 
 
 def loads_graph(state: IndexState) -> bool:
-    """Whether the state's graph takes room in the cache: its index is ready, or has
-    been and is catching up, a build or a move to another method keeps it serving
-    (`IndexState.serving_graph`), or the budget admitted the build's own graphs
-    (`IndexState.admitted`). An index that has been ready keeps its graph while it
-    catches up; a build begun again drops the time it was first ready."""
+    """Whether the state's graph takes room in the cache: a build or a move to another
+    method keeps it serving (`IndexState.serving_graph`), or it is asked for
+    (`IndexState.asks_graph`) and its index is ready, or has been and is catching up, or
+    the budget admitted the build's own graphs (`IndexState.admitted`). An index that
+    has been ready keeps its graph while it catches up; a build begun again drops the
+    time it was first ready."""
     if state.serving_graph() is not None:
         return True
-    return state.method == vi.HNSW and (
+    return state.asks_graph() and (
         state.build == vi.READY or vi.READY_AT in state.ages_ms or state.admitted()
     )
 
@@ -262,9 +263,7 @@ def in_flight(state: IndexState) -> bool:
         return False
     if state.method == vi.IVF:
         return state.build in (vi.CLUSTERING, vi.VERIFYING)
-    return (
-        state.method == vi.HNSW and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
-    )
+    return state.asks_graph() and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
 
 
 def flights(states: Iterable[IndexState]) -> Flights:

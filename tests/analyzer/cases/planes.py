@@ -958,6 +958,9 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.write_unset_methods(
         DOCS, ORG, [NS, "n2"], "codes_first", detail=kept, actor="process:x", ch=ch
     )
+    # The discovery's reads of the namespaces past the graph minimum.
+    await V.namespace_sizes(ORG, model="m", rows=10, ch=ch)
+    await V.namespaces_past(ORG, [NS, "n2"], model="m", rows=10, ch=ch)
     # Last: the stub answers no replica, and the read raises.
     await preflight.oldest_replica_version(ch)
 
@@ -1061,7 +1064,7 @@ _INDEX_BUILD_ROWS = rows_by_substring(
                 "graphs": 0,
             }
         ],
-        "FROM loom.instances": [{"newest_age_ms": 1, "live": 0, "later_live": 0}],
+        "FROM loom.instances": [{"newest_age_ms": 1, "later_age_ms": 1, "lowest_live": None}],
         "toString(now64(3, 'UTC')) AS now": [{"now": "2026-01-01 00:00:00.000"}],
         "is_done = 0": [],
         "system.mutations": [

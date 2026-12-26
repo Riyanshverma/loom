@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
+from server.core import instances
 from server.core.schema import preflight
 from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
@@ -56,8 +57,11 @@ class World:
         # table (memory's and each other class's), by table, then (namespace, slot).
         self.slots: dict[tuple[str, str], str] = {}
         self.tables: dict[str, dict[tuple[str, str], str]] = {}
-        # The (namespace, slot) of each documents `method` row the upgrade wrote.
+        # The (namespace, slot) of each documents `method` row the upgrade wrote, and the
+        # namespaces the discovery's row lists past the graph minimum and waiting for
+        # their back-fill.
         self.upgraded: set[tuple[str, str]] = set()
+        self.waiting: set[str] = set()
         # (state table, namespace, slot, value, detail, actor), in the order written.
         self.written: list[tuple[str, str, str, str, dict[str, Any], str]] = []
         self.chunks = 300_000
@@ -117,9 +121,9 @@ class World:
             math.inf,
             index_state._State([], frozenset({NS}), WIDTH),
         )
-        index_state._fleet[DOCUMENT_INDEX] = (now, 10**12)
+        index_state._fleet[DOCUMENT_INDEX] = (now, instances.Below(10**12, 10**12, None))
         index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-            {NS: state}, 10**12, now
+            {NS: state}, 10**12, 10**12, now
         )
         return state
 
@@ -186,6 +190,8 @@ class World:
         elif ns == NS and slot == vi.BUILD:
             self.row.update(build=value, build_detail=detail)
         else:
+            if ns == NS and slot == vi.RESET:
+                self.row["reset"] = int(self.row.get("reset") or 0) + 1
             self.slots[(ns, slot)] = value
 
 
@@ -203,9 +209,16 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})
 
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
-        upgraded = w.upgraded if spec == DOCUMENT_INDEX else set()
+        if spec != DOCUMENT_INDEX:
+            return index_state.SlotValues(w.values(spec))
+        asked = vi.index_state(w.row).asks_graph()
         return index_state.SlotValues(
-            w.values(spec), w.serving_graphs(spec), upgraded, w.moves(spec)
+            w.values(spec),
+            w.serving_graphs(spec),
+            w.upgraded,
+            w.moves(spec),
+            graphs={NS} if asked else (),
+            waiting=w.waiting,
         )
 
     async def namespace_slots(spec: vi.IndexSpec, org: str, namespace: str) -> dict[str, str]:

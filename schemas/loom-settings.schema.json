@@ -5542,7 +5542,7 @@
           "default": 200000,
           "minimum": 0,
           "type": "integer",
-          "description": "Live chunks from which a graph of a namespace's documents pays off: below it a scan is as fast, and a dry run of `hnsw` warns `below_min_size`."
+          "description": "Live chunks from which a graph of a namespace's documents pays off: below it a scan is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows the documents default, `hnsw`, has its graph's build queued within an hour of passing it, once each of its sources has completed its first full listing and while its graph fits the vector index memory budget."
         },
         "knowledge_window_stride_share": {
           "default": 0.82,
@@ -10687,7 +10687,7 @@
             "ivf"
           ],
           "type": "string",
-          "description": "The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it."
+          "description": "The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no `method` row by it. With `hnsw`, the scan serves a namespace until its graph is ready, whose build is queued past knowledge_vector_index_min_chunks or at once on a set of `default` over another method. No build begins from `ivf`."
         },
         "vector_method_default_entities": {
           "default": "codes_first",

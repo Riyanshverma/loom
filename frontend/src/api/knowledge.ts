@@ -1560,7 +1560,8 @@ export interface KnowledgeHit {
 export interface VectorIndexSkip {
   namespace: string;
   /** Why, in the server's word: `building`, `merging`, `filtered`, `permission`,
-   *  `page_size`, `version_resolved`, `requested`, `unverified` or `failed`. */
+   *  `page_size`, `version_resolved`, `requested`, `unverified`, `cold`, `failed` or
+   *  `below_min_size`. */
   reason: string;
 }
 

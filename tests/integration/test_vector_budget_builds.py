@@ -29,7 +29,6 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core import instances
 from server.core.ch import get_client, set_query_tag
 from server.core.errors import BackendUnavailableError
 from server.core.schema import vector_index_ddl
@@ -127,16 +126,11 @@ async def _pass(
 ) -> engine.Pass:
     """One pass under this ClickHouse's memory budget: `graphs` is the loaded bytes of
     the ready indexes it read, and `flights` the builds it read in flight."""
-    below_age_ms, below_live, staging_live = await instances.read_below_both(
-        get_client(), DOCUMENT_INDEX.migration, DOCUMENT_INDEX.staging_migration
-    )
     return engine.Pass(
         plane=build.DOCUMENTS,
         model=MODEL,
         width=await index_state.declared_width(DOCUMENT_INDEX),
-        below_age_ms=below_age_ms,
-        below_live=below_live,
-        staging_live=staging_live,
+        fleet=await engine.read_fleet(DOCUMENT_INDEX),
         ready_graphs=dict(graphs or {}),
         limit=await budget.limit_bytes(),
         flights=flights or budget.Flights(),

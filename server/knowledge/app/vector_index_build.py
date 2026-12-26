@@ -1,6 +1,8 @@
 """The build of each namespace's document vector index: first the upgrade's pin of the
 namespaces from before the staging build to their scan (`vector_index_upgrade`), then
-core's build (`server/core/vectors/index/build.py`) over the chunk statements of
+the discovery of the namespaces past the graph minimum that follow the class default,
+whose graphs it queues (`vector_index_discovery`), then core's build
+(`server/core/vectors/index/build.py`) over the chunk statements of
 `server/knowledge/store/vector_index.py`, with the erasure steps, the embedder, the
 audit log, the worker's pass context and the namespace's retention as its hooks, then
 the check of each namespace's move to a scan or to clusters (`vector_method_move`), then
@@ -17,6 +19,7 @@ from server.erasure.app import saga_steps
 from server.identity.app import retention_stamp
 from server.knowledge.app import (
     vector_copy_state,
+    vector_index_discovery,
     vector_index_upgrade,
     vector_ivf_build,
     vector_ivf_maintenance,
@@ -78,9 +81,13 @@ DOCUMENTS = build.Plane(
 
 async def run_once() -> dict[str, int]:
     """One pass of the document index build: the upgrade's pin of the orgs it has still
-    to mark, then the build over every namespace that holds a state row
-    (`build.run_once`), with the `ivf` builds and the copy count over the same read."""
-    upgraded = await vector_index_upgrade.run_once(
+    to mark, then the discovery of the orgs it is due for, then the build over every
+    namespace that holds a state row (`build.run_once`), with the `ivf` builds and the
+    copy count over the same read."""
+    outcome = await vector_index_upgrade.run_once(
         model=_model, check_stop=HOOKS.check_stop, note_failure=HOOKS.note_failure
     )
-    return upgraded | await build.run_once(DOCUMENTS)
+    outcome |= await vector_index_discovery.run_once(
+        model=_model, check_stop=HOOKS.check_stop, note_failure=HOOKS.note_failure
+    )
+    return outcome | await build.run_once(DOCUMENTS)

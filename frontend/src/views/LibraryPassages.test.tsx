@@ -1116,6 +1116,8 @@ describe("LibraryPassages", () => {
     ["requested", "brute force requested"],
     ["unverified", "index not verified"],
     ["failed", "index failed"],
+    ["cold", "index not loaded"],
+    ["below_min_size", "below graph minimum"],
   ])("shows why a namespace was scanned: %s", async (reason, words) => {
     vi.mocked(searchKnowledge).mockResolvedValue({
       results: [HIT],

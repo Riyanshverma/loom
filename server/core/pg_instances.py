@@ -70,8 +70,9 @@ _BEATING = "heartbeat_at > clock_timestamp() - make_interval(secs => $1) AND NOT
 _BELOW = (
     "SELECT (extract(epoch FROM clock_timestamp() - coalesce(max(heartbeat_at) "
     "FILTER (WHERE schema_version < $2), 'epoch')) * 1000)::bigint AS newest_age_ms, "
-    f"count(*) FILTER (WHERE {_BEATING} AND schema_version < $2) AS live, "
-    f"count(*) FILTER (WHERE {_BEATING}) AS later_live "
+    "(extract(epoch FROM clock_timestamp() - coalesce(max(heartbeat_at), 'epoch')) "
+    "* 1000)::bigint AS later_age_ms, "
+    f"min(schema_version) FILTER (WHERE {_BEATING}) AS lowest_live "
     "FROM loom.instances WHERE schema_version < $3"
 )
 _PRUNE = (
@@ -115,14 +116,19 @@ async def recent(
     return [dict(r) for r in rows]
 
 
-async def below(migration: int, later: int, *, live_s: float) -> tuple[int, bool, bool]:
-    """The milliseconds since the newest beat of a process below `migration`, stopped ones
-    included, whether one of them beats inside `live_s` and is not stopped, and whether
-    one below `later`, a migration no earlier than `migration`, does: the read keeps only
-    the processes below `later`, and `instances.read_below_both`, its caller, refuses a
-    `later` before `migration`."""
+async def below(migration: int, later: int, *, live_s: float) -> tuple[int, int, int | None]:
+    """The milliseconds since the newest beat of a process below `migration`, and below
+    `later`, a migration no earlier than `migration`, stopped ones included, and the
+    lowest schema version of a process below `later` that beats inside `live_s` and is
+    not stopped, None with none: the read keeps only the processes below `later`, and
+    `instances.read_below_both`, its caller, refuses a `later` before `migration`."""
     row = await pg.fetchrow(_BELOW, live_s, migration, later)
-    return int(row["newest_age_ms"]), bool(row["live"]), bool(row["later_live"])
+    lowest = row["lowest_live"]
+    return (
+        int(row["newest_age_ms"]),
+        int(row["later_age_ms"]),
+        None if lowest is None else int(lowest),
+    )
 
 
 async def prune(after_s: int) -> None:

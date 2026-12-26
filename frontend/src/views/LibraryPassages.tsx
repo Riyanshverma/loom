@@ -165,6 +165,8 @@ const SKIP_WORDS = new Map([
   ["requested", "brute force requested"],
   ["unverified", "index not verified"],
   ["failed", "index failed"],
+  ["cold", "index not loaded"],
+  ["below_min_size", "below graph minimum"],
 ]);
 
 // What ranks a search's lexical leg: a namespace's stored term counts, or its chunks'
