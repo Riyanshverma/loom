@@ -308,14 +308,17 @@ async def test_a_redaction_scrubs_the_copy_of_the_version_and_republishes_every_
 ) -> None:
     entry, source = _entry("alice"), uuid4()
     copy = await _head("n", "copy", 3, {entry: source}, sha="redacted-sha")
+    # Promoted while ClickHouse was the authority: it holds the value as served there.
+    served = await _head("n", "served", 5, {entry: source}, sha="served-sha")
     later = await _head("n", "later", 4, {entry: source}, sha="other-sha")
     # A pending copy of the memory under a head that now holds bob's copy.
     moved = await _head("n", "moved", 7, {_entry("bob"): uuid4()})
     pending = await _job("n", moved, _row("n", "moved", 6, [entry]), {entry: source})
 
+    texts = ["redacted-sha", "served-sha"]
     async with pg.transaction() as conn:
         await jobs.scrub_memory(conn, "o", "n", source)
-        assert await pg_shared.redact(conn, "o", entry, "redacted-sha", REDACTED_VALUE) == 2
+        assert await pg_shared.redact(conn, "o", entry, texts, REDACTED_VALUE) == 3
     assert await _sendable(pending) is None
     stored = {
         r["memory_key"]: open_row(r["row"], r["content_key"])["value"]
@@ -323,13 +326,18 @@ async def test_a_redaction_scrubs_the_copy_of_the_version_and_republishes_every_
             f"SELECT memory_key, row, {key_sql('c')} AS content_key FROM loom.shared_current c"
         )
     }
-    assert stored == {"copy": REDACTED_VALUE, "later": "value of later", "moved": "value of moved"}
+    assert stored == {
+        "copy": REDACTED_VALUE,
+        "served": REDACTED_VALUE,
+        "later": "value of later",
+        "moved": "value of moved",
+    }
     queued = await pg.fetch(
         "SELECT id FROM loom.jobs WHERE org = 'o' AND kind = $1 AND state = 'ready'",
         pg_shared.KIND,
     )
     sent = {v.memory_id: v for r in queued if (v := await _sendable(r["id"])) is not None}
-    assert set(sent) == {str(copy), str(later)}
+    assert set(sent) == {str(copy), str(served), str(later)}
     # The scrubbed copy goes with no search row; the other with its stub.
     assert sent[str(copy)].row["value"] == REDACTED_VALUE and sent[str(copy)].vector is None
     assert sent[str(later)].vector is not None and sent[str(later)].vector["embedding"] == []
@@ -339,7 +347,7 @@ async def test_a_redaction_stores_the_scrubbed_copy_sealed_and_republishes_it(ds
     entry, source = _entry("alice"), uuid4()
     copy = await _head("n", "copy", 3, {entry: source}, sha="redacted-sha")
     async with pg.transaction() as conn:
-        assert await pg_shared.redact(conn, "o", entry, "redacted-sha", REDACTED_VALUE) == 1
+        assert await pg_shared.redact(conn, "o", entry, ["redacted-sha"], REDACTED_VALUE) == 1
     stored = await pg.fetchval("SELECT row FROM loom.shared_current WHERE memory_id = $1", copy)
     assert "value" not in stored and stored[VALUE_LEN] == len(REDACTED_VALUE)
     assert open_row(stored, KEY)["value"] == REDACTED_VALUE

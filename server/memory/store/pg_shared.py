@@ -324,11 +324,11 @@ async def head_versions(keys: Sequence[tuple[str, str, str]]) -> dict[tuple[str,
     return {(r["org"], r["namespace"], r["memory_key"]): int(r["version"]) for r in rows}
 
 
-# The heads whose current row was promoted from `entry` ($2) and is its copy (content hash
-# $3), locked in key order: the rows a redaction scrubs.
+# The heads whose current row was promoted from `entry` ($2) and is its copy (a content hash
+# of $3), locked in key order: the rows a redaction scrubs.
 _REDACTED_HEADS = """
 SELECT c.namespace, c.memory_key, c.memory_id FROM loom.shared_current c
-WHERE c.org = $1 AND c.content_sha256 = $3 AND c.row IS NOT NULL
+WHERE c.org = $1 AND c.content_sha256 = ANY($3::text[]) AND c.row IS NOT NULL
   AND (c.namespace, c.memory_key) IN (
     SELECT s.namespace, s.memory_key FROM loom.shared_sources s
     WHERE s.org = $1 AND s.entry = $2)
@@ -346,15 +346,15 @@ _COPIES_OF = (
 )
 
 
-async def redact(conn: Any, org: str, entry: str, content_sha256: str, value: str) -> int:
+async def redact(conn: Any, org: str, entry: str, texts: Sequence[str], value: str) -> int:
     """In a redaction's transaction: each head whose current row is the redacted
-    version's copy (promoted from `entry`, with its `content_sha256`; none for '') gets
+    version's copy (promoted from `entry`, its `content_sha256` one of `texts`) gets
     `value` in place of its text, sealed under the head's content key, and each head whose
     current sources name `entry` gets a ready job built from it as it now stands, so a head
     whose pending job the redaction's scrub emptied still reaches the projection. Returns
     the jobs enqueued."""
-    if content_sha256:
-        heads = await conn.fetch(_REDACTED_HEADS, org, entry, content_sha256)
+    if texts:
+        heads = await conn.fetch(_REDACTED_HEADS, org, entry, texts)
         # Read after the row locks, so a key a commit they waited for made is seen.
         refs = [(org, str(h["namespace"]), h["memory_id"]) for h in heads]
         keys = await content_keys.stored_keys(conn, refs)

@@ -117,6 +117,19 @@ async def test_a_live_head_serving_the_text_keeps_its_copies(
     assert calls["scrubbed"] == []
 
 
+async def test_a_repeat_under_a_live_head_of_the_marker_text_still_scrubs(
+    calls: dict[str, Any],
+) -> None:
+    """Fails when a redacted version's marker counts as its text: a live head that a writer
+    set to that same string would keep the copies."""
+    r = {"org": "acme", "namespace": "shop", "agent": "a", "user_id": "-", "session_id": "-"}
+    r |= {"memory_key": "k", "content_sha256": sha256_value(SECRET), "value": REDACTED_VALUE}
+    target = HistoryTarget.from_row(r | {"redacted_at": "2026-01-01 00:00:00"})
+    assert target.served_sha256 == ""
+    head = _head(REDACTED_VALUE)
+    assert await curation._scrub_shared_copies("acme", target, head) == {"k", "old", "renamed"}
+
+
 async def test_a_text_never_promoted_reaches_only_copies_already_scrubbed(
     calls: dict[str, Any],
 ) -> None:
@@ -309,11 +322,11 @@ async def test_a_key_whose_copies_are_all_scrubbed_gets_no_mutation(
 
 @pytest.mark.parametrize(
     "live_sha, scrubbed",
-    [("sha-of-v8", "sha-of-v7"), ("sha-of-v7", "")],
-    ids=["a later version is live", "the redacted text is still live"],
+    [("sha-of-v8", ["served-v7", "sha-of-v7"]), ("sha-of-v7", []), ("served-v7", [])],
+    ids=["a later version is live", "the text is still live", "the served value is still live"],
 )
 async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_every_copy(
-    monkeypatch: pytest.MonkeyPatch, live_sha: str, scrubbed: str
+    monkeypatch: pytest.MonkeyPatch, live_sha: str, scrubbed: list[str]
 ) -> None:
     """In the redaction's transaction, after its scrub of the memory's jobs (which a job
     carrying a copy is indexed under): the head whose row is the redacted version's copy
@@ -323,14 +336,13 @@ async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_ever
 
     calls: list[tuple[Any, ...]] = []
 
-    async def redact(conn: Any, org: str, entry: str, sha: str, value: str) -> int:
-        calls.append((conn, org, entry, sha, value))
+    async def redact(conn: Any, org: str, entry: str, texts: list[str], value: str) -> int:
+        calls.append((conn, org, entry, texts, value))
         return 1
 
     monkeypatch.setattr(pg_shared, "redact", redact)
     key = ("acme", "shop", "a", "-", "-", "k")
-    versions = [Version(7, "sha-of-v7"), Version(8, "sha-of-v8")]
-    await pg_memory._redact_shared("conn", key, versions, 7, live_sha)
+    await pg_memory._redact_shared("conn", key, {"sha-of-v7", "served-v7"}, live_sha)
     assert calls == [("conn", "acme", SOURCE, scrubbed, REDACTED_VALUE)]
 
 
@@ -357,10 +369,10 @@ async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
     async def scrub_memory(*_: Any) -> list[float]:
         return []
 
-    shared: list[tuple[str, str, str]] = []
+    shared: list[tuple[str, str, list[str]]] = []
 
-    async def redact(conn: Any, org: str, entry: str, sha: str, value: str) -> int:
-        shared.append((org, entry, sha))
+    async def redact(conn: Any, org: str, entry: str, texts: list[str], value: str) -> int:
+        shared.append((org, entry, texts))
         return 1
 
     monkeypatch.setattr(pg, "transaction", transaction)
@@ -375,8 +387,9 @@ async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
         head=None,
         delivered=[Version(7, "sha-of-v7"), Version(8, "sha-of-v8")],
         profiles=[],
+        served_sha256="served-v7",
     )
-    assert shared == [("acme", SOURCE, "sha-of-v7")]
+    assert shared == [("acme", SOURCE, ["served-v7", "sha-of-v7"])]
 
 
 def test_the_redaction_scrubs_the_memorys_jobs_before_it_reaches_the_shared_heads() -> None:

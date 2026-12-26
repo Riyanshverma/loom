@@ -146,7 +146,8 @@ class HistoryTarget:
     memory_id: str
     content_sha256: str  # the hash of the version's text, which its search rows carry too
     # The hash of the value ClickHouse serves for the version, which a promotion copies: an
-    # object without its null members. '' when the read had no value (the journal's).
+    # object without its null members. '' for a redacted version, whose value is gone, and
+    # when the read had no value (the journal's).
     served_sha256: str = ""
     tags: tuple[str, ...] = ()
     redacted_at: str | None = None
@@ -172,7 +173,9 @@ class HistoryTarget:
             memory_key=str(r.get("memory_key") or ""),
             version=int(r.get("version") or 0),
             content_sha256=str(r.get("content_sha256") or ""),
-            served_sha256=served_content_sha256(clickhouse_row_value(r)),
+            served_sha256=""
+            if r.get("redacted_at")
+            else served_content_sha256(clickhouse_row_value(r)),
             tags=tuple(r.get("tags") or ()),
             redacted_at=str(r["redacted_at"]) if r.get("redacted_at") else None,
             expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,

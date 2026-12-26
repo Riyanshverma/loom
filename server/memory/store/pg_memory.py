@@ -5333,6 +5333,7 @@ async def redact(
     head: tuple[str, int] | None,
     delivered: Sequence[Version],
     profiles: Sequence[tuple[str, str]],
+    served_sha256: str = "",
 ) -> tuple[list[float], list[int]]:
     """`memory.redact` on the authority: the same rows' text, in the heads and
     `loom.memory_journal`, their staged vectors, and the memory's content in the jobs that
@@ -5343,10 +5344,11 @@ async def redact(
     there since answers 503, and the retry checks it again. `delivered` are the key's
     versions of the memory from the redacted one on and `profiles` the (session_id,
     memory_key) of the user's profile keys built from the memory, both as ClickHouse holds
-    them: the journal holds only its horizon's. Returns the seconds left on the leases of
-    the scrubbed revisions' deliveries and jobs, whose holders may still be sending the old
-    text (`pg.wait_out`), and the later copies of the version on the key, redacted now or
-    before."""
+    them: the journal holds only its horizon's. `served_sha256` is the hash of the
+    version's value as ClickHouse served it, which a copy promoted there holds. Returns
+    the seconds left on the leases of the scrubbed revisions' deliveries and jobs, whose
+    holders may still be sending the old text (`pg.wait_out`), and the later copies of the
+    version on the key, redacted now or before."""
     org, namespace, agent, user_id, session_id, memory_key = key
     mid = UUID(str(memory_id))
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
@@ -5485,25 +5487,24 @@ async def redact(
         # its versions included; their runs may still send the old text until their leases
         # end.
         job_leases = await jobs.scrub_memory(conn, org, namespace, mid)
-        await _redact_shared(conn, key, [*history, *delivered], int(version), live_sha)
+        redacted = next(
+            (v.content_sha256 for v in (*history, *delivered) if v.version == int(version)), ""
+        )
+        await _redact_shared(conn, key, {str(redacted), served_sha256} - {""}, live_sha)
     return [float(r["left_s"]) for r in leases] + job_leases, copies
 
 
-async def _redact_shared(
-    conn: Any, key: IdentityKey, versions: Sequence[Version], version: int, live_sha: str
-) -> None:
+async def _redact_shared(conn: Any, key: IdentityKey, texts: set[str], live_sha: str) -> None:
     """The shared heads promoted from the redacted key: those whose row is the redacted
-    version's copy (its text read from `versions`, the journal's and ClickHouse's) are
-    scrubbed, unless the key's live head still holds the text (as ClickHouse's scrub of the
-    copies spares them then), and every head the key's entry names gets a job built from it
-    as it now stands (`pg_shared.redact`)."""
+    version's copy (`texts`, the hashes of its text) are scrubbed, unless the key's live
+    head still holds the text (as ClickHouse's scrub of the copies spares them then), and
+    every head the key's entry names gets a job built from it as it now stands
+    (`pg_shared.redact`)."""
     from server.memory.domain.promotion_source import promotion_source
     from server.memory.store import pg_shared
 
-    redacted = next((str(v.content_sha256) for v in versions if v.version == version), "")
-    if redacted == live_sha:
-        redacted = ""  # the text is still live: no copy is scrubbed
-    await pg_shared.redact(conn, key[0], promotion_source(*key), redacted, REDACTED_VALUE)
+    scrubbed = [] if live_sha in texts else sorted(texts)
+    await pg_shared.redact(conn, key[0], promotion_source(*key), scrubbed, REDACTED_VALUE)
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:

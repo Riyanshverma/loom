@@ -1067,6 +1067,7 @@ async def _scrub_version(
         reason_blob=f"{reason_blob}|{by_blob}",
         head=(str(head.memory_id), head.version) if head is not None else None,
         profiles=[(p.session_id, p.memory_key) for p in profiles],
+        served_sha256=target.served_sha256,
     )
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once
@@ -1096,8 +1097,9 @@ async def _scrub_version(
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
-    if pg.enabled():
-        # After `redact_versions`, which waits out a publisher of the old text in flight.
+    if not shared_keys:
+        # After `redact_versions`, which under Postgres waits out a publisher of the old text
+        # in flight; on ClickHouse, for a head that held the text and is overwritten by now.
         shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 

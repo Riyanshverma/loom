@@ -36,7 +36,8 @@ the text of a version, and what this module scrubs:
     relinked yet) may hold `suggestion`, a rewrite of that value's text; it is
     blanked. The links made from the live head's value keep theirs.
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
-    whose `value` is the redacted text is scrubbed in both tables and the key's search
+    whose `value` is the redacted text, as stored or as ClickHouse serves it (without its
+    null members), is scrubbed in both tables and the key's search
     rows (scope 'shared') below the next shared version after the copy, or all of them
     for the newest, are deleted, unless the live head holds the text too
     (`shared_copies`, `scrub_shared_copies`). A version a merge of loom.shared folded
@@ -360,6 +361,7 @@ async def redact_versions(
     reason_blob: str,
     head: tuple[str, int] | None,
     profiles: Sequence[tuple[str, str]],
+    served_sha256: str = "",
     ch: _CHClient | None = None,
 ) -> list[int]:
     """Scrub the named (memory_id, version) of `key`, the later versions of the key that
@@ -367,7 +369,9 @@ async def redact_versions(
     on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
-    (`profile_keys_built_from`). Returns the later copies scrubbed."""
+    (`profile_keys_built_from`), and so are the shared heads that hold the version's text
+    or its value as ClickHouse served it (`served_sha256`, '' for unknown). Returns the
+    later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
@@ -382,6 +386,7 @@ async def redact_versions(
             head=head,
             delivered=delivered,
             profiles=profiles,
+            served_sha256=served_sha256,
         )
         # A publisher of the old text still in flight lands before ClickHouse is scrubbed.
         await pg.wait_out(leases)

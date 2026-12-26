@@ -1103,13 +1103,13 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
-| Where                                                                 | What happens                                                                                                                                                                                                               |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
-| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
-| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
-| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
-| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
+| Where                                                                 | What happens                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                 |
+| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                               |
+| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                     |
+| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text, as stored or as ClickHouse serves it (without null members), becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it. |
+| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays.    |
 
 Such a record holds the fields its version's text was built from, so it is deleted with
 the version: `memory.record.history` of that record returns nothing, and
@@ -1159,7 +1159,7 @@ with another note, or restore it.
 
 Out of scope: tags, files, `content_sha256`, `loom.memory_evidence` (owned by erasure), the
 lineage tables (ids and hashes only) and the entity graph. A shared copy is left as it is
-while the live head holds the redacted text too (an edit reverted byte for byte).
+while the live head holds the redacted text too (an edit reverted to it), stored or served.
 
 - It refuses the memory's live head (`refused_head=true`): delete or rewrite the key
   first. A scrubbed live profile is left out of renders, packs and profile search until the
@@ -1184,6 +1184,13 @@ Writes that race the redaction of a shared copy:
 - a promotion of the key loses its search row until it is promoted again;
 - a demote that read the copy before the scrub writes its tombstone with the text, which
   stays until that version is redacted again.
+
+A redaction repeated on a scrubbed version finds a copy by the hash of the stored text
+alone, since the served value is gone. On ClickHouse a value with a null member or an empty
+object is served, and promoted, without it, so a repeat misses a copy of it that such a
+demote left. Under Postgres, a redaction that fails after its commit can leave the same copy
+in ClickHouse's `loom.shared_versions`. To remove either, write the same value to the key
+again under the same identity, overwrite it, and redact the version you wrote.
 
 A write that races the redaction of a decision's record: a `decision.record` of the same
 key that lands while the purge runs can copy the record being deleted, as the superseded
