@@ -10,7 +10,9 @@ source's namespace with no label and audits the implicit declaration, and so doe
 entry of its batch, under the batch's one audit row. A table source whose card says
 `derived` refuses an item that declares nothing and goes on with its turn: an item that
 declares `labels: []` is stored, and one whose label names a namespace is refused, since
-a copy is kept in its home alone; in a batch that refusal ends the batch at its entry."""
+a copy is kept in its home alone; in a batch that refusal ends the batch at its entry.
+The cases through a running server skip when its auth is off: a write there has no
+writer, so no label is computed for it."""
 
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.observability import run_context
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on_sync, unique_org
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     _assigned,
@@ -127,6 +129,14 @@ async def test_a_child_run_carries_its_parents_reads(
     assert got.declaration == ""
 
 
+def _writer_known(base: str) -> None:
+    """Skip on a server with auth off: a write there has no writer, so no label is computed
+    for it, its audit row declares nothing and no label refuses it. CI runs these cases on
+    the auth-on server of its isolation gates part."""
+    if not auth_on_sync(base):
+        pytest.skip("with auth off a write has no writer and no label is computed")
+
+
 def _audited(ch_client: Any, org: str, op: str = PUT.name) -> list[dict[str, Any]]:
     """The subject of each audit row the org's uploads by `op` left in the source's home."""
     ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
@@ -161,6 +171,7 @@ def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implic
     with a label, or leaves no audit row declaring the implicit `labels: []`. The counter
     of implicit declarations lives in the server's process; the put's unit tests count
     it once the copy is stored (`test_source_worker_ops.py`)."""
+    _writer_known(control_plane_url)
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "ingest-put"
     )
@@ -189,6 +200,7 @@ def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
     `labels` nor `derived_from_run`, when that refusal ends the turn, when an item that
     declares `labels: []` is not stored unlabelled in the source's home and audited
     `external`, or when an item whose label names a namespace is stored."""
+    _writer_known(control_plane_url)
     pages = [{"id": f"page-{n}"} for n in (1, 2, 3)]
     org, worker = _assigned(
         control_plane_url,
@@ -246,6 +258,7 @@ def test_a_plain_sources_batch_is_stored_unlabelled_and_audited_implicit_by_entr
     token no run of which recorded a read, stores an entry outside the source's namespace
     or with a label, or when the batch's one audit row does not declare each stored
     entry's implicit `labels: []` under the hash of its address."""
+    _writer_known(control_plane_url)
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "ingest-batch"
     )
@@ -277,6 +290,7 @@ def test_a_derived_sources_batch_ends_at_its_undeclared_entry(
     neither `labels` nor `derived_from_run`, answers it otherwise than its put is refused
     (VALIDATION_FAILED, `derivation_required`), writes an entry after it, or does not
     store the entry before it, which declares `labels: []`."""
+    _writer_known(control_plane_url)
     pages = [{"id": f"page-{n}"} for n in (1, 2, 3)]
     org, worker = _assigned(
         control_plane_url,

@@ -1587,6 +1587,7 @@ jobs:
           tests/integration/test_label_shadow_reads.py
           tests/integration/test_label_lapse.py
           tests/integration/test_labelled_audit_rows.py
+          tests/integration/test_label_ingest.py
           tests/integration/test_stewardship_labels.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py

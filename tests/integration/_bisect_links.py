@@ -188,7 +188,9 @@ VERDICTS = {
                     "link": {"relation": "caused_by", "extractor": "pr_refs"},
                 }
             },
-            "authors": [TRIAGE, REVIEW],
+            # The issue is no thread, so its block's author is the item's own, known
+            # by name alone: a `name:` entry lists it, an email entry never matches.
+            "authors": [f"name:{TRIAGE}", f"name:{REVIEW}"],
         }
     ],
     "trust": [
