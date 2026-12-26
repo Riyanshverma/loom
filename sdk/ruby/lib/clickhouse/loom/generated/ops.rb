@@ -16,7 +16,7 @@ module ClickHouse
       OPS = {
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
-        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "stable", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces live charts citation_retry require_quotes include_per_item].freeze, %w[org namespace question].freeze, false),
+        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "stable", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces live charts citation_retry require_quotes clarify include_per_item].freeze, %w[org namespace question].freeze, false),
         "assistant.feedback.close" => OpSpec.new("assistant.feedback.close", "assistant", "feedback_close", true, false, "admin", "experimental", %w[org run_id labeler].freeze, %w[org run_id labeler].freeze),
         "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes open_only limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
         "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "stable", %w[org run_id label note].freeze, %w[org run_id label].freeze, false),
@@ -672,7 +672,7 @@ module ClickHouse
       # sends (empty when ignored_args alone tells). A field of each entries item is
       # written entries[].<name>.
       APPLIED_FIELDS = {
-        "assistant.ask" => { "live" => "live", "namespaces" => "namespaces_read", "audience" => "audience", "answer_chars" => "", "charts" => "", "citation_retry" => "", "effort" => "", "history" => "", "history_budget_chars" => "", "include_per_item" => "", "question" => "", "require_quotes" => "", "turn_key" => "" }.freeze,
+        "assistant.ask" => { "live" => "live", "namespaces" => "namespaces_read", "audience" => "audience", "answer_chars" => "", "charts" => "", "citation_retry" => "", "clarify" => "", "effort" => "", "history" => "", "history_budget_chars" => "", "include_per_item" => "", "question" => "", "require_quotes" => "", "turn_key" => "" }.freeze,
         "audit.list" => { "document" => "", "document_day" => "", "document_source" => "", "mirror_purges" => "", "term_kind" => "", "term_name" => "", "reply_offset" => "" }.freeze,
         "code.bisect_candidates" => { "page" => "", "audience" => "audience" }.freeze,
         "code.context_pack" => { "page" => "", "reply_offset" => "", "audience" => "audience" }.freeze,

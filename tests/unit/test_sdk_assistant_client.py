@@ -17,7 +17,9 @@ import pytest
 from loom import (
     AssistantAnswer,
     AssistantChart,
+    AssistantChoice,
     AssistantCitation,
+    AssistantClarification,
     AssistantCompletion,
     AssistantHistoryUsed,
     AssistantNotChecked,
@@ -1299,3 +1301,77 @@ def test_a_quoteless_citation_under_require_quotes_shows_the_option_was_not_appl
     assert isinstance(
         _collect(_agent(lambda r: httpx.Response(200, content=stream)))[-1], AssistantAnswer
     )
+
+
+CHOICES = {
+    "question": "Which environment do you mean?",
+    "choices": [
+        {"label": "Production", "value": "How many deploys failed in production last week?"},
+        {"label": "Staging", "value": "How many deploys failed in staging last week?"},
+    ],
+    "recommended": 1,
+}
+
+
+def _asked(clarification: Any) -> bytes:
+    return _sse(
+        _chunk("Which environment do you mean?\n\n1. Production\n2. Staging (recommended)"),
+        {
+            "object": "loom.citations",
+            "id": "chatcmpl-1",
+            "citations": [],
+            "support": "none",
+            "clarification": clarification,
+        },
+    )
+
+
+def test_an_answer_that_asks_which_reading_is_meant_carries_its_choices() -> None:
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=_asked(CHOICES))))[-1]
+    assert answer.clarification == AssistantClarification(
+        "Which environment do you mean?",
+        (
+            AssistantChoice("Production", "How many deploys failed in production last week?"),
+            AssistantChoice("Staging", "How many deploys failed in staging last week?"),
+        ),
+        1,
+    )
+    assert answer.text.startswith("Which environment do you mean?") and answer.citations == ()
+    # An answer, and a server that predates the option, carry none.
+    assert _collect(_agent(lambda r: httpx.Response(200, content=ANSWER)))[-1].clarification is None
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "Production or staging?",
+        {**CHOICES, "question": 3},
+        {**CHOICES, "choices": []},
+        {**CHOICES, "choices": "Production"},
+        {**CHOICES, "choices": [{"label": "Production"}, CHOICES["choices"][1]]},
+        {**CHOICES, "recommended": 2},
+        {**CHOICES, "recommended": -1},
+        {**CHOICES, "recommended": True},
+        {**CHOICES, "recommended": "1"},
+    ],
+)
+def test_a_malformed_clarification_reads_as_none_and_the_answer_stays(malformed: Any) -> None:
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=_asked(malformed))))[-1]
+    assert isinstance(answer, AssistantAnswer) and answer.clarification is None
+    assert answer.text.startswith("Which environment do you mean?")
+
+
+def test_clarify_rides_the_loom_object_only_when_set() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    a = _agent(handler)
+    _collect(a, clarify=True)
+    _collect(a, clarify=False)
+    asyncio.run(a.assistant.ask("q", clarify=True))
+    assert json.loads(sent[0].content)["loom"] == {"clarify": True}
+    assert "loom" not in json.loads(sent[1].content)
+    assert json.loads(sent[2].content)["loom"] == {"clarify": True}

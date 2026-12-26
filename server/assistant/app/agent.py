@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 import httpx
 
-from server.assistant.api.models import NO_OPTIONS, AskOptions
-from server.assistant.app import catalogue, charts, prompt_cache, service
+from server.assistant.api.models import NO_OPTIONS, AskOptions, Clarification
+from server.assistant.app import catalogue, charts, clarify, prompt_cache, service
 from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
@@ -161,7 +161,7 @@ class State:
     catalogue: CatalogueRead | None = None
     corpus: bool = False
     planned: list[str] = field(default_factory=list)
-    # Every tool call in the order it ran, each turn's chart declarations after its op
+    # Every tool call in the order it ran, each turn's host declarations after its op
     # calls, and the calls the tool budget counts: those sent (`Tools.calls_used`), never
     # a repeat or a call after the wrap-up.
     calls: list[CallRecord] = field(default_factory=list)
@@ -172,8 +172,8 @@ class State:
     extra_legs: list[LegCoverage] = field(default_factory=list)
     # Whether the answer was asked to finish from what it holds, and the budget that asked
     # (`budgets.WrapTrigger`, '' before); the model turns since with a call refused or a
-    # chart declaration that drew no chart; the longest model turn with its tool round so
-    # far, in loop seconds.
+    # host declaration the answer did not take (`_not_taken`); the longest model turn with
+    # its tool round so far, in loop seconds.
     wrapped: bool = False
     wrap_up_trigger: str = ""
     refused_turns: int = 0
@@ -184,6 +184,8 @@ class State:
     # The charts it declared over its query results and the receipts they may name; None
     # when it is offered no chart tool.
     charting: charts.Charting | None = None
+    # What it asks in place of answering (`clarify`); None for an answer.
+    clarification: Clarification | None = None
 
     @property
     def reasoning(self) -> int | None:
@@ -271,11 +273,17 @@ def _restored(
         ended,
     )
     yield _event("loom.text_retry", state)
-    yield _event(
+    yield _content(state, definition, voided.text)
+
+
+def _content(state: State, definition: service.Definition, text: str) -> dict[str, Any]:
+    """A chunk of answer text the host writes, not the model: a first text sent again, or
+    a clarification's (`clarify.text_of`)."""
+    return _event(
         "chat.completion.chunk",
         state,
         model=definition.model,
-        choices=[{"index": 0, "delta": {"content": voided.text}}],
+        choices=[{"index": 0, "delta": {"content": text}}],
     )
 
 
@@ -788,25 +796,26 @@ async def _tool_turn(
     sends_search_results: bool,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The calls of one model turn: its op calls checked in call order and those that pass
-    sent together (`_send_checked`), then its chart declarations run in call order
-    (`_declare`), so one may name the result of a query sent beside it. Each call is then
-    announced as `loom.tool` in the order it ran, the declarations after the op calls as
+    sent together (`_send_checked`), then its host declarations run in call order: a
+    chart's (`_declare`), so one may name the result of a query sent beside it, and a
+    refused clarification's (`_clarify_refused`). Each call is then announced as
+    `loom.tool` in the order it ran, the declarations after the op calls as
     `State.calls` keeps them, and their results appended to `messages` in call order. The
     first op call that would take the tool calls past `share` of their budget, a live
     request by each of its calls (`Tools.counts`), is refused with the rest of the turn's
     op calls, and the wrap-up follows the results; a declaration spends nothing and is
     never refused for it. Once the answer was wrapping up, a turn with an op call refused
-    for it, or with a declaration that drew no chart, counts toward switching its tools
-    off."""
+    for it, or with a host declaration the answer did not take, counts toward switching
+    its tools off."""
     wrapped_before = state.wrapped
     _check_tool_cost(state)
     checked: list[Prepared | CallRecord] = []
-    declared: list[tuple[str, dict[str, Any]]] = []
+    declared: list[tuple[str, str, dict[str, Any]]] = []
     pending: budgets.WrapTrigger | None = None
     for call in turn.calls:
         args = _arguments(call, offered, call_ids)
-        if call.name == charts.CHART_TOOL:
-            declared.append((call.id, args))
+        if call.name in (charts.CHART_TOOL, clarify.CLARIFY_TOOL):
+            declared.append((call.id, call.name, args))
             continue
         # A live request counts each of its calls, so one request cannot take the tool
         # calls past the share unasked.
@@ -821,10 +830,15 @@ async def _tool_turn(
     records = await _send_checked(tools, state, checked)
     for record in records:
         _show(tools, state, record)
-    records += [_declare(tools, state, call_id, args) for call_id, args in declared]
+    records += [
+        _declare(tools, state, call_id, args)
+        if name == charts.CHART_TOOL
+        else _clarify_refused(tools, state, call_id, args)
+        for call_id, name, args in declared
+    ]
     for event in _results(state, turn, messages, records, sends_search_results):
         yield event
-    if wrapped_before and any(r.outcome == "wrapped_up" or _undrawn(r) for r in records):
+    if wrapped_before and any(r.outcome == "wrapped_up" or _not_taken(r) for r in records):
         state.refused_turns += 1
     if pending:
         yield _wrap_up(state, messages, pending)
@@ -895,16 +909,16 @@ def _correction_calls(
     tools: Tools, state: State, turn: models.Turn, offered: set[str], call_ids: set[str]
 ) -> list[Prepared] | None:
     """A correction turn's calls through the tools' checks in call order (`Tools.prepare`),
-    every one of them to be sent; None when one would not be: a chart declaration, since
-    the turn reads to fix a citation and draws nothing, a call past the tool-call budget, a
-    repeat of a request the answer sent, a call once the answer is wrapping up, or a live
-    request refused before it is sent. All are checked before any is sent, and a call the
-    answer refuses raises, as in any turn."""
+    every one of them to be sent; None when one would not be: a host declaration, since
+    the turn reads to fix a citation and draws or asks nothing, a call past the tool-call
+    budget, a repeat of a request the answer sent, a call once the answer is wrapping up,
+    or a live request refused before it is sent. All are checked before any is sent, and a
+    call the answer refuses raises, as in any turn."""
     _check_tool_cost(state)
     prepared: list[Prepared] = []
     for call in turn.calls:
         args = _arguments(call, offered, call_ids)
-        if call.name == charts.CHART_TOOL:
+        if call.name in (charts.CHART_TOOL, clarify.CLARIFY_TOOL):
             return None
         if tools.calls_used + tools.counts(call.name, args) > settings.assistant_max_tool_calls:
             return None
@@ -917,8 +931,12 @@ def _correction_calls(
     return prepared
 
 
-def _undrawn(record: CallRecord) -> bool:
-    """Whether `record` is a chart declaration that drew no chart: refused, or a repeat."""
+def _not_taken(record: CallRecord) -> bool:
+    """Whether `record` is a host declaration the answer did not take: a chart declaration
+    that drew no chart (refused, or a repeat), or any clarification, since a valid one ends
+    the answer before its turn's calls run."""
+    if record.op == clarify.CLARIFY_TOOL:
+        return True
     return record.op == charts.CHART_TOOL and "chart" not in record.result
 
 
@@ -966,20 +984,44 @@ def _declare(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> 
     return record
 
 
+def _clarify_refused(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> CallRecord:
+    """A `loom_clarify` call that declares no valid clarification (the turn's first valid
+    one ends the answer before any of its calls runs): checked as a declaration is
+    (`Tools.prepare`), then answered with the refusal the model can correct
+    (`clarify.declare`) and counted as one recoverable call. It adds no step: a
+    clarification has none."""
+    checked = tools.prepare(call_id, clarify.CLARIFY_TOOL, args, origin="model_tool", wrapped=False)
+    state.calls_used = tools.calls_used
+    if isinstance(checked, Prepared):
+        record = checked.record
+        refusal = clarify.declare(args)
+        assert not isinstance(refusal, Clarification), "a valid declaration ends the answer"
+        record.outcome, record.result, record.code = "recoverable", refusal, clarify.REFUSED_CODE
+        metrics.record_assistant_recoverable(record.code)
+    else:
+        record = checked
+    tools.commit([record])
+    return record
+
+
 def _descriptors(
     tools: Tools, roster: frozenset[str], options: AskOptions
 ) -> tuple[list[dict[str, Any]], charts.Charting | None]:
     """The tools an answer offers and its charting. The tools are its roster's,
     `live.query` among them when its set lists live operations (`_mode`); then, with a
-    query op among them and its `charts` option on, `loom_chart` last, so the op tools
-    keep their order. The charting holds the chart limits read once for the answer; None
-    when it offers no `loom_chart`."""
+    query op among them and its `charts` option on, `loom_chart`; then, with its
+    `clarify` option on, `loom_clarify` last, so the op tools keep their order and each
+    host declaration its place. The charting holds the chart limits read once for the
+    answer; None when it offers no `loom_chart`."""
     descriptors = tools.descriptors(roster)
     limits = charts.ChartLimits.current()
     ops = {tools.operations[d["function"]["name"]].name for d in descriptors}
-    if not charts.offered(options.charts, limits, ops):
-        return descriptors, None
-    return [*descriptors, charts.chart_descriptor()], charts.Charting(limits)
+    charting = None
+    if charts.offered(options.charts, limits, ops):
+        descriptors, charting = [*descriptors, charts.chart_descriptor()], charts.Charting(limits)
+    if options.clarify:
+        descriptors = [*descriptors, clarify.descriptor()]
+    return descriptors, charting
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
@@ -1220,7 +1262,17 @@ async def run(
 
     `check` checks the final text's citations and names (`State.checked`): a text that
     fails it gets one correction turn under `citation_retry` when the answer has room for
-    one (`_answer`)."""
+    one (`_answer`).
+
+    With its `clarify` option on, the answer is offered `loom_clarify` last. A turn whose
+    `loom_clarify` call declares a valid clarification ends the answer with it
+    (`State.clarification`), at wrap-up too: none of the turn's other calls runs, though
+    one outside the plan still ends the answer as `_arguments` says, the text it streamed
+    is voided (`loom.text_retry`), and the answer's text is the clarification's
+    (`clarify.text_of`), checked as any final text but with no correction turn. A
+    correction turn's clarification that fails its check ends the answer on the first
+    text. A call that declares none is answered with its refusal, counted as one
+    recoverable call, and the turn's other calls run (`_clarify_refused`)."""
     set_query_tag("assistant.native")
     room = fitting.budget(
         options.history_budget_chars,
@@ -1330,7 +1382,7 @@ async def _answer(
     (`State.checked`), then its last chunks. When the check fails and `citation_retry` is
     on, the answer gets one correction turn if it has room for one (`_room`):
     `loom.text_retry` voids the text so far and the model writes the answer again from a
-    message naming each failure (`_correction`)."""
+    message naming each failure (`_correction`). A clarification's text gets none."""
     final = _Final()
     async with contextlib.aclosing(_turns(setup, state, messages, final)) as frames:
         async for frame in frames:
@@ -1338,7 +1390,9 @@ async def _answer(
     checked = await _check(state, check, final.text)
     took = asyncio.get_running_loop().time() - final.started
     retry = (
-        [] if checked.ok or not citation_retry else _retry(state, setup.tools, final.text, checked)
+        []
+        if checked.ok or not citation_retry or state.clarification is not None
+        else _retry(state, setup.tools, final.text, checked)
     )
     if retry and _room(state, messages + retry, setup.descriptors, setup.definition, took=took):
         voided = _Voided(final.text, checked, took)
@@ -1368,7 +1422,9 @@ async def _correction(
     (`_restored`), naming the reason it would have refused the answer with, such as
     `tool_outside_plan`, or `cannot_finish`; a bound it meets anyway or a provider's
     refusal (`_REFUSES_CORRECTION`, `provider_refused`) still refuses the answer, as does
-    any other error, such as a read refused for its rate or for the caller's access."""
+    any other error, such as a read refused for its rate or for the caller's access. A
+    clarification it declares that fails its check, which the answer would refuse
+    (`runtime._verify`), ends the answer with its first text too."""
     try:
         async with contextlib.aclosing(
             _turns(setup, state, messages, final, voided=voided)
@@ -1386,8 +1442,12 @@ async def _correction(
             raise
         ended = "model_failed"
     else:
-        await _check(state, check, final.text)
-        return
+        checked = await _check(state, check, final.text)
+        if state.clarification is None or checked.ok:
+            return
+        # A clarification the answer would refuse: its first text stands.
+        state.clarification = None
+        ended = "unverified_citation" if checked.failures else "unknown_name"
     for frame in _restored(state, voided, setup.definition, ended):
         yield frame
 
@@ -1401,11 +1461,12 @@ async def _turns(
     voided: _Voided | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
     """Model turns and the tools they ask for, until one writes a final text, kept on
-    `final`. Before a turn would take any hard budget past `assistant_wrap_up_share` of its
-    limit, the answer is asked to finish from what it holds (`_wrap_up`); the hard checks
-    still end a turn that does not fit. A correction turn (`voided`) is not asked, as its
-    room was checked and its message says whether it may read, and reads through
-    `_correction_reads`."""
+    `final`, or declares a clarification, whose text the host writes and keeps there in
+    its place (`State.clarification`). Before a turn would take any hard budget past
+    `assistant_wrap_up_share` of its limit, the answer is asked to finish from what it
+    holds (`_wrap_up`); the hard checks still end a turn that does not fit. A correction
+    turn (`voided`) is not asked, as its room was checked and its message says whether it
+    may read, and reads through `_correction_reads`."""
     loop = asyncio.get_running_loop()
     share = settings.assistant_wrap_up_share
     for _ in range(settings.assistant_max_steps - state.turns):
@@ -1449,6 +1510,26 @@ async def _turns(
                     yield frame
         if not turn.calls:
             final.text, final.started = turn.text, step_started
+            return
+        asked = [c.arguments for c in turn.calls if c.name == clarify.CLARIFY_TOOL]
+        if (
+            asked
+            and clarify.CLARIFY_TOOL in setup.offered
+            and (clarification := clarify.first_valid(asked)) is not None
+        ):
+            # The answer asks in place of answering: none of the turn's calls runs, but each
+            # is checked as `_tool_turn` checks it, so one outside the plan still ends the
+            # answer.
+            for call in turn.calls:
+                _arguments(call, setup.offered, setup.call_ids)
+            # The text streamed before the declaration is no part of the answer, and its
+            # provider spans cite nothing in the clarification's text.
+            state.spans.clear()
+            if turn.text.strip():
+                yield _event("loom.text_retry", state)
+            state.clarification = clarification
+            final.text, final.started = clarify.text_of(clarification), step_started
+            yield _content(state, setup.definition, final.text)
             return
         if turn.text.strip():
             raise AssistantUpstreamError(

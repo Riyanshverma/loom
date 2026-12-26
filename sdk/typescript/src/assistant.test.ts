@@ -151,6 +151,7 @@ describe("loom.assistant.stream", () => {
         charts: [],
         chartsDropped: [],
         screenWithheld: "",
+        clarification: null,
       },
     });
     expect(out).toHaveLength(3);
@@ -305,6 +306,55 @@ describe("loom.assistant.stream", () => {
     // Off by default, so false is not sent.
     await collect(loom, { namespace: "handbook", question: "q", citationRetry: false });
     expect(JSON.parse(String(sent[1].init.body))).not.toHaveProperty("loom");
+  });
+
+  const CHOICES = {
+    question: "Which environment do you mean?",
+    choices: [
+      { label: "Production", value: "How many deploys failed in production last week?" },
+      { label: "Staging", value: "How many deploys failed in staging last week?" },
+    ],
+    recommended: 1,
+  };
+  const asked = (clarification: unknown) =>
+    sse(chunk("Which environment do you mean?\n\n1. Production\n2. Staging (recommended)"), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [],
+      support: "none",
+      clarification,
+    });
+
+  it("reads the choices of an answer that asks which reading is meant", async () => {
+    const { loom } = client(() => new Response(body(asked(CHOICES))));
+    const last = (await collect(loom)).at(-1);
+    const answer = last?.type === "answer" ? last.answer : undefined;
+    expect(answer?.clarification).toEqual(CHOICES);
+    expect([answer?.support, answer?.citations]).toEqual(["none", []]);
+  });
+
+  it.each([
+    ["a string", "Production or staging?"],
+    ["no question", { ...CHOICES, question: 3 }],
+    ["no choice", { ...CHOICES, choices: [] }],
+    ["a choice without a value", { ...CHOICES, choices: [{ label: "Production" }, CHOICES.choices[1]] }],
+    ["a recommended index past the choices", { ...CHOICES, recommended: 2 }],
+    ["a negative recommended index", { ...CHOICES, recommended: -1 }],
+    ["a fractional recommended index", { ...CHOICES, recommended: 0.5 }],
+    ["a recommended index as text", { ...CHOICES, recommended: "1" }],
+  ])("reads a clarification with %s as null and keeps the answer", async (_, malformed) => {
+    const { loom } = client(() => new Response(body(asked(malformed))));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.clarification).toBeNull();
+    expect(last?.type === "answer" && last.answer.text).toMatch(/^Which environment/);
+  });
+
+  it("sends clarify: true in the loom object and leaves the default unsent", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", clarify: true });
+    await collect(loom, { namespace: "handbook", question: "q", clarify: false });
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ clarify: true });
+    expect(JSON.parse(String(sent[1].init.body)).loom).toBeUndefined();
   });
 
   it("yields textRetry on a correction turn and keeps only the text after it", async () => {

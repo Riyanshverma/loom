@@ -120,6 +120,8 @@ export interface AssistantAskInput {
   citation_retry?: boolean;
   /** Refuse the answer when a doc, memory or live citation carries no verified quote; false by default. */
   require_quotes?: boolean;
+  /** Let the answer ask the person to choose between up to three readings of an ambiguous question instead of answering. */
+  clarify?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -406,6 +408,22 @@ export interface ChartDropped {
   reason: "unknown_receipt" | "missing_column" | "non_numeric" | "too_many_points" | "too_many_series" | "too_many_charts" | "rows_cut" | "screened";
 }
 
+export interface Clarification {
+  /** The question to the person. */
+  question: string;
+  /** Two or three readings, in order. */
+  choices: ClarificationChoice[];
+  /** The index of the recommended choice. */
+  recommended: number;
+}
+
+export interface ClarificationChoice {
+  /** The choice's short label. */
+  label: string;
+  /** The whole question this choice asks, sent as the next question. */
+  value: string;
+}
+
 export interface AssistantCompletion {
   /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
   cost_usd: number | null;
@@ -475,6 +493,8 @@ export interface AssistantAskOutput {
   charts?: AssistantChart[];
   /** The charts it declared and left out, each once, with why. */
   charts_dropped?: ChartDropped[];
+  /** What the answer asks in place of answering, under the clarify option: a question, its choices and the recommended one; null for an answer. */
+  clarification?: Clarification | null;
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
   namespaces_read?: string[] | null;
@@ -32397,7 +32417,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience", "answer_chars": "", "charts": "", "citation_retry": "", "effort": "", "history": "", "history_budget_chars": "", "include_per_item": "", "question": "", "require_quotes": "", "turn_key": ""} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience", "answer_chars": "", "charts": "", "citation_retry": "", "clarify": "", "effort": "", "history": "", "history_budget_chars": "", "include_per_item": "", "question": "", "require_quotes": "", "turn_key": ""} },
   { name: "assistant.feedback.close", group: "assistant", method: "feedbackClose", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"label": "", "note": ""} },

@@ -39,7 +39,11 @@ function sse() {
 type Call = {
   url: string;
   init: RequestInit;
-  body: { stream: boolean; messages: { role: string; content: string; speaker?: string }[] };
+  body: {
+    stream: boolean;
+    messages: { role: string; content: string; speaker?: string }[];
+    loom?: { clarify?: boolean };
+  };
 };
 let calls: Call[] = [];
 let answers: Array<() => Response | ReturnType<typeof sse>> = [];
@@ -111,11 +115,12 @@ describe("AssistantChat", () => {
     const headers = calls[0].init.headers as Record<string, string>;
     expect(headers.Authorization).toBe("Bearer session-token");
     expect(headers["X-Loom-Namespace"]).toBe("team");
+    // A question typed in the panel lets the answer ask which reading is meant.
     expect(calls[0].body).toEqual({
       stream: true,
       messages: [{ role: "user", content: `${ON_PAGE}What do we bill?` }],
       // The panel clears the streamed text on `loom.text_retry`, so it asks for the turn.
-      loom: { citation_retry: true },
+      loom: { citation_retry: true, clarify: true },
     });
     expect(screen.getByText("Answering…")).toBeInTheDocument();
 
@@ -1151,6 +1156,137 @@ describe("a correction turn", () => {
     await waitFor(() => expect(useChat.getState().answering).toBe(false));
     expect(useChat.getState().turns.map((t) => t.answer)).toEqual(["On Fridays."]);
     expect(lastAnswer()).not.toHaveTextContent("Every day");
+  });
+});
+
+describe("a clarification", () => {
+  const CHOICES = {
+    question: "Which environment do you mean?",
+    choices: [
+      { label: "Production", value: "How many deploys failed in production last week?" },
+      { label: "Staging", value: "How many deploys failed in staging last week?" },
+      { label: "Both", value: "How many deploys failed in production and staging last week?" },
+    ],
+    recommended: 1,
+  };
+  const TEXT = "Which environment do you mean?\n\n1. Production\n2. Staging (recommended)\n3. Both";
+
+  /** The panel with one question asked and answered by a clarification whose support is
+   *  none after its searches, one leg of them skipped, that ended at the wrap-up. */
+  async function clarified() {
+    const s = sse();
+    answers.push(() => s);
+    const view = render(<AssistantChat namespace="team" blocked={null} />);
+    const user = await ask("How many deploys failed last week?");
+    await act(async () => {
+      s.text(TEXT);
+      s.raw(
+        `data: ${JSON.stringify({
+          object: "loom.citations",
+          id: "msg-1",
+          choices: [],
+          citations: [],
+          support: "none",
+          searched: ["Wiki"],
+          coverage: {
+            complete: false,
+            legs: [{ leg: "conversations", state: "skipped" }],
+            summary: "Conversations were not searched.",
+          },
+          wrapped_up: true,
+          not_checked: [{ op: "search.query", label: "Searching Wiki" }],
+          clarification: CHOICES,
+        })}\n\n`,
+      );
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    return { ...view, user };
+  }
+
+  it("shows the question once and each choice once, as a button in a group named by the question", async () => {
+    const { container } = await clarified();
+    const turn = lastAnswer();
+    const group = within(turn).getByRole("group", { name: "Which environment do you mean?" });
+    expect(within(turn).getAllByText("Which environment do you mean?")).toHaveLength(1);
+    expect(turn).not.toHaveTextContent("1.");
+    expect(turn).not.toHaveTextContent("(recommended)");
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Production", "Staging · Recommended", "Both"]);
+    for (const label of ["Production", "Both"]) expect(within(turn).getAllByText(label)).toHaveLength(1);
+    // Each button shows, and is described by, the whole question a click sends.
+    for (const c of CHOICES.choices) {
+      const name = c.label === "Staging" ? "Staging · Recommended" : c.label;
+      expect(within(group).getByRole("button", { name })).toHaveAccessibleDescription(c.value);
+      expect(within(group).getByText(c.value)).toBeVisible();
+    }
+    // A question, not an abstention or an answer cut short: what it searched, missed or
+    // stopped before is not listed.
+    expect(turn).not.toHaveTextContent("Searched:");
+    expect(turn).not.toHaveTextContent("Not searched:");
+    expect(turn).not.toHaveTextContent("I stopped early");
+    expect(turn).not.toHaveTextContent("Conversations were not searched.");
+    expect(screen.queryByTestId("assistant-abstention")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-wrapped-up")).not.toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("gives the recommended choice the focus when the turn ends in the open panel", async () => {
+    await clarified();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Staging · Recommended" })).toHaveFocus());
+    expect(useChat.getState().choosing).toBeNull();
+  });
+
+  it("moves no focus for a clarification turn read back", () => {
+    useChat.setState({
+      id: "c1",
+      namespace: "team",
+      turns: [
+        {
+          id: "t1",
+          question: "How many deploys failed last week?",
+          answer: TEXT,
+          state: "done",
+          support: "none",
+          citations: [],
+          clarification: CHOICES,
+          at: 1,
+        },
+      ],
+    });
+    render(<AssistantChat namespace="team" blocked={null} />);
+    const recommended = screen.getByRole("button", { name: "Staging · Recommended" });
+    expect(recommended).toBeEnabled();
+    expect(recommended).not.toHaveFocus();
+  });
+
+  it("asks a choice's question with clarify false and spends the old buttons; a typed question sends clarify true", async () => {
+    const { user } = await clarified();
+    const next = sse();
+    answers.push(() => next);
+    await user.click(screen.getByRole("button", { name: "Production" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body.loom).toEqual({ citation_retry: true, clarify: false });
+    expect(calls[1].body.messages.at(-1)?.content).toBe(`${ON_PAGE}How many deploys failed in production last week?`);
+    // The history holds the choices the answer offered.
+    expect(calls[1].body.messages.at(-2)).toEqual({ role: "assistant", content: TEXT, speaker: "assistant" });
+    for (const name of ["Production", "Staging · Recommended", "Both"])
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    await act(async () => {
+      next.text("Two failed.");
+      next.raw(citationsEvent([], "none"));
+      next.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    // Answered: the old buttons stay spent.
+    expect(screen.getByRole("button", { name: "Production" })).toBeDisabled();
+    const typed = sse();
+    answers.push(() => typed);
+    await ask("And the week before?");
+    expect(calls[2].body.loom).toEqual({ citation_retry: true, clarify: true });
   });
 });
 

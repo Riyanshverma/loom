@@ -27,6 +27,7 @@ import {
   ANSWER_LABELS,
   amountOf,
   chartOf,
+  clarificationOf,
   coverageOf,
   droppedOf,
   runOf,
@@ -36,6 +37,7 @@ import {
   type Chart,
   type ChartDropped,
   type Citation,
+  type Clarification,
   type Completion,
   type Step,
   type Support,
@@ -55,6 +57,9 @@ export interface Turn {
   context?: AskContext;
   /** Asked with " Cite your sources." after the question ("Ask again with sources"). */
   withSources?: boolean;
+  /** A choice picked from the turn before's clarification: its answer, and its answer asked
+   *  again, may not ask which reading is meant. */
+  picked?: true;
   answer: string;
   state: TurnState;
   error?: string;
@@ -92,6 +97,10 @@ export interface Turn {
   chartsDropped?: ChartDropped[];
   /** How many of the answer's charts the stored copy left out to fit its size. */
   chartsNotKept?: number;
+  /** What the answer asks in place of answering, a question with its choices; its `answer`
+   *  is then the question with the numbered choices, which the next question's history
+   *  sends. Absent for an answer. */
+  clarification?: Clarification;
   /** The card of a starter: Loom's own read, shown above the answer. */
   card?: TurnCard;
   /** Stored only on a turn still answering: its text was complete and its sources were
@@ -300,12 +309,13 @@ function keptCompletion(raw: unknown): Completion | undefined {
  *  missing or of the wrong type. */
 const storedChart = (c: unknown): Chart | null => (isRecord(c) ? chartOf({ ...c, lower_bound: c.lowerBound }) : null);
 
-/** A stored turn as it is, its completion only when it reads as one, of its steps only
- *  those with a label (an older build stored steps with none), and its charts, their drops
- *  and the count not kept only when they are lists and a count. */
+/** A stored turn as it is, its completion and its clarification only when each reads as
+ *  one, of its steps only those with a label (an older build stored steps with none), and
+ *  its charts, their drops and the count not kept only when they are lists and a count. */
 function keptTurn(t: Turn): Turn {
-  const { completion, steps, charts, chartsDropped, chartsNotKept, ...rest } = t;
+  const { completion, steps, charts, chartsDropped, chartsNotKept, clarification, ...rest } = t;
   const kept = keptCompletion(completion);
+  const asked = clarificationOf(clarification);
   return {
     ...rest,
     ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
@@ -315,6 +325,7 @@ function keptTurn(t: Turn): Turn {
     ...(typeof chartsNotKept === "number" && Number.isInteger(chartsNotKept) && chartsNotKept > 0
       ? { chartsNotKept }
       : {}),
+    ...(asked ? { clarification: asked } : {}),
   };
 }
 

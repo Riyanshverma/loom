@@ -530,10 +530,18 @@ queries, each an `AssistantChart` (`title`, `mark`, `x`, `y`, `color`, `receipt`
 `points`, `lower_bound` and `spec`, a Vega-Lite v5 spec whose inline values are the rows
 it plots), and `charts_dropped` those it left out, each a `ChartDropped` with `title` and
 `reason` ([charts](../architecture/assistant.md#charts); `()` from an older server);
-`charts=False`, sent in the `loom` object, offers the answer no chart. `screen_withheld`
+`charts=False`, sent in the `loom` object, offers the answer no chart. With
+`clarify=True`, sent in the `loom` object, an answer to a question with two or more
+readings may ask which one is meant in place of answering: its `clarification` is an
+`AssistantClarification` (`question`, `choices`, each an `AssistantChoice` with `label` and
+`value`, and `recommended`, the index of one), its `text` the question with the numbered
+choices and its outcome `needs_choice`
+([asking which one](../architecture/assistant.md#asking-which-one)); None for an answer,
+one that is malformed, and from an older server, which answers as usual. `screen_withheld`
 says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
 withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
-with no text, citation or chart; `""` when it did not, and from an older server. A
+with no text, citation, chart or clarification; `""` when it did not, and from an older
+server. A
 verified `live` citation names the call it verified against: `operation` (also its
 `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
@@ -552,8 +560,8 @@ header value a request cannot carry, or an `Authorization`, raises the `input`
 that fails its check one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
 server runs only when asked, and its `loom.text_retry` event voids the text streamed so
-far: the pieces already yielded stay yielded, and `AssistantAnswer.text` holds only the
-text written after it. `require_quotes=True` refuses an answer whose doc, memory or
+far, as it does when a clarification replaces it: the pieces already yielded stay
+yielded, and `AssistantAnswer.text` holds only the text written after it. `require_quotes=True` refuses an answer whose doc, memory or
 live citation carries no verified quote, and an answer from a server that did not apply
 it, one with such a citation without a quote, raises `NotAppliedError`. Both are sent in
 the body's `loom` object when true. With `progress=True` the stream also yields an

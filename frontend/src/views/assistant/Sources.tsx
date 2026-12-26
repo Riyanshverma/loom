@@ -122,6 +122,7 @@ export function Sources({
   idPrefix,
   namespace,
   coverage = null,
+  clarifying = false,
 }: {
   citations: Citation[];
   /** Absent: none came (a server that sends none, or a check that never came back). */
@@ -144,6 +145,10 @@ export function Sources({
   namespace?: string | null;
   /** What the answer's reads covered; null from a server that sends none. */
   coverage?: ReadCoverage | null;
+  /** The answer asks which reading is meant: its support is none, but it is a question,
+   *  not an abstention or an answer cut short, so what it searched, missed or stopped
+   *  before is not listed. */
+  clarifying?: boolean;
 }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
@@ -180,10 +185,10 @@ export function Sources({
   const rows = named
     .map((r) => (r.versioned && (count.get(r.name) ?? 0) > 1 ? { ...r, name: r.versioned } : r))
     .sort((a, b) => rank(a.c) - rank(b.c));
-  const lines = support === "none" && scope ? abstentionLines(scope) : null;
+  const lines = support === "none" && scope && !clarifying ? abstentionLines(scope) : null;
   const abstention = lines && (lines.searched !== null || lines.notSearched.length > 0) ? lines : null;
-  const gap = coverage?.complete === false && !!coverage.summary;
-  const wrapUp = scope ? wrapUpLine(scope) : null;
+  const gap = !clarifying && coverage?.complete === false && !!coverage.summary;
+  const wrapUp = scope && !clarifying ? wrapUpLine(scope) : null;
   if (!label && citations.length === 0 && !abstention && !gap && !wrapUp) return null;
   return (
     <div className="mt-2 space-y-1" data-testid="assistant-sources">
@@ -300,7 +305,7 @@ export function Sources({
           </ul>
         </>
       )}
-      <CoverageNote coverage={coverage} />
+      {gap && <CoverageNote coverage={coverage} />}
     </div>
   );
 }

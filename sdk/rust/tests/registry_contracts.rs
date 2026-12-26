@@ -12458,6 +12458,11 @@ fn assistant_ask() {
         "assistant.ask:charts_dropped"
     );
     assert_eq!(
+        encoded["clarification"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.ask:clarification"
+    );
+    assert_eq!(
         encoded["completion"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:completion"

@@ -60,7 +60,9 @@ def build(answer: Answer, *, turn_key_checked: bool | None = None) -> AssistantC
         turn_key_checked=turn_key_checked,
         effort_applied=bool(state.effort),
         outcome=outcomes.answer_outcome(
-            support=answer.support, wrapped_up=answer.wrapped_up, clarification=False
+            support=answer.support,
+            wrapped_up=answer.wrapped_up,
+            clarification=answer.clarification is not None,
         ),
     )
 

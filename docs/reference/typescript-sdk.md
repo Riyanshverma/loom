@@ -320,7 +320,7 @@ const status = await loom.knowledge.ingestFile({
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
 historyBudgetChars, effort, namespaces, audience, live, citationRetry, requireQuotes,
-signal, readTimeoutMs })` asks the
+clarify, signal, readTimeoutMs })` asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
 yields `{ type: "text", text }` for each piece of the answer, then one
 `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -388,15 +388,22 @@ the charts it declared over the rows of its own queries (`AssistantChart`: `titl
 spec whose inline values are the rows it plots), read from its `loom.chart` events, and
 `chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
 [charts](../architecture/assistant.md#charts); `[]` from an older server);
-`charts: false`, sent in the `loom` object, offers the answer no chart. `screenWithheld`
-says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
-withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
-with no text, citation or chart; `''` when it did not, and from an older server.
+`charts: false`, sent in the `loom` object, offers the answer no chart. With
+`clarify: true`, sent in the `loom` object, an answer to a question with two or more
+readings may ask which one is meant in place of answering: its `clarification`
+(`AssistantClarification`: `question`, `choices`, each a `label` and a `value`, and
+`recommended`, the index of one) holds them, its `text` the question with the numbered
+choices ([asking which one](../architecture/assistant.md#asking-which-one)); `null` for an
+answer, one that is malformed, and from an older server, which answers as usual.
+`screenWithheld` says why the
+[outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen) withheld an
+answer written for an audience wider than its asker, `block` or `unavailable`, with no
+text, citation, chart or clarification; `''` when it did not, and from an older server.
 `citationRetry: true` gives a citation or name that fails its check one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
 server runs only when asked, and its `loom.text_retry` event yields
-`{ type: "textRetry" }`: the text yielded so far is void, and the answer's `text` holds
-only the text after the last one. `requireQuotes: true` refuses an answer whose doc,
+`{ type: "textRetry" }`, as one does when a clarification replaces the text: the text
+yielded so far is void, and the answer's `text` holds only the text after the last one. `requireQuotes: true` refuses an answer whose doc,
 memory or live citation carries no verified quote; an answer from a server that did not
 apply it, one with such a citation without a quote, throws `NotAppliedError`. Both are
 sent in the body's `loom` object when true. The live `loom.step` events, `loom.text_done`

@@ -38,6 +38,7 @@ from server.assistant.api.models import (
     AssistantMessage,
     AssistantNotChecked,
     ChartDropped,
+    Clarification,
     ScreenWithheld,
 )
 from server.assistant.api.models_chat import MirroredEvent
@@ -69,7 +70,7 @@ from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
 from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of, unnamed
-from server.assistant.domain.support import UNCHECKED, is_abstention
+from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
 from server.auth import fail_closed, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
@@ -260,6 +261,8 @@ class Answer:
     # once its checks pass.
     charts: list[AssistantChart] = field(default_factory=list)
     charts_dropped: list[ChartDropped] = field(default_factory=list)
+    # What it asks in place of answering, under the `clarify` option; None for an answer.
+    clarification: Clarification | None = None
     # Why the outbound screen withheld it: `block` (it found what the org keeps out of a
     # shared audience) or `unavailable` (it could not run); '' when it did not.
     screen_withheld: ScreenWithheld = ""
@@ -1171,7 +1174,13 @@ async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> No
     answer, as does an answer whose checks never ran. The checks' outcome is the answer's
     quality trail (`_note_trail`). When the answer may keep them (`_may_keep_proven`), the
     ad hoc statements its verified live citations name are handed on to be kept as proven
-    queries (`_keep_proven`)."""
+    queries (`_keep_proven`).
+
+    A clarification (`agent.State.clarification`) is a question, not a claim: its support
+    is `none`, and it carries no citation and no chart, a chart left out included. It
+    gets no correction turn, so a citation or name in it that fails its check refuses
+    the answer (one written in a correction turn ends the answer on its first text
+    instead, `agent.run`)."""
     checked = answer.state.checked if answer.state else None
     if checked is None:
         raise AssistantUpstreamError(
@@ -1181,19 +1190,29 @@ async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> No
         raise AssistantUpstreamError(
             "the answer holds a citation without a verified quote", reason="unverified_citation"
         )
+    answer.clarification = answer.state.clarification if answer.state else None
+    if answer.clarification is not None and not checked.ok:
+        raise AssistantUpstreamError(
+            "the clarification holds a citation or name that failed its check",
+            reason="unverified_citation" if checked.failures else "unknown_name",
+        )
     text = "".join(answer.text)
-    answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
-    await citation_rows.fill(ticket.org, ticket.members, answer.citations)
-    answer.support = evidence.support(
-        text, checked.receipts, answer.citations, unknown_names=answer.unknown_names
-    )
+    if answer.clarification is None:
+        answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
+        await citation_rows.fill(ticket.org, ticket.members, answer.citations)
+        answer.support = evidence.support(
+            text, checked.receipts, answer.citations, unknown_names=answer.unknown_names
+        )
+    else:
+        answer.citations, answer.unknown_names, answer.support = [], [], NONE
     _note_trail(text, answer)
     if _may_keep_proven(ticket, answer.state):
         _keep_proven(ticket, answer.run_id, checked.receipts, answer.citations)
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
-        if (charting := answer.state.charting) is not None:
+        charting = answer.state.charting
+        if charting is not None and answer.clarification is None:
             answer.charts, answer.charts_dropped = list(charting.charts), charting.dropped()
             for dropped in answer.charts_dropped:
                 metrics.record_assistant_chart_dropped(dropped.reason)
@@ -1203,8 +1222,9 @@ def _citations_event(answer: Answer, *, held: bool) -> bytes:
     """The answer's `loom.citations`: its citations, support, what its searches covered
     (`searched`, `coverage`), whether it wrapped up and what it did not check, what it did
     with the caller's history (`history_used`), the charts it left out (`charts_dropped`;
-    its charts go out as events of their own, `_ended`) and its steps, each `unnamed` for
-    an answer `held` for the outbound screen."""
+    its charts go out as events of their own, `_ended`), what it asks in place of
+    answering (`clarification`) and its steps, each `unnamed` for an answer `held` for the
+    outbound screen."""
     steps = {"steps": _steps(answer, held=held)}
     return _event(
         "loom.citations",
@@ -1218,6 +1238,7 @@ def _citations_event(answer: Answer, *, held: bool) -> bytes:
         not_checked=[n.model_dump() for n in answer.not_checked],
         history_used=answer.history_used.model_dump(),
         charts_dropped=[d.model_dump() for d in answer.charts_dropped],
+        clarification=answer.clarification.model_dump() if answer.clarification else None,
         **read_echo(answer),
         **steps,
     )
