@@ -16,10 +16,12 @@ from typing import Any
 import pytest
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import catalogue, citations, evidence, tools
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, corpus, corpus_context, instructions, names
 from server.assistant.domain import support as rule
+from server.assistant.domain.corrections import REASON_TEXT
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import Applied, Cut, LegCoverage, NextCall, present_coverage
 from server.help.app import docs
@@ -46,6 +48,7 @@ from tests.unit._assistant_script import (
     ORG,
     ScriptedModel,
     Turn,
+    citations_of,
     run_answer,
     tool_call,
     unlabelled,
@@ -184,6 +187,11 @@ class _Recording(ScriptedModel):
 def _catalogue(op: str, _body: dict[str, Any]) -> dict[str, Any]:
     assert op == "knowledge.catalog"
     return {"sources": [SOURCE], "truncated": False}
+
+
+# An answer whose name or citation fails its check keeps its one text: the model plays no
+# correction turn.
+NO_RETRY = AskOptions(citation_retry=False)
 
 
 def _answer(
@@ -410,11 +418,11 @@ def _facet_receipt(result: dict[str, Any] = FACET_ROWS) -> Receipt:
 
 
 def test_a_fenced_plan_statement_verifies_against_its_receipt() -> None:
-    (cited,) = evidence.verify(_fenced(PLAN_SQL), [_facet_receipt()])
+    (cited,) = citations_of(_fenced(PLAN_SQL), [_facet_receipt()])
     assert cited.verified and cited.complete
     another = PLAN_SQL.replace("ORDER BY c0", "ORDER BY c1")
-    (other,) = evidence.verify(_fenced(another), [_facet_receipt()])
-    assert not other.verified and other.reason == evidence._UNREAD
+    (other,) = citations_of(_fenced(another), [_facet_receipt()])
+    assert not other.verified and other.reason == REASON_TEXT["not_read"]
 
 
 def _counted(field: str, *, complete: bool = True) -> Receipt:
@@ -428,21 +436,21 @@ def test_a_plan_statement_run_with_different_fields_binds_neither_run() -> None:
     """A facet statement writes its fields and values as parameters, so two counts
     grouped by different fields return the same text, which names neither of them."""
     runs = [_counted("priority"), _counted("component", complete=False)]
-    (cited,) = evidence.verify(_fenced(PLAN_SQL), runs)
-    assert not cited.verified and cited.reason == evidence._PARAMS_AMBIGUOUS
+    (cited,) = citations_of(_fenced(PLAN_SQL), runs)
+    assert not cited.verified and cited.reason == REASON_TEXT["params_ambiguous"]
     assert not cited.complete
 
 
 def test_a_plan_statement_run_twice_with_the_same_values_verifies() -> None:
     runs = [_counted("priority"), _counted("priority")]
-    (cited,) = evidence.verify(_fenced(PLAN_SQL), runs)
+    (cited,) = citations_of(_fenced(PLAN_SQL), runs)
     assert cited.verified and cited.complete
 
 
 def test_a_result_without_its_statement_binds_no_citation() -> None:
     unread = {**FACET_ROWS, "receipt": {"plan": PLAN}}
     for text in (_fenced(""), _fenced(PLAN_SQL)):
-        (cited,) = evidence.verify(text, [_facet_receipt(unread)])
+        (cited,) = citations_of(text, [_facet_receipt(unread)])
         assert not cited.verified
 
 
@@ -451,7 +459,7 @@ def test_an_answer_over_found_facet_rows_must_cite_the_plan_statement() -> None:
     uncited = "Four tickets are high priority."
     assert evidence.support(uncited, receipts, []) == rule.UNSUPPORTED
     cited = f"{uncited}\n\n{_fenced(PLAN_SQL)}"
-    assert evidence.support(cited, receipts, evidence.verify(cited, receipts)) == rule.SUPPORTED
+    assert evidence.support(cited, receipts, citations_of(cited, receipts)) == rule.SUPPORTED
 
 
 def test_a_corpus_answer_counts_by_facet_and_cites_the_plan_statement(
@@ -495,7 +503,7 @@ def test_an_invented_name_stays_unknown(
     monkeypatch: pytest.MonkeyPatch, declared: Declared, shipped: Path
 ) -> None:
     text = f"Call `knowledge.frobnicate` to change `session.timeout_ms` [doc:{DOC}]."
-    _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_fetching)
+    _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_fetching, options=NO_RETRY)
     event = _citations(events)
     assert event["unknown_names"] == ["knowledge.frobnicate"]
     assert event["support"] == rule.UNSUPPORTED
@@ -517,12 +525,12 @@ def test_a_name_only_a_refusal_a_miss_or_the_history_holds_stays_unknown(
     monkeypatch: pytest.MonkeyPatch, declared: Declared, shipped: Path
 ) -> None:
     text = "The timeout is set in `context.go`."
-    _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_refused)
+    _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_refused, options=NO_RETRY)
     assert _citations(events)["unknown_names"] == ["context.go"]
     # A fetch that found nothing echoes the identifier it was sent, and read nothing.
     guessed = "kb://acme/server/context.go"
     missed: list[Turn | str] = [Turn(calls=[("loom_fetch", {"source_uri": guessed})]), text]
-    _, events, _ = _answer(monkeypatch, missed, tools_answer=_missing)
+    _, events, _ = _answer(monkeypatch, missed, tools_answer=_missing, options=NO_RETRY)
     assert _citations(events)["unknown_names"] == ["context.go"]
     items = [
         {"found": False, "source_uri": guessed},
@@ -535,7 +543,7 @@ def test_a_name_only_a_refusal_a_miss_or_the_history_holds_stays_unknown(
         {"role": "user", "content": "Is it in `context.go`?"},
         {"role": "assistant", "content": "Yes, `context.go` holds it."},
     ]
-    _, events, _ = _answer(monkeypatch, [text], history=said)
+    _, events, _ = _answer(monkeypatch, [text], history=said, options=NO_RETRY)
     assert _citations(events)["unknown_names"] == ["context.go"]
 
 

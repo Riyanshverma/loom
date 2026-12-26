@@ -1242,3 +1242,60 @@ def test_charts_false_rides_the_loom_object_and_true_is_the_default_left_unsent(
     _collect(_agent(handler), charts=True)
     assert json.loads(sent[0].content)["loom"] == {"charts": False}
     assert "loom" not in json.loads(sent[1].content)
+
+
+QUOTE = "Deploys freeze from Friday noon until Monday morning."
+QUOTED = {
+    "kind": "doc",
+    "text": f'[doc:handbook/deploys.md § Freeze | "{QUOTE}"]',
+    "verified": True,
+    "ref": "handbook/deploys.md",
+    "quote": QUOTE,
+}
+
+
+def test_a_citation_carries_its_quote() -> None:
+    (cited,) = _cited(QUOTED)
+    assert cited == AssistantCitation(
+        "doc", QUOTED["text"], True, ref="handbook/deploys.md", quote=QUOTE
+    )
+    (plain,) = _cited({"kind": "doc", "text": "[doc:a.md]", "verified": True})
+    assert plain.quote == ""
+
+
+def test_the_citation_options_ride_the_loom_object_only_when_set() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(
+            200, content=_sse(_chunk("Seven."), {"object": "loom.citations", "citations": [QUOTED]})
+        )
+
+    a = _agent(handler)
+    _collect(a, citation_retry=True, require_quotes=True)
+    assert json.loads(sent[0].content)["loom"] == {"citation_retry": True, "require_quotes": True}
+    sent.clear()
+    asyncio.run(a.assistant.ask("q", citation_retry=True))
+    assert json.loads(sent[0].content)["loom"] == {"citation_retry": True}
+    sent.clear()
+    # Both are off by default: the server runs no correction turn and asks for no quote.
+    asyncio.run(a.assistant.ask("q"))
+    assert "loom" not in json.loads(sent[0].content)
+
+
+def test_a_quoteless_citation_under_require_quotes_shows_the_option_was_not_applied() -> None:
+    quoteless = {k: v for k, v in QUOTED.items() if k != "quote"}
+    stream = _sse(_chunk("Seven."), {"object": "loom.citations", "citations": [quoteless]})
+    with pytest.raises(NotAppliedError) as refused:
+        _collect(_agent(lambda r: httpx.Response(200, content=stream)), require_quotes=True)
+    assert refused.value.fields == ("require_quotes",)
+    # A help citation takes no quote, and without the option nothing is checked.
+    helped = _sse(_chunk("Seven."), {"object": "loom.citations", "citations": [CITED[1]]})
+    assert isinstance(
+        _collect(_agent(lambda r: httpx.Response(200, content=helped)), require_quotes=True)[-1],
+        AssistantAnswer,
+    )
+    assert isinstance(
+        _collect(_agent(lambda r: httpx.Response(200, content=stream)))[-1], AssistantAnswer
+    )

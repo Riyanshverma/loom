@@ -167,7 +167,7 @@ its path, and a changelog entry names the route by its path. The routes with a c
 | Route | Contract | Pinned |
 | --- | --- | --- |
 | `/oauth/token` | 1 | response, error |
-| `/v1/assistant/chat/completions` | 1 | request, response, event `loom.chart`, event `loom.citations`, event `loom.done`, event `loom.step`, event `loom.text_done`, event `mirrored` |
+| `/v1/assistant/chat/completions` | 1 | request, response, event `loom.chart`, event `loom.citations`, event `loom.done`, event `loom.step`, event `loom.text_done`, event `loom.text_retry`, event `mirrored` |
 | `/v1/whoami` | 1 | response |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: stable_routes -->

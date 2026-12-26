@@ -63,6 +63,9 @@ SEARCHED: Final = frozenset({"searched", "partial"})
 WITHHELD: Final = frozenset({"audience", "label"})
 _WEB: Final = frozenset({"http", "https"})
 _SPACE: Final = re.compile(r"\s+")
+# The quote a doc, memory or live marker may end with: citations of one source can quote
+# different words of it.
+_QUOTE: Final = re.compile(r'[ \t]*\|[ \t]*"[^"\[\]\n]{1,2000}"[ \t]*(?=\]$)')
 _VERSION: Final = re.compile(r"@v(\d+)\]$")
 _LINE: Final = re.compile(r":(\d+)\]$")
 
@@ -75,13 +78,26 @@ class Numbered:
     citation: AssistantCitation
 
 
+def _marker(c: AssistantCitation) -> str:
+    """`c`'s marker without its quote: what names its source."""
+    return _QUOTE.sub("", c.text)
+
+
+def _version(c: AssistantCitation) -> str:
+    """The version a memory citation names; "" for none."""
+    return m.group(1) if (m := _VERSION.search(_marker(c))) else ""
+
+
 def _key(c: AssistantCitation) -> tuple[str, ...]:
-    """What makes two citations one source."""
+    """What makes two citations one source: a live one names its call by its marker's
+    digest."""
     if c.kind == "doc":
         return ("doc", c.namespace, c.ref)
     if c.kind == "help":
         return ("help", c.ref, c.anchor)
-    return (c.kind, c.text)
+    if c.kind == "memory":
+        return ("memory", c.namespace, c.ref, _version(c))
+    return (c.kind, _marker(c))
 
 
 def number(text: str, citations: Sequence[AssistantCitation]) -> tuple[str, list[Numbered]]:
@@ -273,7 +289,7 @@ def source_lines(n: Numbered, *, ui: UiConfig, run_id: str, home: str) -> list[i
         link = help_link(ui.docs_base_url, c.ref, c.anchor)
         return [_line("source_help", {"n": num, "ref": c.ref}, link)]
     if c.kind == "memory":
-        version = m.group(1) if (m := _VERSION.search(c.text)) else ""
+        version = _version(c)
         vars = {"n": num, "ref": c.ref, "version": f", version {version}" if version else ""}
         return [_line("source_memory", vars)]
     if c.kind == "code":

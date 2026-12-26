@@ -641,14 +641,21 @@ table by a computed name (a table function or a dictionary), so a statement read
 only by spelling its name, and only an escape in a quoted identifier spells it otherwise.
 The text is not lexed, so a quote or comment form that ClickHouse reads otherwise than a
 scan (a Unicode quote, a `$` inside a name) hides nothing.
-`knowledge.dedup_list`, and the list and a release or purge without its confirm of
-`knowledge.source.held`, refuse the same way where a class of the namespace is hidden from
-the request, as from an admin's read run through a bot or a trusted caller, or narrowed to
-an audience, that does not read it: their answers name documents' titles, and the held
-list the text around a value, and none is masked. A release or purge sent with its confirm
-is not refused this way. A 403 `field_class_not_granted` names the class and the grants
-that may lack it (the caller's, that of a bot or trusted caller the read runs through and
-that of the audience it is narrowed to), never which of them does.
+`knowledge.dedup_list`, the list and a release or purge without its confirm of
+`knowledge.source.held`, and a `sample` of `knowledge.links.audit` refuse the same way
+where a class of the namespace is hidden from the request, as from an admin's read run
+through a bot or a trusted caller, or narrowed to an audience, that does not read it:
+their answers name documents' titles, the held list the text around a value and a sample
+the text around a match, and none is masked. A release or purge sent with its confirm is
+not refused this way, nor are the audit's `status` and `label`, which answer no text. A
+403 `field_class_not_granted` names the class and the grants that may lack it (the
+caller's, that of a bot or trusted caller the read runs through and that of the audience
+it is narrowed to), never which of them does. Two answers name a document whose values
+they do not read: a legal hold's (each document target and each row of its document
+list) and an end of an audit sample stored in another namespace than the source's. Each
+gives the title as `masked` whole, beside the address, where a class is hidden from the
+request in the namespace that stores the document; a hold's answer is never refused for
+it.
 A read of a
 [tracker binding on Loom's store](../features/tracker/loom-store.md#who-reads-what)
 serves no item where a class is hidden from the request in a read namespace it reads, as
@@ -664,10 +671,11 @@ owner once read; the classes a grant lists come with the grant map. A read whose
 declarations, mirror owners, grants or item values cannot be read answers 503
 `field_classes_unavailable` (retry 5 s) and serves nothing. The answer of a write that is
 stored (a metadata update, a dataset approval, a draft decision, each corrections op but
-`knowledge.corrections.get`) is served instead with each text it would mask reading
-`masked` whole, and `degraded` names `field_classes_unread`, as a 503 would say the write
-failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverified`. Off
-a collection a role that cannot be read is no admin's: a caller whose check as an admin of
+`knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) is served
+instead with each text it would mask, and each document title of a hold, reading `masked`
+whole, and `degraded` names `field_classes_unread`, as a 503 would say the write failed. A
+live leg whose rows cannot be masked reads `unavailable: reach_unverified`. Off a
+collection a role that cannot be read is no admin's: a caller whose check as an admin of
 the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
 role by its grants cannot be read, read the classes the grant maps list and never every
 class, and a service account whose own grant cannot be read takes no role from its

@@ -13,7 +13,8 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app import evidence, runtime, tools
+from server.assistant.api.models import AskOptions
+from server.assistant.app import runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import ReplyBudget, bind_budget
@@ -23,7 +24,7 @@ from server.knowledge.store import documents
 from server.settings import settings
 from server.transport.next_render import continuation_places, mcp_listing, render_nexts
 from tests.fixtures.links.link_world import ORG, LinkWorld
-from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
+from tests.unit._assistant_script import Turn, citations_of, run_answer, tool_call, unlabelled
 
 NS = "pub"
 ISSUE, FIX = "issues/101.md", "changes/7.md"
@@ -178,6 +179,8 @@ def test_an_answer_that_walks_links_names_nothing_the_asker_cannot_read(
         ticket=runtime.Ticket(
             ORG, NS, "answer-token", 1, "viewer", AnswerSet(NS, (NS,)), reader_digest="reader"
         ),
+        # The unread citation stays in the one text the model writes.
+        options=AskOptions(citation_retry=False),
     )
 
     assert done.state is not None
@@ -233,6 +236,6 @@ def test_neither_a_graph_node_nor_a_read_of_the_graph_alone_verifies_a_citation(
         tools.Receipt("knowledge.get", alone, {"found": True, "source_uri": FIX}, "model_tool", 1),
     ]
 
-    cited = evidence.verify(f"[doc:{ISSUE}] [doc:{FIX}]", receipts)
+    cited = citations_of(f"[doc:{ISSUE}] [doc:{FIX}]", receipts)
 
     assert [(c.ref, c.verified) for c in cited] == [(ISSUE, True), (FIX, False)]

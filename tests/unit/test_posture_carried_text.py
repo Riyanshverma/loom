@@ -25,7 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
-from tests.unit._assistant_script import tool_call, unlabelled
+from tests.unit._assistant_script import passing_check, tool_call, unlabelled
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -1381,7 +1381,7 @@ async def test_an_assistant_answer_after_a_code_search_of_tracker_records_is_hel
         asked = [{"role": "user", "content": "Which code fixed issue 117585?"}]
         with customer.for_org(ORG, namespace="n"):
             async for _ in agent.run(
-                ORG, "n", token, "viewer", asked, state, reader_digest="reader"
+                ORG, "n", token, "viewer", asked, state, reader_digest="reader", check=passing_check
             ):
                 pass
         return state

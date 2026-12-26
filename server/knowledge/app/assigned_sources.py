@@ -802,11 +802,12 @@ async def _require_bound_over_mcp(request: _Request) -> None:
         held = await store.get_source(request.row.org, request.row.namespace, request.name)
     if _bound_on(held, request.config.profile_digest):
         return
+    # The MCP transport adds the `instead` text its own person-field check answers
+    # (`person_field_instead`).
     raise AuthInsufficientError(
         "knowledge.source.worker_assign with profile_digest is not callable on this MCP "
         "connection: the source was bound to another digest or removed while the call "
-        "waited. To change another field, send the digest the source is bound to now; a "
-        "person binds a new one over HTTP or with the CLI.",
+        "waited.",
         code="OP_NOT_ON_MCP",
         fields=["profile_digest"],
     )

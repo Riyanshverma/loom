@@ -616,13 +616,13 @@ class Tools:
         """A live request checked before it is sent (`_live_refusal`): the tool calls it
         counts and what the host adds as it sends it, or the record of its refusal. Refused
         unsent, it counts as one call, held by what it sent, as a refusal of the op is, so
-        only an identical resend repeats it."""
+        only an identical resend repeats it; `loom.assistant.recoverable` counts it once the
+        answer keeps its record (`agent._send_checked`)."""
         # Read once: the refusal and the deadline sent judge the same time left.
         left_ms = self._live_time_ms()
         if refusal := self._live_refusal(args, left_ms):
             self.seen[sent_key(record.op, args)] = Sent(record.call_id, key)
             self.calls_used += 1
-            metrics.record_assistant_recoverable(refusal.code)
             return _refused(record, "recoverable", refusal)
         # A page read of a stored result runs nothing upstream and takes no deadline.
         timing = {} if "handle" in args else {_LIVE_DEADLINE: _live_deadline_ms(left_ms)}

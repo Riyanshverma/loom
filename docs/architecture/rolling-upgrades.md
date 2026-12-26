@@ -22533,7 +22533,33 @@ in ClickHouse as before.
      that a stored length keeps its value until `MATERIALIZE COLUMN` and that a chunk
      inserted without naming the new column, before or after it, reads the words the split
      gives, and the mixed-version gate does not check this rule.
-926. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+926. **Assistant citation quotes and the correction turn** (no migration, nothing stored;
+     wire change). N's `assistant.ask` takes `citation_retry`, on by default, and
+     `require_quotes`, off by default; its chat route reads `loom.citation_retry` and
+     `loom.require_quotes` and runs the correction turn only when the request sets
+     `loom.citation_retry` to true. N's citations carry `quote`, and a stream with a
+     correction turn sends `loom.text_retry`, pinned at contract 1. N-1 names
+     `citation_retry` and `require_quotes` in `ignored_args` on `assistant.ask`, and
+     `loom.citation_retry` and `loom.require_quotes` in the chat route's `ignored_args`; it
+     runs no correction turn, never sends `loom.text_retry`, serves no `quote`, which a
+     client reads as `""`, and its instructions never teach the quote. It reads a quoted
+     memory or live marker as no citation, and a quoted doc marker as a citation of a
+     source or section the answer did not read, marked unverified. While both builds serve,
+     one request may get a correction turn on N and none on N-1, and its quotes are checked
+     on N alone. The Python and TypeScript SDKs send each option only when it is set, and
+     raise `NotAppliedError` when `require_quotes` was sent and the answer carries a doc,
+     memory or live citation without a quote, as every such citation N-1 serves is. An SDK
+     or a dashboard bundle a release behind sets no `loom.citation_retry`, so N's chat
+     route never sends it `loom.text_retry` and it reads N's stream as it did. The answer's
+     ledger facts `out_quote_checks`, `out_correction_turns` and `out_correction_ended` are
+     keys of the row's existing map, with no DDL, and a row an N-1 replica writes lacks
+     them; N exports `loom.assistant.quote_checks` and N-1 does not. No table holds a quote
+     or a correction turn, so erasure is unchanged and a rollback needs no step
+     ([assistant](assistant.md#rolling-upgrades)).
+     `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's side; the mixed-version gate does not check this rule.
+927. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new

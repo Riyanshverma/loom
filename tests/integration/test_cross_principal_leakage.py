@@ -25372,6 +25372,9 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     it reaches the ledger rows, read receipts or search traces of those reads. The
     duplicate list and the source's held items list mask no title: each refuses the admin's
     request for that person, and the admin's own duplicate list names both titles. A
+    sample of the links audit masks none either and refuses that request the same way,
+    and a legal hold's dry run names a document it would cover by its address, with its
+    title `masked`, to an agent of a bot that holds no grant. A
     trusted caller that holds no grant carries a fetch and a download for a person whose
     grant lists the class, on a server that trusts `gateway` (LOOM_TRUSTED_CALLERS): fails
     when the value reaches either answer or the fetch's records, or when a run whose
@@ -25531,6 +25534,12 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     assert all(value in d["title"] for d in cluster["docs"]), cluster
     held = _past_own_pace(base, admin, "knowledge.source.held", {**at, "name": NAME})
     assert held.status_code == 200, held.text[:300]
+    # The source's profile runs no extractor of the id, so the admin's own sample finds
+    # none (or waits for the link writers), and is not refused for the class.
+    sample = {**at, "action": "sample", "source": NAME, "extractor": "ticket_refs"}
+    own_sample = _past_own_pace(base, admin, "knowledge.links.audit", sample)
+    assert own_sample.status_code in (404, 503), own_sample.text[:300]
+    assert "field_class_not_granted" not in own_sample.text, own_sample.text[:300]
 
     viewer = person(org, [ns], "viewer", "jane")
     reader = person(org, [ns, other], "viewer", "reader")
@@ -25556,14 +25565,41 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     assert answers[4].status_code in (403, 404), answers[4].text[:300]
     for narrowed in answers[5:]:
         assert narrowed.json()["audience"] == "user:u1", narrowed.text[:300]
-    # The two reads that name titles and mask none refuse the admin's request for u1.
-    for op, body in (("knowledge.dedup_list", at), ("knowledge.source.held", {**at, "name": NAME})):
+    # The three reads that name titles and mask none refuse the admin's request for u1.
+    for op, body in (
+        ("knowledge.dedup_list", at),
+        ("knowledge.source.held", {**at, "name": NAME}),
+        ("knowledge.links.audit", sample),
+    ):
         for token, sent in ((admin, {**body, "audience": "user:u1"}), (admin_for_u1, body)):
             r = _past_own_pace(base, token, op, sent)
             assert r.status_code == 403, (op, r.text[:300])
             assert r.json()["detail"]["reason"] == "field_class_not_granted", (op, r.text[:300])
             assert value not in r.text.lower(), (op, r.text[:300])
             answers.append(r)
+
+    # A hold's dry run names the copy it would cover: by its title to the admin, and by
+    # its address alone to an agent of a bot, whose grants list no class. It stores no
+    # hold, so nothing is left to release.
+    copy = f"{uri}/copy-1"
+    hold = {
+        **at,
+        "dry_run": True,
+        "reason": "Matter 1",
+        "targets": [{"kind": "document", "value": copy}],
+    }
+    agent = str(
+        mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject=f"sa:helper{tag}:triage")
+    )
+    own_hold = _past_own_pace(base, admin, "knowledge.legal_hold.place", hold)
+    assert own_hold.status_code == 200, own_hold.text[:300]
+    assert value in own_hold.json()["hold"]["targets"][0]["title"], own_hold.text[:300]
+    through_bot = _past_own_pace(base, agent, "knowledge.legal_hold.place", hold)
+    assert through_bot.status_code == 200, through_bot.text[:300]
+    (target,) = through_bot.json()["hold"]["targets"]
+    assert (target["value"], target["title"]) == (copy, MASKED), through_bot.text[:300]
+    assert value not in through_bot.text.lower(), through_bot.text[:300]
+    answers.append(through_bot)
 
     def carried_for_u2() -> tuple[httpx.Response, httpx.Response] | None:
         """The fetch and the download `gateway`, which holds no grant, carries for u2,
@@ -25604,7 +25640,7 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
             params["ids"] = ids
         return list(ch_client.query(sql, parameters=params).result_rows)
 
-    # The served reads and the four refusals each leave a ledger row.
+    # The served reads and the six refusals each leave a ledger row.
     awaited = {r.headers["X-Request-Id"] for r in answers if r.status_code == 200}
     awaited |= {r.headers["X-Request-Id"] for r in answers[7:]}
 

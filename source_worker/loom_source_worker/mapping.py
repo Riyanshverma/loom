@@ -733,14 +733,23 @@ class Mapping(_Model):
             )
         if version.binding is None:
             return
-        if version.binding == "fetch":
-            bound = self.fetch.call()
-        elif self.listing is not None:
-            bound = self.listing.call()
-        else:
+        bound = self.version_call
+        if bound is None:
             raise ValueError("api_version: a mapping with no listing reads it in the fetch")
         if isinstance(bound, HttpCall) and bound.result != "json":
             raise ValueError("api_version: a path is read in its binding's JSON answer")
+
+    @property
+    def version_call(self) -> Call | None:
+        """The call whose answer reports the API version at its path: the fetch or the
+        listing its binding names. None for a version reported elsewhere or for none, and
+        for a binding to a listing the mapping lacks, which its validation refuses."""
+        version = self.api_version
+        if version is None or version.binding is None:
+            return None
+        if version.binding == "fetch":
+            return self.fetch.call()
+        return self.listing.call() if self.listing is not None else None
 
     @property
     def approved_api_version(self) -> str:

@@ -1,7 +1,7 @@
 """The record a finished assistant answer leaves, so its run can take a label: its text's
-hash, the namespaces it read, the memories and documents it cited that its reads verified,
-its audience and its asker (docs/architecture/assistant.md, "Answer feedback"). No text of
-the question or the answer is stored."""
+hash, the namespaces it read, the memories and documents it cited that its reads verified
+and it delivered, its audience and its asker (docs/architecture/assistant.md, "Answer
+feedback"). No text of the question or the answer is stored."""
 
 from __future__ import annotations
 
@@ -23,18 +23,23 @@ if TYPE_CHECKING:
 
 def finished_answer(ticket: Ticket, answer: Answer) -> FinishedAnswer:
     """What `answer`, run under `ticket`, leaves to record: its set's namespaces, home
-    first, its audience, and the citations its checks verified (`answer.citations`), so
-    it is built after them."""
+    first, its audience, and the citations its final text's check verified that it still
+    carries (`answer.citations`), read from the items that verified them
+    (`evidence.cited_items`), so it is built after that check and the outbound screen: a
+    withheld answer carries none, and a citation the screen left out or masked is not
+    recorded."""
     text = "".join(answer.text)
-    receipts = answer.state.receipts if answer.state else []
-    verified = {c.text for c in answer.citations if c.verified}
+    checked = answer.state.checked if answer.state else None
+    delivered = {c.text for c in answer.citations}
     return FinishedAnswer(
         org=ticket.org,
         home=ticket.namespace,
         run_id=answer.run_id,
         answer_sha256=answer_digest(text),
         namespaces_read=ticket.members,
-        citations=evidence.cited_items(text, receipts, home=ticket.namespace, verified=verified),
+        citations=evidence.cited_items(checked, home=ticket.namespace, delivered=delivered)
+        if checked
+        else (),
         audience=ticket.answer_set.audience,
     )
 

@@ -36,6 +36,13 @@
           }
         },
         {
+          "field": "citation_retry",
+          "body": {
+            "question": "x",
+            "citation_retry": true
+          }
+        },
+        {
           "field": "effort",
           "body": {
             "question": "x",
@@ -93,6 +100,13 @@
           }
         },
         {
+          "field": "require_quotes",
+          "body": {
+            "question": "x",
+            "require_quotes": true
+          }
+        },
+        {
           "field": "turn_key",
           "body": {
             "question": "x",
@@ -112,6 +126,7 @@
             "text": "x",
             "verified": true,
             "reason": "x",
+            "quote": "x",
             "ref": "x",
             "anchor": "x",
             "title": "x",

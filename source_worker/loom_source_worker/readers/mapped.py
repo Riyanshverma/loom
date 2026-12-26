@@ -1359,18 +1359,21 @@ def bound_reader(
 
 
 class MappedSite(ABC):
-    """The reader class of a mapped profile, `{"reader", "origin", "credential_file"?,
-    "mapping"}`, whose every call goes by its subclass's `kind`. `own_keys` are the
-    reader keys the subclass's profile takes beside `mapping`, which its `_admit` reads,
-    and `binder` the binder of one turn, whose calls go to the profile's origin with its
-    credential. A profile it does not admit raises `ValueError`. `transport`, `resolve`
-    and `sleep` are what each request is sent with, the origin's name resolved with and
-    a wait of the mapping's pacing waited with, on `clock`; `call_timeout_s` bounds each
-    call. One `spacing` paces every reader, session and live operation the class's
-    binders serve, across the turns the worker runs at once; each reader keeps it
-    through a share that counts its own turn's requests (`Spacing.share`). A replay
-    builds a class of its own, not `paced`: a recording answers each request at once,
-    so no request waits for the mapping's pacing."""
+    """The reader class of a mapped profile, `{"reader", "origin", "credential_file"? or
+    "credential"?, "mapping"}`, whose every call goes by its subclass's `kind`. Its
+    credential is a token read from `credential_file`, or one `client_credentials` mints
+    from the `credential` block, authenticated by a client secret (`client_secret`) or a
+    signed assertion (`private_key_jwt`). `own_keys` are the reader keys the subclass's
+    profile takes beside `mapping`, which its `_admit` reads, and `binder` the binder of
+    one turn, whose calls go to the profile's origin with its credential. A profile it
+    does not admit raises `ValueError`. `transport`, `resolve` and `sleep` are what each
+    request is sent with, the origin's name resolved with and a wait of the mapping's
+    pacing waited with, on `clock`; `call_timeout_s` bounds each call. One `spacing`
+    paces every reader, session and live operation the class's binders serve, across the
+    turns the worker runs at once; each reader keeps it through a share that counts its
+    own turn's requests (`Spacing.share`). A replay builds a class of its own, not
+    `paced`: a recording answers each request at once, so no request waits for the
+    mapping's pacing."""
 
     kind: ClassVar[Literal["tool", "http"]]
     own_keys: ClassVar[frozenset[str]] = frozenset()

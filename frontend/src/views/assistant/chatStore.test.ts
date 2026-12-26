@@ -18,6 +18,9 @@ import {
 } from "./chatStore";
 import { stepsOf } from "../../api/assistantChat";
 
+// Every ask's `loom` object asks for the correction turn, beside any set it sends.
+const RETRY = { citation_retry: true };
+
 describe("an answer's completion", () => {
   beforeEach(() => {
     resetChat(null);
@@ -378,26 +381,26 @@ describe("the namespaces an ask sends", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("sends no set while nothing is chosen, so the server reads the default set", async () => {
-    expect(await asked()).not.toHaveProperty("loom");
+    expect((await asked()).loom).toEqual(RETRY);
   });
 
   it("sends the choice for its home, and [] for the home alone", async () => {
     setChosen("team", ["docs-public"]);
-    expect((await asked()).loom).toEqual({ namespaces: ["docs-public"] });
+    expect((await asked()).loom).toEqual({ ...RETRY, namespaces: ["docs-public"] });
     setChosen("team", []);
-    expect((await asked()).loom).toEqual({ namespaces: [] });
+    expect((await asked()).loom).toEqual({ ...RETRY, namespaces: [] });
   });
 
   it("sends no set chosen for another home", async () => {
     setChosen("other", ["docs-public"]);
-    expect(await asked()).not.toHaveProperty("loom");
+    expect((await asked()).loom).toEqual(RETRY);
   });
 
   it("sends no set for an ask made where no Reads chip shows, whatever is chosen", async () => {
     setChosen("team", ["docs-public"]);
     ask("What is new?", "team", undefined, null, { defaultSet: true });
     await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
-    expect(bodies.at(-1)).not.toHaveProperty("loom");
+    expect(bodies.at(-1)?.loom).toEqual(RETRY);
     expect(useChat.getState().chosen).toEqual({ home: "team", names: ["docs-public"] });
   });
 

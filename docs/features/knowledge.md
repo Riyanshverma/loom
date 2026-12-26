@@ -1589,9 +1589,12 @@ data sets with their declared words and their capability ceiling, and when it ra
 null when no source here holds one. Its ceiling is judged for the source as the
 assignment would store it, its access included. `knowledge.source.worker_profiles`
 answers a `spec` for each profile from the same report, its ceiling judged for the
-source that stored it. The preview holds nothing between the two calls, so the
-assignment checks again. Against a server that does not know the operation the command
-prints "This server cannot preview; nothing was written." and exits 2.
+source that stored it. When the reports cannot be read, the preview fails, and
+`knowledge.source.worker_profiles` still lists every profile, each with a null `spec`,
+and the answer's `degraded` names `spec_unread`, so a failed read never hides an
+approval to revoke. The preview holds nothing between the two calls, so the assignment
+checks again. Against a server that does not know the operation the command prints
+"This server cannot preview; nothing was written." and exits 2.
 
 - An agent's source lives only in that agent's own namespace, and a source of any
   other worker subject only in a shared namespace; every reader of the namespace reads
@@ -3522,7 +3525,10 @@ and the admin labels each correct or incorrect. The labels' Wilson lower bound a
 Loom ships serves strong links until its labels put it below the floor; a rule of your
 own serves leads until its labels pass. A new version starts with no labels
 ([extractor audits](../architecture/links.md#extractor-audits),
-[auditing extractors](../guides/source-profiles.md#auditing-extractors)).
+[auditing extractors](../guides/source-profiles.md#auditing-extractors)). `sample` is
+refused with 403 `field_class_not_granted` to a request a
+[field class](../architecture/sharing.md#field-classes) of the namespace is hidden
+from.
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with

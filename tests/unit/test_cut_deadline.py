@@ -212,6 +212,8 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
         record = CallRecord("c1", "memory.search", {}, "model", "ok")
         prepared = Prepared(record, "loom_memory_search", "", "")
         await agent._dispatch_all(_Tools(), state, [prepared])  # type: ignore[arg-type]
+        # The run writes no text, which its check passes.
+        state.checked = await kw["check"]("")
         return
         yield {}
 

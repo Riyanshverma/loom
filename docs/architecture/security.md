@@ -5287,9 +5287,9 @@ The outbound screen (`server/knowledge/app/outbound_screen.py`, its matcher in
 audience out of an answer that reaches one. With `outbound_screen_enabled`, the
 assistant runtime holds every text frame of an answer whose audience reaches past its
 asker, screens the whole text with the searches and names it lists, every field of text
-or names its citations show, the names its coverage shows and its charts' titles, columns
-and values, and sends the screened answer or none. An answer for the asker alone is not
-held.
+or names its citations show, their quotes included, the names its coverage shows and its
+charts' titles, columns and values, and sends the screened answer or none. An answer for
+the asker alone is not held.
 
 - **Citations.** The screen reads every field of a citation but its addresses and those
   that hold no text a source or a person wrote: its kind and verdict, its dates, digests,

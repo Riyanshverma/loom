@@ -11,6 +11,7 @@ from server.assistant.domain.instructions import (
     SQL_INSTRUCTION,
     corpus_block,
 )
+from server.core.quotes import QUOTE_MAX_CHARS, QUOTE_MIN_CHARS
 from server.operations.registry import OPERATIONS_BY_NAME
 
 
@@ -60,3 +61,16 @@ def test_the_instruction_cites_a_decisions_quote_and_names_its_people_as_read() 
             'row gives them, and add "unconfirmed" when the basis is field or asserted; never '
             "infer either, from the quote's speaker or otherwise." in text
         )
+
+
+def test_the_instruction_says_how_a_citation_carries_a_quote() -> None:
+    """The bounds are the check's, and a quote stays on one line as the marker grammar
+    requires (`test_assistant_citations.test_a_marker_never_spans_lines`)."""
+    text = " ".join(INSTRUCTIONS.split())
+    assert (
+        'A doc, memory or live citation may end with | "<exact words>" before its closing '
+        "bracket, after any revision: words copied from a result you read, "
+        f"{QUOTE_MIN_CHARS} to {QUOTE_MAX_CHARS} characters on one line, with no line "
+        "breaks, double quotes or square brackets, as in "
+        '[doc:<source_uri> § <section> | "<quote>"].' in text
+    )

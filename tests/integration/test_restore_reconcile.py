@@ -5732,17 +5732,20 @@ async def test_a_postgres_restore_lists_an_erasure_abandoned_since_the_point_and
     assert await drill.named() == 0
 
 
-async def test_the_open_erasures_of_the_postgres_ledger_are_those_unfinished_or_abandoned_since_the_point_that_the_worker_resumes(
+async def test_the_postgres_ledger_lists_the_unended_erasures_the_worker_resumes_and_the_older_ones_apart(
     stores: Any,
 ) -> None:
-    """Of eight erasures of one org, the open ones of a ClickHouse restored to a point half
-    a second past a whole second are the unfinished one and those abandoned from that
-    whole second on that were requested within the days the recovery worker resumes,
-    oldest request first: a user's requested seven days before the run is among them. A
-    session's requested then and abandoned after the point is not, and the ledger's list
-    of the abandoned ones the worker no longer resumes answers it alone. A completed one
-    and one abandoned before that second are in neither, and `completed_since` answers
-    the one completed after."""
+    """Of twelve erasures of one org, the open ones of a ClickHouse restored to a point
+    half a second past a whole second are those with no terminal state and those
+    abandoned from that whole second on that were requested within the days the recovery
+    worker resumes, less a day, oldest request first: a user's requested two hours inside
+    88 days with no terminal state, a user's requested seven days before the run and
+    abandoned after the point, a session's requested two hours inside five days with no
+    terminal state. The ledger's other list answers the rest of them, oldest request
+    first: a user's requested two hours past 88 days and a session's two hours past five,
+    each with no terminal state, and a session's requested seven days before the run and
+    abandoned after the point. A completed one and one abandoned before that second are
+    in neither, and `completed_since` answers the one completed after."""
     from server.core import pg
     from server.erasure.store import pg_ledger
 
@@ -5791,18 +5794,38 @@ async def test_the_open_erasures_of_the_postgres_ledger_are_those_unfinished_or_
                 }
             )
             await pg_ledger.abandon(org, erasure_id, second + timedelta(seconds=5))
+        # Four with no terminal state, two hours either side of each bound of the open list.
+        margin = timedelta(hours=2)
+        bounds = {"a user's": ("user_id", "u2", 88), "a session's": ("session", session, 5)}
+        for whose, (scope_type, scope_value, days) in bounds.items():
+            for side, past in (("inside", -margin), ("past", margin)):
+                erasure_id = str(uuid.uuid4())
+                names[erasure_id] = f"{whose}, requested {side} {days} days, no terminal state"
+                await pg_ledger.record(
+                    {
+                        "org": org,
+                        "id": erasure_id,
+                        "scope_type": scope_type,
+                        "scope_value": scope_value,
+                        "requested_at": datetime.now(UTC) - timedelta(days=days) - past,
+                    }
+                )
 
         def named(entries: list[dict[str, Any]]) -> list[str]:
             return [names[str(e["id"])] for e in entries if e["org"] == org]
 
         assert named(await pg_ledger.still_open(point)) == [
+            "a user's, requested inside 88 days, no terminal state",
             "a user's, requested a week ago, abandoned after the point",
+            "a session's, requested inside 5 days, no terminal state",
             "abandoned after the point",
             "abandoned in the second of the point",
             "open",
         ]
-        assert named(await pg_ledger.abandoned_past_recovery(point)) == [
-            "a session's, requested a week ago, abandoned after the point"
+        assert named(await pg_ledger.past_recovery(point)) == [
+            "a user's, requested past 88 days, no terminal state",
+            "a session's, requested a week ago, abandoned after the point",
+            "a session's, requested past 5 days, no terminal state",
         ]
         assert named(await pg_ledger.completed_since(point)) == ["completed after the point"]
     finally:
@@ -5819,7 +5842,11 @@ async def test_a_clickhouse_restore_requeues_an_erasure_abandoned_since_the_poin
     pass on that row completes it: no row of the org holds the user's text and the
     Postgres row reads completed. A session erasure of the org abandoned after the point
     and requested seven days before the run is not requeued: ClickHouse holds no row of
-    it and its Postgres row reads abandoned."""
+    it and its Postgres row reads abandoned. Nor is a second session erasure of the org
+    with no terminal state, requested six days and two hours before the run: ClickHouse
+    holds no row of it and its Postgres row reads neither abandoned nor completed. The
+    run names both under its line of the erasures requested before the days the recovery
+    worker resumes."""
     from server.core import pg
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app.saga import RECOVERY_WORKER_ACTOR, begin_erasure
@@ -5852,6 +5879,19 @@ async def test_a_clickhouse_restore_requeues_an_erasure_abandoned_since_the_poin
         }
     )
     await pg_ledger.abandon(o.org, older, datetime.now(UTC))
+    # A second one with no terminal state, its ledger row alone: requested past the days
+    # the worker resumes a session erasure, and inside the seven after which ClickHouse's
+    # TTL drops a session's row.
+    unended = str(uuid.uuid4())
+    await pg_ledger.record(
+        {
+            "org": o.org,
+            "id": unended,
+            "scope_type": "session",
+            "scope_value": json.dumps({"namespace": "a", "session_id": "s2"}),
+            "requested_at": datetime.now(UTC) - timedelta(days=6, hours=2),
+        }
+    )
 
     async def marks(of: str = erasure_id) -> tuple[bool, bool]:
         """Whether the Postgres ledger row reads abandoned, and completed."""
@@ -5871,16 +5911,35 @@ async def test_a_clickhouse_restore_requeues_an_erasure_abandoned_since_the_poin
         ).result_rows
 
     assert await marks() == await marks(older) == (True, False)
+    assert await marks(unended) == (False, False)
     _ch_put_back(ch_client, o.org, backup)
     assert ledger_rows() == [] and _ch_text(ch_client, o.org, _SECRET) > 0
 
-    rc = await _reconcile_clickhouse(point, stores, o.org)
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            rc = await _reconcile_clickhouse(point, stores, o.org)
+    finally:
+        sys.stdout.write(said.getvalue())
     assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
     assert ledger_rows() == [("in_progress", RECOVERY_WORKER_ACTOR)]
     assert await marks() == (False, False)
     assert ledger_rows(older) == [] and await marks(older) == (True, False)
+    assert ledger_rows(unended) == [] and await marks(unended) == (False, False)
+    # The listing is the whole database's: the two are named after its line, in the
+    # block the next line of the listing ends.
+    _before, line, after = said.getvalue().partition(
+        "  erasures requested before the days the recovery worker resumes: "
+    )
+    assert line, said.getvalue()
+    named = after.partition("  redactions to run again: ")[0]
+    for erasure, session_id in ((older, "s1"), (unended, "s2")):
+        scope = json.dumps({"namespace": "a", "session_id": session_id})
+        assert f"    erasure {erasure}: org {o.org}, session {scope}\n" in named
     await pg.execute(
-        "DELETE FROM loom.erasure_ledger WHERE org = $1 AND id = $2", o.org, uuid.UUID(older)
+        "DELETE FROM loom.erasure_ledger WHERE org = $1 AND id = ANY($2::uuid[])",
+        o.org,
+        [uuid.UUID(older), uuid.UUID(unended)],
     )
 
     # The worker resumes a row whose last checkpoint is older than its threshold.

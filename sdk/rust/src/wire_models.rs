@@ -3148,11 +3148,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
             ("answer_chars", ""),
             ("charts", ""),
+            ("citation_retry", ""),
             ("effort", ""),
             ("history", ""),
             ("history_budget_chars", ""),
             ("include_per_item", ""),
             ("question", ""),
+            ("require_quotes", ""),
             ("turn_key", ""),
         ],
     ),
@@ -16561,6 +16563,8 @@ pub struct AssistantCitation {
     pub verified: bool,
     #[serde(default = "default_assistant_citation_reason")]
     pub reason: String,
+    #[serde(default = "default_assistant_citation_quote")]
+    pub quote: String,
     #[serde(rename = "ref", default = "default_assistant_citation_ref")]
     pub r#ref: String,
     #[serde(default = "default_assistant_citation_anchor")]
@@ -16964,6 +16968,18 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citation_retry: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub require_quotes: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -16983,6 +16999,8 @@ impl AssistantAskInput {
             namespaces: None,
             live: None,
             charts: None,
+            citation_retry: None,
+            require_quotes: None,
             include_per_item: None,
         }
     }
@@ -17052,6 +17070,14 @@ impl AssistantAskInput {
     }
     pub fn charts(mut self, charts: bool) -> Self {
         self.charts = Some(charts);
+        self
+    }
+    pub fn citation_retry(mut self, citation_retry: bool) -> Self {
+        self.citation_retry = Some(citation_retry);
+        self
+    }
+    pub fn require_quotes(mut self, require_quotes: bool) -> Self {
+        self.require_quotes = Some(require_quotes);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -166087,6 +166113,9 @@ fn default_assistant_citation_verified() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_assistant_citation_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_quote() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_assistant_citation_ref() -> String {

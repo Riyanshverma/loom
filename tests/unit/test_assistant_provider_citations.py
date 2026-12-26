@@ -2,8 +2,9 @@
 with citations enabled, and each citation span the provider returns is checked against
 the text of the result it points at before the answer shows it: a span that holds is a
 document citation through a marker Loom writes from the read, with the read text of the
-blocks it cites as its snippet; one that does not marks that citation unverified. Every other route, and every
-other read, sends what it sent before."""
+blocks it cites as its snippet and its quote, which `require_quotes` takes; one that does
+not marks that citation unverified. Every other route, and every other read, sends what it
+sent before."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from typing import Any
 import pytest
 from starlette.responses import JSONResponse, Response
 
-from server.assistant.app import agent, evidence
+from server.assistant.api.models import AskOptions
+from server.assistant.app import agent
 from server.assistant.app.search_results import (
     BLOCK_MAX_CHARS,
     BLOCK_MIN_CHARS,
@@ -28,7 +30,9 @@ from server.assistant.app.search_results import (
 )
 from server.assistant.app.tools import Receipt
 from server.assistant.domain.citation_fields import SNIPPET_CHARS
+from server.assistant.domain.corrections import REASON_TEXT
 from server.core.errors import AssistantUpstreamError
+from server.core.quotes import QUOTE_MAX_CHARS
 from server.llm import agent as models
 from server.llm import agent_http
 from server.llm.agent import CitationSpan, SearchResult, ToolCall, Turn
@@ -46,6 +50,9 @@ STREAMS: dict[str, list[dict[str, Any]]] = FIXTURE["streams"]
 REFUNDS = "[doc:kb://refunds.md § Policy]"
 SHIPPING = "[doc:kb://shipping.md § Delivery times]"
 NOT_QUOTED = "the cited text is not in what this answer read"
+# The model plays one turn: an answer whose span fails its check is kept as it is.
+NO_RETRY = AskOptions(citation_retry=False)
+REQUIRE_QUOTES = AskOptions(require_quotes=True)
 
 
 def _search_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
@@ -108,7 +115,8 @@ def test_a_span_that_holds_is_a_verified_document_citation_with_its_passage(
 def test_a_span_whose_text_its_result_does_not_hold_marks_its_citation_unverified(
     monkeypatch: pytest.MonkeyPatch, scenario: str, marked: str
 ) -> None:
-    answer, events = _answer(monkeypatch, STREAMS[scenario])
+    # No correction turn: the span's check is the answer's last.
+    answer, events = _answer(monkeypatch, STREAMS[scenario], options=NO_RETRY)
     assert _streamed(events).endswith(marked) and events[-1] == "[DONE]"
     (cited,) = _citations(events)["citations"]
     assert (cited["text"], cited["verified"], cited["reason"]) == (marked, False, NOT_QUOTED)
@@ -116,10 +124,53 @@ def test_a_span_whose_text_its_result_does_not_hold_marks_its_citation_unverifie
     assert answer.support == "unsupported"
 
 
+def test_a_correction_turn_drops_the_spans_of_the_text_it_voids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first text's span fails, so its marker gets a correction turn; the corrected
+    text's span for the same marker holds, and only that span judges it."""
+    turns = [script.Turn(frames=STREAMS["altered_text"]), script.Turn(frames=STREAMS["valid_span"])]
+    answer, events = script.run_answer(
+        monkeypatch,
+        "What is the refund policy?",
+        turns=turns,
+        tools_answer=_search_answer,
+        search_results=True,
+    )
+    objects = [e.get("object") for e in events if isinstance(e, dict)]
+    assert objects.count("loom.text_retry") == 1 and events[-1] == "[DONE]"
+    (cited,) = _citations(events)["citations"]
+    assert (cited["text"], cited["verified"]) == (REFUNDS, True)
+    assert answer.support == "supported"
+    assert len(answer.state.spans) == 1
+
+
+def test_under_require_quotes_a_span_that_holds_is_its_citations_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The marker a span writes carries no quote of its own: the read text the span cites
+    is its quote, so the answer needs no correction turn and keeps its citation."""
+    answer, events = _answer(monkeypatch, STREAMS["valid_span"], options=REQUIRE_QUOTES)
+    assert events[-1] == "[DONE]" and answer.state.corrections == 0
+    (cited,) = _citations(events)["citations"]
+    assert (cited["text"], cited["verified"]) == (REFUNDS, True)
+    assert cited["quote"] == " ".join(HITS[0]["content"].split())[:QUOTE_MAX_CHARS]
+    assert answer.state.quote_checks == {"found": 1}
+
+
+def test_under_require_quotes_a_span_that_fails_refuses_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    options = AskOptions(require_quotes=True, citation_retry=False)
+    answer, events = _answer(monkeypatch, STREAMS["altered_text"], options=options)
+    assert _error(events)["reason"] == "unverified_citation"
+    assert answer.state.quote_checks == {"not_found": 1}
+
+
 def test_a_span_that_names_no_result_of_its_request_adds_an_unverified_citation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    answer, events = _answer(monkeypatch, STREAMS["index_out_of_range"])
+    answer, events = _answer(monkeypatch, STREAMS["index_out_of_range"], options=NO_RETRY)
     assert "[doc:" not in _streamed(events)
     (cited,) = _citations(events)["citations"]
     assert (cited["text"], cited["verified"], cited["reason"]) == ("[doc:]", False, NOT_QUOTED)
@@ -244,9 +295,22 @@ def _receipts() -> list[Receipt]:
 def test_a_span_that_holds_gives_its_citation_its_blocks_read_text_as_its_snippet() -> None:
     refunds = documents("knowledge.search", {"results": HITS})[0][0]
     second = refunds.blocks[1]
-    (cited,) = evidence.verify(REFUNDS, _receipts(), [_span(refunds, second, 1, 2)])
+    (cited,) = script.citations_of(REFUNDS, _receipts(), [_span(refunds, second, 1, 2)])
     assert cited.verified and cited.snippet == " ".join(second.split())[:SNIPPET_CHARS]
+    assert cited.quote == " ".join(second.split())[:QUOTE_MAX_CHARS]
     assert not HITS[0]["content"].startswith(cited.snippet)
+
+
+def test_require_quotes_takes_a_held_span_as_the_quote_its_marker_lacks() -> None:
+    refunds = documents("knowledge.search", {"results": HITS})[0][0]
+    held = [_span(refunds, refunds.blocks[0])]
+    (spanned,) = script.citations_of(REFUNDS, _receipts(), held, require_quotes=True)
+    assert spanned.verified and spanned.quote
+    (bare,) = script.citations_of(REFUNDS, _receipts(), require_quotes=True)
+    assert (bare.verified, bare.reason) == (False, REASON_TEXT["quote_required"])
+    altered = [_span(refunds, refunds.blocks[0].replace("30 days", "60 days"))]
+    (failed,) = script.citations_of(REFUNDS, _receipts(), altered, require_quotes=True)
+    assert (failed.verified, failed.reason, failed.quote) == (False, NOT_QUOTED, "")
 
 
 def test_a_snippet_never_shows_words_the_provider_added_to_its_quote() -> None:
@@ -254,7 +318,7 @@ def test_a_snippet_never_shows_words_the_provider_added_to_its_quote() -> None:
     first = refunds.blocks[0]
     tagged = first.replace("unopened item", "unopened item <even when opened>", 1)
     assert tagged != first
-    (cited,) = evidence.verify(REFUNDS, _receipts(), [_span(refunds, tagged)])
+    (cited,) = script.citations_of(REFUNDS, _receipts(), [_span(refunds, tagged)])
     assert cited.verified and cited.snippet == " ".join(first.split())[:SNIPPET_CHARS]
     assert "even when opened" not in cited.snippet
 
@@ -268,13 +332,13 @@ def test_a_span_with_another_address_or_a_block_range_outside_its_result_fails(
 ) -> None:
     refunds = documents("knowledge.search", {"results": HITS})[0][0]
     span = CitationSpan(refunds, source, refunds.blocks[0], start, end)
-    (cited,) = evidence.verify(REFUNDS, _receipts(), [span])
+    (cited,) = script.citations_of(REFUNDS, _receipts(), [span])
     assert (cited.verified, cited.reason) == (False, NOT_QUOTED)
 
 
 def test_a_span_check_is_in_addition_to_the_marker_check() -> None:
     ghost = SearchResult("kb://gone.md", "Gone", ("Unread text.",), "[doc:kb://gone.md]")
-    (cited,) = evidence.verify(ghost.marker, _receipts(), [_span(ghost, "Unread text.")])
+    (cited,) = script.citations_of(ghost.marker, _receipts(), [_span(ghost, "Unread text.")])
     assert (cited.verified, cited.reason) == (False, "this answer did not read this source")
 
 

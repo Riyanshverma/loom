@@ -5,6 +5,7 @@ hash of a change that lets something run, release, the erasure mark and get's pa
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -13,7 +14,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import machines
+from server.auth import machines, reach
 from server.code.domain.index.repo_documents import address, repo_id
 from server.core.ch import sequential_reads_active
 from server.core.cursors import encode_bound_key
@@ -28,6 +29,7 @@ from server.core.errors import (
     ValidationError,
     error_class,
 )
+from server.core.field_classes import MASKED, Declaration, OrgClasses
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.identity.api.models import NamespaceRegisterInput
 from server.knowledge.api.models_legal_holds import (
@@ -39,7 +41,7 @@ from server.knowledge.api.models_legal_holds import (
     KnowledgeLegalHoldUpdateInput,
     WouldRun,
 )
-from server.knowledge.app import legal_holds
+from server.knowledge.app import field_masking, legal_holds
 from server.knowledge.domain.legal_holds import (
     HOLD_TARGETS_MIGRATION,
     LEGAL_HOLDS_MIGRATION,
@@ -48,11 +50,14 @@ from server.knowledge.domain.legal_holds import (
     target_key,
     would_run_sha256,
 )
+from server.observability import degradations
 from server.observability.event_args import bounded_error
 from server.settings import settings
 from server.transport._common import validation_errors, validation_note
+from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.legal_holds_fake import ADMIN, NS, ORG, PLACED, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
+from tests.unit.principals import acting_as, principal
 
 
 def _src(name: str) -> HoldTargetInput:
@@ -1013,6 +1018,191 @@ def test_target_titles(corpus: HoldsWorld) -> None:
     hold = release(dry_run=True).hold
     assert [t.title for t in hold.targets] == ["", "Acme MSA", ""]
     assert release("H-8", dry_run=True).hold.targets[0].title is None
+
+
+ONE, TWO = "doc://made-up/one", "doc://made-up/two"
+UNTITLED, ABSENT, ELSEWHERE = (
+    "doc://made-up/untitled",
+    "doc://made-up/absent",
+    "doc://made-up/three",
+)
+_H7 = {"org": ORG, "namespace": NS, "hold_id": "H-7"}
+
+
+def _place_body(**kw: Any) -> KnowledgeLegalHoldPlaceInput:
+    return KnowledgeLegalHoldPlaceInput(
+        org=ORG, namespace=NS, reason="Matter 2026-14", targets=[_doc(ONE)], **kw
+    )
+
+
+async def _hold_answers() -> dict[str, Any]:
+    """What each read and dry run of the hold ops answers for H-7, and a list over two
+    namespaces, as the wire carries them."""
+    answers = {
+        "get": await legal_holds.handle_knowledge_legal_hold_get(KnowledgeLegalHoldGetInput(**_H7)),
+        "documents": await legal_holds.handle_knowledge_legal_hold_get(
+            KnowledgeLegalHoldGetInput(**_H7, documents=True)
+        ),
+        "list": await legal_holds.handle_knowledge_legal_hold_list(
+            KnowledgeLegalHoldListInput(org=ORG, namespace=NS, namespaces=[NS, "other"])
+        ),
+        "place": await legal_holds.handle_knowledge_legal_hold_place(_place_body(dry_run=True)),
+        "update": await legal_holds.handle_knowledge_legal_hold_update(
+            KnowledgeLegalHoldUpdateInput(**_H7, reason="Matter 2026-15", dry_run=True)
+        ),
+        "release": await legal_holds.handle_knowledge_legal_hold_release(
+            KnowledgeLegalHoldReleaseInput(**_H7, dry_run=True)
+        ),
+    }
+    return {name: out.model_dump(mode="json") for name, out in answers.items()}
+
+
+def _target_titles(answer: dict[str, Any]) -> list[str | None]:
+    return [t["title"] for t in answer["hold"]["targets"]]
+
+
+async def test_a_hold_names_a_document_by_address_alone_where_a_field_class_is_hidden_from_the_request(
+    world: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an answer of a hold op (get, its document list, list, or a dry run of
+    place, update or release) names a document by its title for a request a field class
+    of the hold's namespace is hidden from: an admin under an audience, an agent of a bot,
+    a person whose call runs through a bot, or a person or a bot on a call a trusted
+    caller carries; or when it withholds an address, a target, a count or a state, the
+    title of a hold in a namespace that declares no class, or a title from the admin
+    alone; or reads an untitled document or a missing one as masked; or when a place
+    such a request stores names the title, or says the classes were not read."""
+    call, notes = "Call with ci@git.example", "Notes on ci@git.example"
+    world.source("a")
+    world.doc(ONE, title=call)
+    world.doc(TWO, "a", title=notes)
+    world.doc(UNTITLED)
+    world.seed(7, ("document", ONE), ("source", "a"), ("document", UNTITLED), ("document", ABSENT))
+    world.doc(ELSEWHERE, title="Plan of record", ns="other")
+    world.seed(3, ("document", ELSEWHERE), ns="other")
+    parties_world(monkeypatch, [Declaration(NS, "customer", "contact", "facet:a/customer")])
+
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    with acting_as(alone):
+        own = await _hold_answers()
+    for name in ("get", "documents", "update", "release"):
+        assert _target_titles(own[name]) == [call, "", "", None], name
+    assert _target_titles(own["place"]) == [call]
+    assert [_target_titles({"hold": h}) for h in own["list"]["holds"]] == [
+        [call, "", "", None],
+        ["Plan of record"],
+    ]
+    assert [(d["source_uri"], d["title"]) for d in own["documents"]["documents"]] == [
+        (ONE, call),
+        (TWO, notes),
+        (UNTITLED, ""),
+    ]
+    # Every other field of each answer is the admin's own: the addresses, the targets,
+    # `documents`, `coverage`, `deferred_deletions`, `waiting_erasures`, `conflicts`.
+    masked = json.loads(
+        json.dumps(own)
+        .replace(json.dumps(call), f'"{MASKED}"')
+        .replace(json.dumps(notes), f'"{MASKED}"')
+    )
+
+    # The first request is under an audience, which the gate refuses for a hold op before
+    # its handler; the handler answers it as the others.
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.legal_hold.get", org=ORG, namespace=NS
+    )
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound):
+            seen = await _hold_answers()
+        assert "ci@git.example" not in json.dumps(seen)
+        assert _target_titles(seen["get"]) == [MASKED, "", "", None]
+        # A list decides each hold by its own namespace: `other` declares no class.
+        assert [_target_titles({"hold": h}) for h in seen["list"]["holds"]] == [
+            [MASKED, "", "", None],
+            ["Plan of record"],
+        ]
+        assert [(d["title"], d["target"]) for d in seen["documents"]["documents"]] == [
+            (MASKED, f"document:{ONE}"),
+            (MASKED, "source:a"),
+            ("", f"document:{UNTITLED}"),
+        ]
+        assert seen == masked
+    assert world.writes == []
+
+    # A place stored for the first request that runs through a bot answers as its dry run
+    # does. The classes were read, so `degraded` names nothing.
+    auth, bound = next((a, b) for a, b in requests if b.bot)
+    degradations.begin()
+    with acting_as(auth), reach.bound(bound):
+        stored = await legal_holds.handle_knowledge_legal_hold_place(_place_body())
+    assert (stored.placed, stored.hold.hold_id) == (True, "H-8")
+    assert [(t.value, t.title) for t in stored.hold.targets] == [(ONE, MASKED)]
+    assert "ci@git.example" not in stored.model_dump_json()
+    assert [(w["hold_no"], w["state"]) for w in world.writes] == [(8, "active")]
+    assert not any("field_classes_unread" in note for note in degradations.current())
+
+
+async def test_a_stored_hold_answers_with_its_titles_masked_when_the_classes_cannot_be_read(
+    world: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read or a dry run of a hold answers while the field classes of its
+    namespace cannot be read; or when a place, an update or a release that stored its
+    change is refused for them, names a document's title, or leaves `degraded` without
+    `field_classes_unread`."""
+    world.doc(ONE, title="Call with ci@git.example")
+    world.seed(7, ("document", ONE))
+
+    async def unread(org: str) -> OrgClasses:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    for handler, body in (
+        (legal_holds.handle_knowledge_legal_hold_get, KnowledgeLegalHoldGetInput(**_H7)),
+        (
+            legal_holds.handle_knowledge_legal_hold_list,
+            KnowledgeLegalHoldListInput(org=ORG, namespace=NS),
+        ),
+        (legal_holds.handle_knowledge_legal_hold_place, _place_body(dry_run=True)),
+        (
+            legal_holds.handle_knowledge_legal_hold_update,
+            KnowledgeLegalHoldUpdateInput(**_H7, reason="Matter 2026-15", dry_run=True),
+        ),
+        (
+            legal_holds.handle_knowledge_legal_hold_release,
+            KnowledgeLegalHoldReleaseInput(**_H7, dry_run=True),
+        ),
+    ):
+        with pytest.raises(field_masking.FieldClassesUnavailable):
+            await handler(body)
+    assert world.writes == []
+    assert not any("field_classes_unread" in note for note in degradations.current())
+
+    out = await legal_holds.handle_knowledge_legal_hold_place(_place_body())
+
+    assert (out.placed, out.hold.hold_id) == (True, "H-8")
+    assert [(t.value, t.title) for t in out.hold.targets] == [(ONE, MASKED)]
+    assert "ci@git.example" not in out.model_dump_json()
+    assert [(w["hold_no"], w["state"]) for w in world.writes] == [(8, "active")]
+    assert any("field_classes_unread" in note for note in degradations.current())
+
+    # An update and a release that stored their change answer as the place does; each
+    # starts from an empty note list, so the note it reads is its own.
+    degradations.begin()
+    changed = await legal_holds.handle_knowledge_legal_hold_update(
+        KnowledgeLegalHoldUpdateInput(**_H7, reason="Matter 2026-15")
+    )
+    assert changed.changed and [t.title for t in changed.hold.targets] == [MASKED]
+    assert any("field_classes_unread" in note for note in degradations.current())
+    degradations.begin()
+    released = await legal_holds.handle_knowledge_legal_hold_release(
+        KnowledgeLegalHoldReleaseInput(**_H7)
+    )
+    assert released.released and [t.title for t in released.hold.targets] == [MASKED]
+    assert any("field_classes_unread" in note for note in degradations.current())
+    assert [(w["hold_no"], w["state"]) for w in world.writes] == [
+        (8, "active"),
+        (7, "active"),
+        (7, "released"),
+    ]
 
 
 def test_a_marked_hold_is_released_scrubbed(corpus: HoldsWorld) -> None:

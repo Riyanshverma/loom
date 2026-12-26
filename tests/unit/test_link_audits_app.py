@@ -37,7 +37,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import reach
+from server.auth import authz, field_access, reach
+from server.auth.context import process_caller
 from server.core import ch_params, label_scope, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
@@ -47,13 +48,15 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.field_classes import MASKED, Declaration
 from server.core.label_scope import LabelScope
 from server.core.naming import is_reserved_name
 from server.identity.domain import relations
-from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput
+from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput, LinkAuditEnd
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, SourceExtractor
 from server.knowledge.app import (
     copy_freshness,
+    field_masking,
     item_links_read,
     item_links_write,
     link_audits,
@@ -77,6 +80,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import link_audits as store
+from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
@@ -86,6 +90,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
+from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, over_http, principal
 
@@ -1097,6 +1102,240 @@ async def test_only_a_person_over_http_samples_or_labels(world: World) -> None:
     [shown] = (await link_audits.handle_knowledge_links_audit(sample)).samples
     labelled = await link_audits.handle_knowledge_links_audit(label)
     assert shown.sample_id == "00000000000000a1" and labelled.correct == 1
+
+
+def _reads(world: World) -> list[int]:
+    """How many reads and writes of each kind the world has recorded."""
+    kinds = (
+        world.starts_reads,
+        world.candidate_calls,
+        world.head_owners,
+        world.read_owners,
+        world.inserted,
+        world.noted,
+    )
+    return [len(kind) for kind in kinds]
+
+
+async def test_a_sample_is_refused_where_a_field_class_is_hidden_from_the_request(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sample reads the source, a link or an owner's text, or names a title,
+    for a request a field class of the namespace is hidden from: an admin under an
+    audience, or a person whose call runs through a bot or a trusted caller; or when the
+    refusal names a value or a party of the request, differs for a source the namespace
+    does not hold, or comes before the person check of an agent of a bot or of a bot a
+    trusted caller carries; or when status, a label or the admin alone is refused for
+    the class; or when a sample reads anything while the classes cannot be read."""
+    title = "Call with ci@git.example"
+    world.docs = {A: _doc(A, title, "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.starts = [A]
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+    parties_world(monkeypatch, [Declaration(NS, "customer", "contact", "facet:tickets/customer")])
+    sample = _input(action="sample")
+    missing = _input(action="sample", source="board")
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.links.audit", org=ORG, namespace=NS
+    )
+    named = ("ci@git.example", "helper", "group:g", "u1", "gateway")
+    for auth, bound in requests:
+        reason = "person_only" if process_caller(auth) else "field_class_not_granted"
+        with acting_as(auth), reach.bound(bound), over_http():
+            for call in (sample, missing):
+                with pytest.raises(AuthInsufficientError) as refused:
+                    await link_audits.handle_knowledge_links_audit(call)
+                assert refused.value.extra["reason"] == reason
+                if reason == "field_class_not_granted":
+                    assert not any(word in refused.value.message for word in named)
+            status = await link_audits.handle_knowledge_links_audit(_input())
+        assert (status.version, status.labels) == (2, 0)
+    # Refused before the source is read: no sample is drawn, no arm moves and no read
+    # receipt is noted.
+    assert _reads(world) == [0, 0, 0, 0, 0, 0]
+    assert link_audits._arms.get((ORG, NS, ASSERTER)) is None
+
+    [shown] = (await link_audits.handle_knowledge_links_audit(sample)).samples
+    assert (shown.sample_id, shown.owner.title) == ("00000000000000a1", title)
+    person, bound = next((a, b) for a, b in requests if not process_caller(a))
+    label = _input(action="label", sample_id=shown.sample_id, label="correct")
+    with acting_as(person), reach.bound(bound), over_http():
+        labelled = await link_audits.handle_knowledge_links_audit(label)
+    assert labelled.correct == 1
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    before = _reads(world)
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await link_audits.handle_knowledge_links_audit(sample)
+    assert _reads(world) == before
+    assert (await link_audits.handle_knowledge_links_audit(_input())).correct == 1
+
+
+async def test_an_end_stored_where_a_field_class_is_hidden_reads_its_title_masked(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a served sample names by its title an end stored in a namespace where a
+    field class is hidden from the request, or withholds that end's address, namespace
+    or state, the owner's title, the span, or the end's title from the admin alone; or
+    when a sample is served while the classes of its ends cannot be read, or such a call
+    loses the sample it drew."""
+    contract = "Contract of ci@git.example"
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.starts = [A]
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+
+    async def resolve(
+        scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
+    ) -> tuple[dict[str, Resolved], dict[Any, Any]]:
+        """The link's `to` end as stored in `ops`, every other end in the namespace."""
+        found = {
+            k: Resolved(e.address, "ops", "ops", e.address, "live", title=contract)
+            if e.address == TARGET
+            else Resolved(e.address, NS, NS, e.address, "live", title=e.address)
+            for k, e in ends.items()
+        }
+        return found, {}
+
+    monkeypatch.setattr(item_links_read, "resolve", resolve)
+    # `ops` alone declares a class, so no sample of the namespace is refused.
+    parties_world(monkeypatch, [Declaration("ops", "customer", "contact", "facet:board/customer")])
+    sample = _input(action="sample")
+
+    async def grants_unread(org: str, namespace: str) -> Any:
+        raise ConnectionError("down")
+
+    with monkeypatch.context() as unread:
+        unread.setattr(field_access, "held", grants_unread)
+        with pytest.raises(field_masking.FieldClassesUnavailable):
+            await link_audits.handle_knowledge_links_audit(sample)
+    # The draw is stored and nothing of it was shown: the next call answers the sample.
+    assert [(r["sample_id"], r["label"]) for r in world.rows.values()] == [
+        ("00000000000000a1", "unlabelled")
+    ]
+    assert world.noted == [] and world.retained == []
+
+    [alone] = (await link_audits.handle_knowledge_links_audit(sample)).samples
+    assert (alone.sample_id, alone.to.title) == ("00000000000000a1", contract)
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.links.audit", org=ORG, namespace=NS
+    )
+    people = [(auth, bound) for auth, bound in requests if not process_caller(auth)]
+    assert len(people) >= 2
+    for auth, bound in people:
+        with acting_as(auth), reach.bound(bound), over_http():
+            [shown] = (await link_audits.handle_knowledge_links_audit(sample)).samples
+        assert shown.sample_id == alone.sample_id
+        assert (shown.owner, shown.span, shown.from_) == (alone.owner, alone.span, alone.from_)
+        assert (shown.owner.title, shown.span.text) == ("Login fails", "OPS-7")
+        assert (shown.to.title, shown.to.address, shown.to.namespace, shown.to.state) == (
+            MASKED,
+            TARGET,
+            "ops",
+            "live",
+        )
+        assert "ci@git.example" not in shown.to.model_dump_json()
+
+
+async def test_an_end_is_masked_by_where_it_is_stored_for_the_admin_alone_too_and_only_when_titled(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a served sample names by its title an end stored in a mirror whose
+    namespace declares a field class hidden from the request, or shows the mirror's name
+    for it; when it names an end by its title to the admin alone whose own grants list no
+    class where the end is stored, or withholds the owner's title or the span from that
+    admin; or when an untitled end stored where a class is hidden reads as masked."""
+    contract = "Contract of ci@git.example"
+    mirror = "acl-" + "1e" * 12
+    eight, nine = "https://tracker.example.com/OPS/8", "https://tracker.example.com/OPS/9"
+    world.docs = {
+        A: _doc(A, "Login fails", "Blocked by OPS-7."),
+        B: _doc(B, "Export stalls", "See OPS-8."),
+        C: _doc(C, "Sync lags", "See OPS-9."),
+    }
+    world.candidates = [
+        _link(A, sample_id="00000000000000a1"),
+        _link(B, eight, "00000000000000b1"),
+        _link(C, nine, "00000000000000c1"),
+    ]
+    stored = {
+        # A copy in a mirror of `legal`, which its node shows.
+        TARGET: Resolved(
+            TARGET, mirror, "legal", mirror_uri(TARGET, OTHER_MIRRORED_ID), "live", title=contract
+        ),
+        eight: Resolved(eight, "ops", "ops", eight, "live", title=contract),
+        nine: Resolved(nine, "ops", "ops", nine, "live"),
+    }
+
+    async def resolve(
+        scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
+    ) -> tuple[dict[str, Resolved], dict[Any, Any]]:
+        """Each link's `to` end as `stored` has it, every other end in the namespace."""
+        found = {
+            k: stored.get(e.address)
+            or Resolved(e.address, NS, NS, e.address, "live", title=e.address)
+            for k, e in ends.items()
+        }
+        return found, {}
+
+    async def owners_of(keys: Any, **_: Any) -> dict[tuple[str, str], str]:
+        return {k: "legal" for k in keys if k == (ORG, mirror)}
+
+    async def admin_of_the_source_alone(org: str, namespace: str, role: Role) -> bool:
+        return namespace == NS
+
+    def to_ends(answer: Any) -> dict[str, LinkAuditEnd]:
+        return {s.owner.address: s.to for s in answer.samples}
+
+    def rest(answer: Any) -> list[tuple[Any, ...]]:
+        return [(s.sample_id, s.owner, s.span, s.from_) for s in answer.samples]
+
+    monkeypatch.setattr(item_links_read, "resolve", resolve)
+    monkeypatch.setattr(mirrors_store, "owners_of", owners_of)
+    # `ops` and `legal` declare a class and the source's namespace none, so no sample of
+    # it is refused.
+    parties_world(
+        monkeypatch,
+        [
+            Declaration("ops", "customer", "contact", "facet:board/customer"),
+            Declaration("legal", "customer", "contact", "facet:contracts/customer"),
+        ],
+    )
+    sample = _input(action="sample", count=3)
+    whole = {
+        A: LinkAuditEnd(address=TARGET, title=contract, namespace="legal", state="live"),
+        B: LinkAuditEnd(address=eight, title=contract, namespace="ops", state="live"),
+        C: LinkAuditEnd(address=nine, title="", namespace="ops", state="live"),
+    }
+    masked = {
+        A: whole[A].model_copy(update={"title": MASKED}),
+        B: whole[B].model_copy(update={"title": MASKED}),
+        C: whole[C],
+    }
+    alone = await link_audits.handle_knowledge_links_audit(sample)
+    assert to_ends(alone) == whole
+    assert {s.owner.address: (s.owner.title, s.span and s.span.text) for s in alone.samples} == {
+        A: ("Login fails", "OPS-7"),
+        B: ("Export stalls", "OPS-8"),
+        C: ("Sync lags", "OPS-9"),
+    }
+    # The admin alone, an admin of the source's namespace only: the grants it holds
+    # where the ends are stored list no class.
+    with monkeypatch.context() as own:
+        own.setattr(authz, "row_reach", admin_of_the_source_alone)
+        narrower = await link_audits.handle_knowledge_links_audit(sample)
+    assert to_ends(narrower) == masked and rest(narrower) == rest(alone)
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.links.audit", org=ORG, namespace=NS
+    )
+    people = [(auth, bound) for auth, bound in requests if not process_caller(auth)]
+    assert len(people) >= 2
+    for auth, bound in people:
+        with acting_as(auth), reach.bound(bound), over_http():
+            seen = await link_audits.handle_knowledge_links_audit(sample)
+        assert to_ends(seen) == masked and rest(seen) == rest(alone)
+        assert "ci@git.example" not in seen.model_dump_json()
 
 
 async def test_the_arms_keep_the_hour_of_the_first_draw(

@@ -3,7 +3,9 @@ and `run_answer`, which streams an answer through the runtime as the chat route 
 returns the events its client reads; `whole_response` is the chat route's whole response
 for such an answer. A turn can replay a provider stream with citations through the
 route's own parser, against the search results the answer's request sent. `tool_call`
-makes one call through an answer's tools without the loop around it."""
+makes one call through an answer's tools without the loop around it. `citations_of`
+checks a text's citations as the answer's check does, and `passing_check` is the check of
+a test that runs `agent.run` itself."""
 
 from __future__ import annotations
 
@@ -29,8 +31,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
-from server.assistant.app import routes, runtime, tools
+from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantCitation, AssistantMessage
+from server.assistant.app import evidence, routes, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth import audience_label, reach
 from server.core.errors import LoomServerError
@@ -90,7 +92,8 @@ class Turn:
 
 
 class ScriptedModel:
-    """A `server.llm.agent.AgentModel` that plays its turns in order, one per request."""
+    """A `server.llm.agent.AgentModel` that plays its turns in order, one per request; a
+    request past its last turn fails the test."""
 
     def __init__(self, turns: Sequence[Turn | str]) -> None:
         self.turns = [Turn(text=t) if isinstance(t, str) else t for t in turns]
@@ -108,6 +111,10 @@ class ScriptedModel:
         del max_tokens
         self.requests.append(messages)
         self.offered.append([t["function"]["name"] for t in tools])
+        # Not an IndexError: the model turn reads that as a frame its route cannot read,
+        # which a correction turn survives, so an unplanned turn would pass unseen.
+        if len(self.requests) > len(self.turns):
+            raise AssertionError(f"no scripted turn {len(self.requests)}")
         step = self.turns[len(self.requests) - 1]
         if step.stall:
             await asyncio.sleep(step.stall)
@@ -140,6 +147,24 @@ class ScriptedModel:
             return
         turn.text, turn.stop = step.text, "stop"
         yield step.text
+
+
+def citations_of(
+    text: str,
+    receipts: Sequence[tools.Receipt],
+    spans: Sequence[model.CitationSpan] = (),
+    *,
+    require_quotes: bool = False,
+) -> list[AssistantCitation]:
+    """`text`'s citations as the answer's check marks them against `receipts` and the
+    provider citation `spans`."""
+    checked = evidence.check(text, receipts, spans, unknown_names=[], require_quotes=require_quotes)
+    return checked.citations
+
+
+async def passing_check(_text: str) -> evidence.Checked:
+    """A check every text passes."""
+    return evidence.Checked(citations=[], failures=[], unknown_names=[], receipts=())
 
 
 def _no_results(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:

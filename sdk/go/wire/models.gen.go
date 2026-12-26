@@ -632,6 +632,8 @@ type AssistantAskInput struct {
 	Namespaces         Optional[[]string]  `json:"namespaces,omitempty"`
 	Live               Optional[bool]      `json:"live,omitempty"`
 	Charts             *bool               `json:"charts,omitempty"`
+	CitationRetry      *bool               `json:"citation_retry,omitempty"`
+	RequireQuotes      *bool               `json:"require_quotes,omitempty"`
 	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -681,6 +683,7 @@ type AssistantCitation struct {
 	Text            string                               `json:"text"`
 	Verified        *bool                                `json:"verified,omitempty"`
 	Reason          *string                              `json:"reason,omitempty"`
+	Quote           *string                              `json:"quote,omitempty"`
 	Ref             *string                              `json:"ref,omitempty"`
 	Anchor          *string                              `json:"anchor,omitempty"`
 	Title           *string                              `json:"title,omitempty"`

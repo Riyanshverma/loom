@@ -5,12 +5,19 @@ the caller, when the answer ends. An answer that began is never resent: asking a
 is a new answer, with its own spend. `namespaces` names more namespaces for the answer to
 read beside its own, `audience` the reader it is written for: the answer reads only
 what that reader may also read, `live=False` runs no live operation, and `charts=False`
-offers the answer no chart.
+offers the answer no chart. `citation_retry=True` gives a citation or name that fails
+its check one correction turn, which voids the text yielded so far: `progress=True`
+yields an `AssistantTextRetry` there, and the answer's text holds only what follows.
+`require_quotes=True` refuses an answer whose doc, memory or live citation carries no
+verified quote.
 
-    async for event in agent.assistant.stream("When are deploys frozen?"):
+    question = "When are deploys frozen?"
+    async for event in agent.assistant.stream(question, citation_retry=True, progress=True):
         if isinstance(event, AssistantText):
             print(event.text, end="")
-        else:  # the AssistantAnswer, last
+        elif isinstance(event, AssistantTextRetry):  # the text so far is void
+            print()
+        elif isinstance(event, AssistantAnswer):  # last
             print(event.support, [c.text for c in event.citations if c.verified])
 
 The answer's `completion` says how it ran: its cost (None when unknown, never 0 for
@@ -43,6 +50,9 @@ DEFAULT_READ_TIMEOUT_S = 300.0
 _APPLIED = {"namespaces": "namespaces_read", "audience": "audience", "live": "live"}
 # What the answer's last event echoes of what it read.
 _ECHO = ("namespaces_read", "namespaces_unread_count", "audience", "live")
+# The citation kinds that carry a quote: under `require_quotes`, one of them without a
+# quote shows the server did not apply the option.
+_QUOTED_KINDS = frozenset({"doc", "memory", "live"})
 FEEDBACK_ROUTE = "/v1/assistant.feedback.submit"
 
 
@@ -70,7 +80,9 @@ class AssistantCitation:
     operation's title when the answer offered it (`operation_title`), the digest of the
     operation and its bound parameters (`parameter_digest`), when the rows were read
     (`fetched_at`), how many its reply carried (`row_count`), the live `source` it ran on
-    and whether it answered every row (`complete`).
+    and whether it answered every row (`complete`). A `doc`, `memory` or `live` citation
+    may end with a `quote`, as written; a verified one's quote is in the text of the item
+    it matched.
     Each is empty where the read carried none, and from an older server.
 
     A verified citation of a decision carries `decision`, the server's dict: `origin`,
@@ -116,6 +128,7 @@ class AssistantCitation:
     fetched_at: str = ""
     row_count: int | None = None
     decision: dict[str, Any] | None = field(default=None, hash=False)
+    quote: str = ""
 
 
 @dataclass(frozen=True)
@@ -436,6 +449,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         fetched_at=str(c.get("fetched_at") or ""),
         row_count=rows if isinstance(rows, int) and not isinstance(rows, bool) else None,
         decision=decision if isinstance(decision, dict) else None,
+        quote=text("quote"),
     )
 
 
@@ -582,9 +596,12 @@ def _options(
     audience: str | None,
     live: bool | None,
     charts: bool | None,
+    citation_retry: bool,
+    require_quotes: bool,
 ) -> dict[str, Any]:
     """The answer's options the request sets, and the audience it is read for, for its
-    `loom` object. Charts are on by default, so only `charts=False` is sent."""
+    `loom` object. Charts are on by default, so only `charts=False` is sent, and the two
+    citation options are off by default, so each is sent only when set."""
     named = {
         "answer_chars": answer_chars,
         "turn_key": turn_key,
@@ -594,6 +611,8 @@ def _options(
         "audience": audience or None,
         "live": live,
         "charts": False if charts is False else None,
+        "citation_retry": citation_retry or None,
+        "require_quotes": require_quotes or None,
     }
     return {k: v for k, v in named.items() if v is not None}
 
@@ -635,6 +654,8 @@ class AssistantClient:
         audience: str | None = None,
         live: bool | None = None,
         charts: bool | None = None,
+        citation_retry: bool = False,
+        require_quotes: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -663,11 +684,15 @@ class AssistantClient:
         too. It goes in the `X-Loom-Audience` header as well as the body, so it must be
         printable ASCII: for a person whose address is not, send `user:<handle>`.
         `live=False` runs no live operation, and `charts=False` offers the answer no chart
-        (`AssistantAnswer.charts`). A refusal before the answer starts raises its typed
-        error; a failure once it has started (The native assistant failing, the answer
-        limit) raises the same way, after the text written so far. A server that did not
-        apply `namespaces`, `audience` or `live` raises `NotAppliedError` once the answer
-        ends, in place of the answer.
+        (`AssistantAnswer.charts`). `citation_retry=True` gives a citation or name that
+        fails its check one correction turn, which voids the text so far
+        (`AssistantTextRetry` below). `require_quotes=True` refuses an answer whose
+        doc, memory or live citation carries no verified quote. A refusal before the answer
+        starts raises its typed error; a failure once it has started (The native assistant
+        failing, the answer limit) raises the same way, after the text written so far. A
+        server that did not apply `namespaces`, `audience`, `live` or `require_quotes` (a
+        doc, memory or live citation without a quote) raises `NotAppliedError` once the
+        answer ends, in place of the answer.
 
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
@@ -683,7 +708,16 @@ class AssistantClient:
         `text` holds only the text written after the last retry."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
         options = _options(
-            answer_chars, turn_key, history_budget_chars, effort, namespaces, audience, live, charts
+            answer_chars,
+            turn_key,
+            history_budget_chars,
+            effort,
+            namespaces,
+            audience,
+            live,
+            charts,
+            citation_retry,
+            require_quotes,
         )
         if options:
             body["loom"] = options
@@ -725,7 +759,12 @@ class AssistantClient:
             raise _cut_off("the stream ended before the answer began", rid)
         if not complete:
             raise _cut_off("the stream ended before completion", rid)
-        if missing := missing_fields(_APPLIED, options, reading.echo):
+        missing = missing_fields(_APPLIED, options, reading.echo)
+        if require_quotes and any(
+            c.kind in _QUOTED_KINDS and not c.quote for c in reading.citations
+        ):
+            missing.append("require_quotes")
+        if missing:
             unapplied = not_applied_error(ASSISTANT_ROUTE, missing, stored=False)
             unapplied.request_id = rid
             raise unapplied
@@ -745,6 +784,8 @@ class AssistantClient:
         audience: str | None = None,
         live: bool | None = None,
         charts: bool | None = None,
+        citation_retry: bool = False,
+        require_quotes: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -763,6 +804,8 @@ class AssistantClient:
             audience=audience,
             live=live,
             charts=charts,
+            citation_retry=citation_retry,
+            require_quotes=require_quotes,
             read_timeout_s=read_timeout_s,
             request_id=request_id,
             on_behalf_of=on_behalf_of,

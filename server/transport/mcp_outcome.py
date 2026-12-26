@@ -36,6 +36,7 @@ from server.transport.lean_results import (
 )
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
+from server.transport.mcp_op import person_field_instead
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
 from server.transport.next_render import (
@@ -603,16 +604,28 @@ def _handler_failed(
     """The handler raised. A 4xx refusal (LOCKED, PINNED,
     a task state, BLACKLISTED, NOT_FOUND, 429 — not 401) is an `isError`
     result carrying its structured body, recorded under its own code; a call its `next`
-    names is rendered for the connection's `listing`, as a reply's is. A 401 or a 5xx
-    the server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
-    HTTPException whose detail has a code) stays a JSON-RPC error that carries
-    HTTP's body and is recorded under its code. An unexpected exception is
+    names is rendered for the connection's `listing`, as a reply's is, and an
+    OP_NOT_ON_MCP refusal of a field only a person may give, by an op that declares such
+    fields, says what to do instead as the transport's own check of it does
+    (`person_field_instead`), unless it names its own. A 401 or a 5xx the server named (a
+    LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an HTTPException whose
+    detail has a code) stays a JSON-RPC error that carries HTTP's body and is recorded
+    under its code. An unexpected exception is
     logged with its traceback and returns guidance tied to the request id."""
     from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
     refused = refusal_body(e)
+    if (
+        refused is not None
+        and refused["code"] == "OP_NOT_ON_MCP"
+        and op.person_fields is not None
+        and refused.get("fields")
+        and "instead" not in refused
+        and (instead := person_field_instead(op.name, refused["fields"][0]))
+    ):
+        refused["instead"] = instead
     failure = server_failure(e) if refused is None else None
     if failure is not None:
         status = failure["status"]

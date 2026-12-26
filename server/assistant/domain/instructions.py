@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 
+from server.core.quotes import QUOTE_MAX_CHARS, QUOTE_MIN_CHARS
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 
 # Every answer is sent this text, so it names only tools every answer is offered: those
@@ -27,9 +28,13 @@ Ground factual claims in results returned during this answer. Cite memories as
 and documentation as [help:<path> § <section>]. Cite a live operation's rows with the
 cite marker its result gives, as written. Use [doc:<source_uri> § <section>]
 when the tool returns a section or heading path. Append , revision <n>
-before the closing bracket when the result includes a revision. Copy identifiers,
-versions and section names exactly from results. Read a help section with loom_help_get
-before explaining it. {sql}Do not invent operations, settings, pages, permissions or citations.
+before the closing bracket when the result includes a revision. A doc, memory or live
+citation may end with | "<exact words>" before its closing bracket, after any revision:
+words copied from a result you read, {quote_min} to {quote_max} characters on one line,
+with no line breaks, double quotes or square brackets, as in
+[doc:<source_uri> § <section> | "<quote>"]. Copy identifiers, versions and section names
+exactly from results. Read a help section with loom_help_get before explaining it.
+{sql}Do not invent operations, settings, pages, permissions or citations.
 
 For earlier values or changes, locate the memory key, then read loom_memory_history
 with the returned row's agent, user_id and session_id. Identify historical values as
@@ -96,8 +101,13 @@ SQL_INSTRUCTION = (
     "SELECT with loom_insights_query; cite the statement its result returns, comment\n"
     "lines included, in a fenced sql block, or the SQL you sent when it returns none. "
 )
-INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION, untrusted=UNTRUSTED_NOTE)
-INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="", untrusted=UNTRUSTED_NOTE)
+# The quote bounds the check applies, so the text and the check agree.
+_QUOTES = {"quote_min": QUOTE_MIN_CHARS, "quote_max": QUOTE_MAX_CHARS}
+INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION, untrusted=UNTRUSTED_NOTE, **_QUOTES)
+INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="", untrusted=UNTRUSTED_NOTE, **_QUOTES)
+# The `require_quotes` rule, sent in the question's message after the caller context, so
+# the cached instructions stay the same for every answer.
+QUOTES_REQUIRED = "Every doc, memory and live citation in this answer must carry a quote."
 
 # What a corpus answer is told after the instructions, in the system block: how to search
 # the documents and read one whole, with each tool named as the model is offered it, how

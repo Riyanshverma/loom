@@ -395,6 +395,10 @@ in the method name and a value the method reads, or a phrase from the
 question in an error the method raises. If several methods match, it keeps
 the usual ranking.
 
+If the window misses all calls to a helper shown in the same file,
+compact mode can show the calls and their guards alongside the matching
+lines when both fit.
+
 In a long body, repeated words in the question can narrow the window
 around matching identifiers. This can hide useful context, and
 reallocating space between methods can yield a longer excerpt. Leave

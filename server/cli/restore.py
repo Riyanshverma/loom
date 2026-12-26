@@ -1745,11 +1745,12 @@ async def _listed(
     """The erasures to run again, each named with its scope, those still open, those to
     request again, the redactions to run again and how many document vector indexes to
     build again, printed with the sources to ingest again. After a Postgres restore it
-    also prints each erasure abandoned since the point, which the operator runs again;
-    after a ClickHouse restore the open ones hold those requested within the days the
-    recovery worker resumes, counted on their line, and it prints each older one, which
-    the operator requests again: those are the ones to request again, none after a
-    Postgres restore."""
+    also prints each erasure abandoned since the point, which the operator runs again.
+    After a ClickHouse restore the open ones are those with no terminal state, or
+    abandoned since the point, that were requested within the days the recovery worker
+    resumes, and it prints each older one of either kind, which the operator requests
+    again: those are the ones to request again, none after a Postgres restore. Each of
+    the two lines counts the abandoned ones among its erasures."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -1758,14 +1759,16 @@ async def _listed(
     with timed(steps, "list") as step:
         erasures = await erasure_replay.completed_since(store, point)
         still_open = await erasure_replay.still_open(store, point)
-        abandoned = await erasure_replay.abandoned_since(store, point)
+        for_operator = await erasure_replay.left_to_the_operator(store, point)
         redactions = await restore_reconcile.redactions_lost_by(store, after)
         indexes = await knowledge_reconcile.count_document_indexes()
         # A dataset's rows live in ClickHouse alone too, and only an ingest builds them.
         lost: list[dict[str, Any]] = []
         if store == "clickhouse":
             lost = await knowledge_reconcile.dataset_sources_lost(after)
-        step.rows = len(erasures) + len(still_open) + len(abandoned) + len(redactions) + len(lost)
+        step.rows = (
+            len(erasures) + len(still_open) + len(for_operator) + len(redactions) + len(lost)
+        )
 
     def named(entries: list[dict[str, Any]]) -> None:
         for e in entries:
@@ -1775,25 +1778,30 @@ async def _listed(
     print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
     print(f"  erasures completed since, to run again: {len(erasures)}")
     named(erasures)
-    abandoned_open = ""
-    if store == "clickhouse":
-        count = sum(1 for e in still_open if e.get("abandoned_at"))
-        abandoned_open = f" {count} of them abandoned since the point,"
+
+    def abandoned_of(entries: list[dict[str, Any]]) -> str:
+        """How many of `entries` the Postgres ledger records as abandoned since the
+        point, for their line: read after a ClickHouse restore alone."""
+        if store == "postgres":
+            return ""
+        count = sum(1 for e in entries if e.get("abandoned_at"))
+        return f" {count} of them abandoned since the point,"
+
     print(
-        f"  erasures still open: {len(still_open)},{abandoned_open} left to the recovery "
-        "worker unless the restored ledger shows them ended"
+        f"  erasures still open: {len(still_open)},{abandoned_of(still_open)} left to the "
+        "recovery worker unless the restored ledger shows them ended"
     )
     if store == "postgres":
         print(
-            f"  erasures abandoned since: {len(abandoned)}, each to run again with "
+            f"  erasures abandoned since: {len(for_operator)}, each to run again with "
             "`loom erasure-re-verify --id <id> --resume` once the deployment runs"
         )
     else:
         print(
-            "  erasures abandoned since, requested before the days the recovery worker "
-            f"resumes: {len(abandoned)}, each to request again"
+            "  erasures requested before the days the recovery worker resumes: "
+            f"{len(for_operator)},{abandoned_of(for_operator)} each to request again"
         )
-    named(abandoned)
+    named(for_operator)
     print(f"  redactions to run again: {len(redactions)}")
     print(
         f"  document vector indexes to build again: {indexes}, searches scanning until each "
@@ -1804,7 +1812,7 @@ async def _listed(
             f"  to ingest again (its datasets may miss rows): org {s['org']}, "
             f"namespace {s['namespace']}, source_uri {s['source_uri']}"
         )
-    return erasures, still_open, abandoned if store == "clickhouse" else [], redactions, indexes
+    return erasures, still_open, for_operator if store == "clickhouse" else [], redactions, indexes
 
 
 async def _print_republication(after: datetime) -> None:

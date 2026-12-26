@@ -224,7 +224,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(code_link_cursors, "rewind_after_restore", zero)
     monkeypatch.setattr(replay, "completed_since", empty)
     monkeypatch.setattr(replay, "still_open", empty)
-    monkeypatch.setattr(replay, "abandoned_since", empty)
+    monkeypatch.setattr(replay, "left_to_the_operator", empty)
     monkeypatch.setattr(replay, "copy_refusals", zero)
     monkeypatch.setattr(legal_holds_boot, "write_back", no_holds)
     monkeypatch.setattr(legal_holds_boot, "record_behind", no_holds)
