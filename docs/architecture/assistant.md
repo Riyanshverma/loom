@@ -894,8 +894,9 @@ answer and as its asker, when the answer may keep one (`runtime._may_keep_proven
 read one namespace and no mirror, for no audience narrower than the asker's, holds no
 result with the text of another namespace or of none, and read no stored content but its
 live results. Every reader of the namespace recalls the record, so the live plane checks
-the rest before it writes one: that the asker holds `writer` there, and that every live
-result was read as its registration by every reader of the namespace.
+the rest before it writes one: that the asker holds `writer` there, that every live
+result was read as its registration by every reader of the namespace, and that the label
+`memory.set` gives the asker's write names nothing.
 
 The result bounds (`assistant_max_tool_result_chars`) hold a live result as it came. The
 marks are added after them, before the receipt is stored, so the receipt and the model

@@ -5,11 +5,13 @@ items, and `report` prints its figures against the gate.
 These tests fail when a body holds a field nobody gave or lacks one the operation needs,
 when a write runs without `--apply`, when a command needs a task id, when `--list` stops
 before the last page or `--claim` before it took what it was asked or read every set
-left, when `--claim` answers that none is left beside the sets it took, when a submit sends a version other than the one the file or `--if-version` names
-or revisions other than the file's, when the file `--out` writes is not the label and
-the set's revisions read or is readable by others, when a refusal hides its lines or its
-words, when a server a release behind is not named as such, when a usage error sends a
-request, and when the help or a dry run states a default or a bound other than the
+left, when `--claim` answers that none is left beside the sets it took or drops them
+when a later call fails, when a submit sends a version other than the one the file or
+`--if-version` names or revisions other than the file's, when the file `--out` writes is
+not the label and the set's revisions read or is readable by others, when a refusal
+hides its lines or its words, when a server a release behind is not named as such, when
+a usage error sends a request, when a hidden op's hint names a command that does not
+read, and when the help or a dry run states a default or a bound other than the
 operation's.
 """
 
@@ -179,7 +181,8 @@ class _Server:
     `get` answers for one item, with the caller's label and version. A label or
     adjudication replaces them when it names that version and the revision `held` pins
     of each item it is read from, else is refused as the operation refuses it.
-    `refusals` refuses one operation with its detail, an object or a bare text."""
+    `refusals` refuses one operation with its detail, an object or a bare text, and
+    `claim_refusal` each claim once `claims` is spent."""
 
     def __init__(self) -> None:
         self.sample = _sample()
@@ -195,6 +198,7 @@ class _Server:
         self.version = 0
         self.label: list[Any] = []
         self.refusals: dict[str, tuple[int, object]] = {}
+        self.claim_refusal: tuple[int, object] | None = None
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def ops(self) -> list[str]:
@@ -267,6 +271,9 @@ class _Server:
         self.calls.append((op, {k: v for k, v in body.items() if (k, v) not in SESSION.items()}))
         if op in self.refusals:
             status, detail = self.refusals[op]
+            return httpx.Response(status, json={"detail": detail})
+        if body.get("action") == "claim" and self.claim_refusal and not self.claims:
+            status, detail = self.claim_refusal
             return httpx.Response(status, json={"detail": detail})
         if op == SAMPLE:
             return httpx.Response(200, json=self._sampled(body))
@@ -564,6 +571,46 @@ def test_a_claim_reads_on_until_it_took_n_sets_or_none_is_left(
     code, out, _ = _run(capsys, "label", "--claim", "2", "--apply", "--json")
     answer = json.loads(out)
     assert (answer["items"], answer["none_left"]) == ([], True)
+
+
+def test_a_claim_that_fails_after_an_earlier_call_took_sets_prints_them_with_the_error(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a claim call that fails drops the sets earlier calls of the run took:
+    their claims committed as each answered, so the labeller holds them."""
+    closed = "the task was closed; nothing more is claimed in it"
+    refused = {"code": "PRECONDITION_FAILED", "message": closed, "reason": "task_closed"}
+    server.claims = [([_item()], "stop-1")]
+    server.claim_refusal = (409, refused)
+    code, out, err = _run(capsys, "label", "--claim", "2", "--apply")
+    assert code == 1
+    assert out.splitlines() == [
+        f"task {TASK} (open): 1 document to label",
+        f"  {ITEM}  meeting  claimed  set {ITEM}",
+    ]
+    assert err.splitlines() == [
+        f"loom suites: [PRECONDITION_FAILED] {closed}",
+        "  reason: task_closed",
+        "  you hold the 1 document printed above, claimed before the failure; --list prints"
+        " every item you hold",
+    ]
+    server.claims = [([], "stop-1"), ([_item(), _item(LINKED)], "stop-2")]
+    code, out, err = _run(capsys, "label", "--claim", "2", "--apply", "--json")
+    answer = json.loads(out)
+    assert (code, answer["task_id"], answer["none_left"]) == (1, TASK, False)
+    assert [item["item_id"] for item in answer["items"]] == [ITEM, LINKED]
+    assert err.splitlines()[-1] == (
+        "  you hold the 2 documents printed above, claimed before the failure; --list prints"
+        " every item you hold"
+    )
+    # A run whose calls took nothing before the failure prints the error alone.
+    server.claims = [([], "stop-1")]
+    code, out, err = _run(capsys, "label", "--claim", "2", "--apply")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        f"loom suites: [PRECONDITION_FAILED] {closed}",
+        "  reason: task_closed",
+    ]
 
 
 def test_item_prints_its_references_turns_and_your_label_with_its_version(
@@ -1088,11 +1135,14 @@ def test_the_defaults_and_bounds_are_the_servers() -> None:
 
 
 def test_the_hidden_ops_hints_name_commands_that_run() -> None:
-    """Each command a hint names parses as it is printed, its placeholder filled in."""
+    """Each command a hint names parses as it is printed, its placeholder filled in, and
+    reads: the sample's hint refuses an admin's read, so it names `--status`, not a draw's
+    dry run or a report, which stores the figures."""
     named = set()
     for op in (SAMPLE, LABEL):
         for line in re.findall(r"`(loom suites decisions [^`]*)`", mcp_op._INSTEAD[op]):
             args = parsed(line.replace("<namespace>", "team"))
             assert (args.cmd, args.action, args.namespace) == ("suites", "decisions", "team")
-            named.add((op, args.decisions_action))
-    assert named == {(SAMPLE, "sample"), (SAMPLE, "report"), (LABEL, "label")}
+            assert args.dry_run is not False
+            named.add((op, args.decisions_action, getattr(args, "status", None)))
+    assert named == {(SAMPLE, "sample", True), (LABEL, "label", None)}

@@ -183,7 +183,9 @@ _TEXT: Final = {
     ),
     "files_unrecorded": (
         "The terms were applied; the applied version of {source} was not recorded. Run the "
-        "apply again to record it."
+        "apply again to record it: with a base or without prune it writes no term, while a "
+        "prune with no base sent with the same expect is refused, and planned again it "
+        "steps its seed relations again."
     ),
 }
 # Each relation field at its default, as a file that leaves it out states it.
@@ -1372,7 +1374,9 @@ async def _record(
     scope's claim: at the later of now and a millisecond past the stored row's
     `applied_at`, so the later of two applies holds the current row whatever the hosts'
     clocks. 503 `files_unrecorded` when it cannot be, the terms written, which the handler
-    raises once their ref rows are: a re-run writes no term and records it."""
+    raises once their ref rows are: a re-run records it and writes no term, except a prune
+    with no base, which is refused with the same `expect` and steps again when planned
+    again."""
     assert input.source is not None
     try:
         with query_step_tag("ontology.files"):

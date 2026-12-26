@@ -90,8 +90,9 @@ without code refs is not shown.
 
 `export` writes the namespace's vocabulary as a loom-ontology/1 file (YAML, or JSON with
 --format json) to -o FILE or standard output, and on standard error how many terms it
-holds and what it leaves out: code refs in repositories you cannot read, counted and
-never named, and terms this server cannot read. --with-meta adds each term's meta (sha256,
+holds, what it leaves out (code refs in repositories you cannot read, counted and never
+named, and terms this server cannot read) and, for a document past the 2 MiB a plan
+reads, that it applies back in parts. --with-meta adds each term's meta (sha256,
 updated_at, changed_by, source), which changes with every write to the term in Loom: leave
 it off for a file a repository keeps.
 

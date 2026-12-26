@@ -32,7 +32,8 @@ document bound applies back, while one past it is refused with how to apply it i
 each of which applies back; a part's base cut from the earlier whole version applies a
 term that moved between parts, and retires once what no part holds; and parts whose
 writes need each other's apply in passes with `on_refusal: skip` until a pass refuses no
-term."""
+term. A prune with no base sent again with the same `expect` is refused
+`changed_since_preview`, and planned again it steps its seed relations again."""
 
 from __future__ import annotations
 
@@ -1356,3 +1357,31 @@ async def test_a_dropped_hide_applied_three_times_shows_once(
         again = await _apply(dropped, base=base, prune=True)
         assert again.applied.written == 0
         assert _seed_state(table, "blocks") == once
+
+
+async def test_a_prune_with_no_base_retried_with_the_same_expect_is_refused(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when an apply that prunes with no base, sent again with the plan's `expect` as
+    the rerun `files_unrecorded` asks for, steps the seed copy it already followed a step
+    further: the retry is refused 422 `changed_since_preview` and writes nothing, and a
+    fresh plan steps the copy again."""
+    copy = {"kind": "relation_verb", "name": "references", "copy_of": "seed"}
+    copy |= {"inverse": "cites", "usage_notes": "Only for citations."}
+    assert (await _apply(_doc({"name": "customer"}, copy))).applied.written == 2
+    dropped = _doc({"name": "customer"})
+    expect = [e.model_dump() for e in (await _plan(dropped, prune=True)).expect]
+    first = await _apply(dropped, prune=True, expect=expect)
+    assert (first.applied.written, first.totals["follow"]) == (1, 1)
+    once = _seed_state(table, "references")
+    with pytest.raises(ValidationError) as retried:
+        await _apply(dropped, prune=True, expect=expect)
+    assert retried.value.status_code == 422
+    assert retried.value.extra["reason"] == "plan_refused"
+    rows = [(r["kind"], r["name"], r["action"], r["cause"]) for r in retried.value.extra["rows"]]
+    assert rows == [("relation_verb", "references", "conflict", "changed_since_preview")]
+    assert _seed_state(table, "references") == once
+    again = await _apply(dropped, prune=True)
+    # the fresh plan steps the followed copy on: a follow without its usage notes
+    assert (again.applied.written, again.totals) == (1, {"change": 1, "same": 1})
+    assert _seed_state(table, "references") == ("follows", "", [], "")
