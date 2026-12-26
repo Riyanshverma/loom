@@ -93,6 +93,7 @@ from server.erasure.domain.speaker_match import (
     match_turn_map,
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store import hold_waits as waits_store
 from server.erasure.store import (
     pg_ledger,
     speaker_code_rows,
@@ -1398,9 +1399,23 @@ def _by_key(rows: Sequence[Item]) -> dict[str, dict[str, Any]]:
     return {key: json.loads(value or "{}") for _kind, _ns, key, value in rows}
 
 
+async def _held(run: SpeakerRun, ns: str, uris: Sequence[str]) -> set[str]:
+    """The addresses of `uris` the saga holds: those it listed `held` that a wait row
+    of the erasure names, in either state. A listed address no wait row names is read
+    as any other: `speaker.purge_versions` reads the holds before it purges there, and
+    the census counts it."""
+    # Decision reads: these decide what a purge and the census leave to a release.
+    with decision_reads():
+        listed = await run.values("held", ns, uris)
+        if not listed:
+            return set()
+        rows = await waits_store.stored_rows(run.org, ns, run.erasure_id, sorted(listed))
+    return set(rows)
+
+
 async def _unheld(run: SpeakerRun, ns: str, by_uri: Mapping[str, Any]) -> list[str]:
-    """The addresses of a page the saga did not list as held."""
-    held = await run.values("held", ns, list(by_uri))
+    """The addresses of a page the saga does not hold (`_held`)."""
+    held = await _held(run, ns, list(by_uri))
     return sorted(u for u in by_uri if u not in held)
 
 
@@ -2474,8 +2489,8 @@ def note_retitle(
 
 
 async def _retitled_titles(run: SpeakerRun, ns: str) -> dict[str, str]:
-    """address -> head title of each document of `ns` the saga retitled and did not list
-    as held, read a page of recorded documents at a time."""
+    """address -> head title of each document of `ns` the saga retitled and does not hold
+    (`_held`), read a page of recorded documents at a time."""
     titles: dict[str, str] = {}
     async for rows in run.recorded("document", ns):
         docs = _by_key(rows)
@@ -2972,9 +2987,9 @@ def _live_residue(
 
 
 async def _unrecorded(run: SpeakerRun, ns: str, kind: str, page: Sequence[str]) -> list[str]:
-    """The addresses of a candidate page the saga neither recorded as `kind` nor listed
-    as held."""
-    known = {**await run.values(kind, ns, page), **await run.values("held", ns, page)}
+    """The addresses of a candidate page the saga neither recorded as `kind` nor holds
+    (`_held`)."""
+    known = {*await run.values(kind, ns, page), *await _held(run, ns, page)}
     return [u for u in page if u not in known]
 
 
@@ -3028,10 +3043,9 @@ async def _versions_residue(
     `loom.discussion_turns` more: a stored version below its head names the person, and no
     step recorded it. Each reopens `speaker.rewrite`."""
     recorded = {
-        kind: set(await run.values(kind, ns, page))
-        for kind in ("document", "deleted", "erased", "held")
+        kind: set(await run.values(kind, ns, page)) for kind in ("document", "deleted", "erased")
     }
-    held = recorded["held"]
+    held = recorded["held"] = await _held(run, ns, page)
     loaded = await speaker_documents.load_current(
         run.org, ns, [u for u in page if u not in recorded["document"] and u not in held]
     )
@@ -3087,7 +3101,7 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
                 _bump(out, f"versions:{table}", n)
         if not run.mirror(ns):
             async for page in listed_pages(run, ns):
-                held = await run.values("held", ns, page)
+                held = await _held(run, ns, page)
                 await _deleted_head_residue(out, run, ns, sel, page, held)
         async for rows in run.recorded("erased", ns):
             erased = _by_key(rows)

@@ -4527,8 +4527,10 @@ record's marker and the copy's that say whether it copies a namespace or fails
 erasure for re-issue (`preview_lost`), its reads of the passages its preview showed in a
 listed document whose head holds none of the person's selected turns, or that has no
 head, and of the document's stored copies, which decide whether the rewrite records it
-`erased` or `already_removed` (`_copies_holding`), its judgement of the
-decisions mined from a document's versions (`_judged_decisions` in
+`erased` or `already_removed` (`_copies_holding`), its read of the documents it listed
+as held and of their wait rows (`speaker_saga._held`), both at sequential consistency,
+which decides what `speaker.purge_versions` and the census leave to a hold's release,
+its judgement of the decisions mined from a document's versions (`_judged_decisions` in
 `server/erasure/app/speaker_saga.py`, which its steps, the release runner and
 `after_mined` share), its read of a namespace's selection and the labels its preview
 showed, read once a namespace and kept for the steps and the census that read it next
