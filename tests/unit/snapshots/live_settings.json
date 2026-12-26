@@ -79,6 +79,7 @@
  "code_fork_upstream_miss_ttl_s",
  "code_git_fetch_timeout_s",
  "code_git_timeout_s",
+ "code_ingest_dependents_drain_per_pass",
  "code_ingest_sibling_text_ttl_s",
  "code_merge_shas_log_timeout_s",
  "code_merge_shas_max_log_commits",

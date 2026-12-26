@@ -1493,7 +1493,7 @@ async def test_status_names_a_full_repair_queue_the_commits_wait_on(
     (row,) = [t for t in out.tier_health if t.tier == "ingest"]
     assert row.kind == "dependents_backlog"
     assert row.error_line == f"commit {'c' * 12}: ScanQueueFull"
-    assert "LOOM_CODE_RECONCILE_HEAL_PER_PASS" in row.fix
+    assert "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS" in row.fix
     assert any(w.startswith("The dependents repair queue is full") for w in out.quality_warnings)
 
     index_status.reset_repo_status_cache()

@@ -855,7 +855,7 @@ async def _drain_slice_bindings(
         cfg.namespace,
         head=head,
         git_dir=cfg.git_dir,
-        budget=max(1, settings.code_reconcile_heal_per_pass),
+        budget=settings.code_ingest_dependents_drain_per_pass,
         show_file=gitrepo.show_file,
         ingest_file=ingest_file,
         embedding_model=embedding_model,

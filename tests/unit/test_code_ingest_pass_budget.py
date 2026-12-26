@@ -1032,14 +1032,18 @@ def test_an_entry_owes_the_drain_while_paths_or_lookups_are_queued_from_one_read
     assert asyncio.run(w._owes_drain(_plan(off))) is False and off.state_reads == 0
 
 
-def test_the_drain_leg_takes_the_heal_budget_within_its_share(
+def test_the_drain_leg_takes_its_own_budget_within_its_share(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The drain leg re-extracts up to `code_ingest_dependents_drain_per_pass` paths, not
+    the reconciliation's heal batch."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 7)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 200)
     calls = _wire_drain(monkeypatch)
     result = ingest_budget.CodeIngestResult()
     turn = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
     asyncio.run(w._drain_leg(_plan(_PendingRepo(["src/a.py", "src/b.py"])), result, turn))
-    assert calls == [(int(settings.code_reconcile_heal_per_pass), 1e12)]
+    assert calls == [(7, 1e12)]
     assert result.dependents_drained == 2
 
 
