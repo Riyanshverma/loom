@@ -900,14 +900,9 @@ async def test_an_update_without_a_value_drops_the_hash_of_a_redacted_text(
     assert version["content_sha256"] == out.content_sha256 == served_content_sha256("[REDACTED]")
 
 
-@pytest.mark.pinned_holders
-@pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
-@pytest.mark.asyncio
-async def test_a_new_text_that_reopens_an_ended_row_meets_the_pin(
-    wired, monkeypatch: pytest.MonkeyPatch, by_id: bool
-) -> None:
-    """Fails when the pin check before the embedding reads the end the row had, not the one
-    the revision writes: a row past its end passes beside another agent's pin."""
+@pytest.fixture
+def pinned_beside(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another agent's pin, "Deploys happen on Monday", in the scope of the row's key."""
 
     async def holders(_ch: Any, _writer: Any, keys: Any, scope_ids: Any, **_: Any) -> Any:
         pin = PinnedHolder(
@@ -921,14 +916,40 @@ async def test_a_new_text_that_reopens_an_ended_row_meets_the_pin(
         return {(keys[0], scope_ids[0]): pin}
 
     monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
-    ch = wired([_cand(_ID_A)], _row(valid_to=_NOW - timedelta(days=5)))
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+@pytest.mark.parametrize("sent", [{"value": "Deploys happen on Thursday"}, {}], ids=["text", "end"])
+@pytest.mark.asyncio
+async def test_a_revision_that_reopens_an_ended_row_meets_the_pin(
+    wired, pinned_beside: None, by_id: bool, sent: dict[str, Any]
+) -> None:
+    """Fails when a pin check reads the end the row had, not the one the revision writes: a
+    row past its end passes beside another agent's pin."""
+    sha = served_content_sha256("Deploys happen on Tuesday")
+    row = _row(valid_to=_NOW - timedelta(days=5), content_sha256=sha)
+    ch = wired([_cand(_ID_A)], row)
     with pytest.raises(HTTPException) as refused:
-        await _revise(by_id, value="Deploys happen on Thursday", clear_valid_to=True)
+        await _revise(by_id, clear_valid_to=True, **sent)
     assert refused.value.status_code == 409
     assert refused.value.detail["code"] == "PINNED_CONFLICT"
     assert not [rows for table, rows in ch.inserts if table == "loom.memory"]
-    # Left ended, the same text stands beside the pin.
-    assert (await _revise(by_id, value="Deploys happen on Thursday")).updated
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+@pytest.mark.parametrize("ended", [False, True], ids=["ends_it", "already_ended"])
+@pytest.mark.asyncio
+async def test_a_new_text_that_is_past_its_end_stands_beside_the_pin(
+    wired, pinned_beside: None, by_id: bool, ended: bool
+) -> None:
+    """Fails when a new text the revision writes with a past end is judged as a current one:
+    beside another agent's pin it says what held until then."""
+    past = _NOW - timedelta(days=5)
+    wired([_cand(_ID_A)], _row(valid_to=past if ended else None))
+    sent = {} if ended else {"valid_to": past}
+    assert (await _revise(by_id, value="Deploys happen on Thursday", **sent)).updated
 
 
 _NULL_MEMBER = '{"rate": 5, "note": null}'

@@ -1225,7 +1225,9 @@ paging and abstain fields. The text of an answer that carries a `coverage` block
 another time) starts with the block's `summary` sentence, on its own line before
 the JSON. The text of a read that found nothing starts with its `searched` sentence, on
 its own line before the rest. Score components, explanations, retrieval plans and
-costs, hashes and empty fields are dropped. **Why:** some clients hand
+costs, hashes and empty fields are dropped, except that an update's `span` keeps its null
+bounds: a null bound is an open side, and an update that sent `valid_at`, `valid_to` or
+`clear_valid_to` and is answered no `span` did not apply them. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
 `explain: true` on the call returns the full shape. Every read result fits its reply
