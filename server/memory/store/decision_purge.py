@@ -175,6 +175,10 @@ DECISION_PURGE_TABLES: Final = {
 NOT_PURGED: Final = {
     "loom.agent_events": "event log rows name a key hash (decision:<hex>), never decision text",
     "loom.agent_events_private": "as agent_events: key hashes, never decision text",
+    "loom.decision_strata": (
+        "a measurement task's item names a sampled decision by key and id, never its text,"
+        " and is served only while the reader reads an active decision record of its key; TTL"
+    ),
     "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
     "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",
     "loom.knowledge_suite_results": "a regression suite's record of a key, no memory text",
@@ -248,6 +252,10 @@ DERIVED_PURGE_TABLES: Final = {
 DERIVED_NOT_PURGED: Final = {
     "loom.agent_events": "event log rows name a key or its hash, never a memory's text",
     "loom.agent_events_private": "as agent_events: keys and hashes, never a memory's text",
+    "loom.decision_strata": (
+        "a measurement task's item names a sampled decision by key and id, never its text,"
+        " and is served only while the reader reads an active decision record of its key; TTL"
+    ),
     "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
     "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",
     "loom.knowledge_suite_results": "a regression suite's record of a key, no memory text",
