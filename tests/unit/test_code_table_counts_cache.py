@@ -98,18 +98,20 @@ def test_namespaces_are_cached_independently():
     )
 
 
-def test_state_fingerprint_uses_only_writer_watermarks():
+def test_counts_fingerprint_uses_the_head_and_compiler_watermarks():
     st = {
         "git_head": {"value": "abc"},
         "scip_commit": {"value": "def"},
-        "pr_cursor": {"value": "2026-09-11"},
+        "scip_commit_py": {"value": "py"},
+        "scip_commit_ts": {"value": "ts"},
+        "scip_commit_go": {"value": "go"},
         "calibration": {"value": "noise"},
         "reconcile": {"value": "1284"},
     }
-    fp = cr.state_fingerprint(st)
-    assert fp == "abc|def|||||2026-09-11"  # + scip_commit_py, _ts, _go, _jvm
+    fp = cr.counts_fingerprint(st)
+    assert fp == "abc|def|py|ts|go"
     st["reconcile"] = {"value": "0"}
-    assert cr.state_fingerprint(st) == fp, "read-only state keys never bust the cache"
+    assert cr.counts_fingerprint(st) == fp, "read-only state keys never bust the cache"
 
 
 # --- the shared row -----------------------------------------------------------------
@@ -124,6 +126,31 @@ def test_shared_row_is_read_as_a_point_and_never_scanned():
     )
     asyncio.run(repo.table_counts("o", "ns", fingerprint="h9"))
     assert ch.point_reads == 1, "then the process cache"
+
+
+async def test_table_counts_uses_the_row_read_with_its_fingerprint() -> None:
+    from tests.unit.ch_fake import RecordingCH
+    from tests.unit.code_paths_kit import serve_state
+
+    state = {"git_head": "a", "table_counts": '{"code_chunks": 10}'}
+    ch = serve_state(RecordingCH(), {"ns": state})
+    ch.on("state_key = 'table_counts'", lambda *_: [{"state_value": state["table_counts"]}])
+    repo = cr.CodeRepo(ch)
+    assert await repo.table_counts("o", "ns") == {"code_chunks": 10}
+    state["table_counts"] = '{"code_chunks": 12}'
+    assert await repo.table_counts("o", "ns") == {"code_chunks": 12}
+    supplied = await repo.table_counts("o", "ns", shared_state={"value": '{"code_chunks": 15}'})
+    assert supplied == {"code_chunks": 15}
+    assert [call.kind for call in ch.calls] == ["query_all"] * 3
+
+
+async def test_unusable_prefetched_counts_leave_a_warm_answer_intact() -> None:
+    repo, ch = _repo(shared='{"code_chunks": 100}')
+    expected = await repo.table_counts("o", "ns", fingerprint="h1")
+    for raw in ("{", '{"code_chunks": 0}', '{"code_chunks": null}'):
+        counts = await repo.table_counts("o", "ns", fingerprint="h1", shared_state={"value": raw})
+        assert counts == expected
+    assert ch.calls == 0 and ch.point_reads == 1
 
 
 def test_missing_row_scans_once_and_publishes_it():

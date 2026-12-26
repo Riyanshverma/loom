@@ -1,6 +1,6 @@
 """What code.index_status and code.repos report: coverage and its gaps,
 index errors, recent indexed commits, live row counts per table (cached
-per process on the state fingerprint, and published as shared state), and
+per process on the counts fingerprint, and published as shared state), and
 chunk embed coverage.
 """
 
@@ -28,31 +28,22 @@ def counts_kept_s() -> float:
     return max(settings.code_status_building_counts_ttl_s, settings.code_status_steady_counts_ttl_s)
 
 
-# (org, ns) -> (state fingerprint, read at, counts). See CodeRepo.table_counts.
+# (org, ns) -> (counts fingerprint, read at, counts). See CodeRepo.table_counts.
 _COUNTS_CACHE: TtlCache[tuple[str, str], tuple[str, float, dict[str, int]]] = TtlCache(
     counts_kept_s, name="code.table_counts", maxsize=256
 )
 
 
-# Every compiler tier's watermark moves the symbol and edge
-# counts, not only the C++ and Python ones.
+# Every compiler tier can move the symbol and edge counts. The JVM watermark
+# joins only once set. The PR cursor moves every few minutes and affects only
+# code_pr_history, whose count the max age bounds.
 _FINGERPRINT_KEYS = (
     "git_head",
     "scip_commit",
     "scip_commit_py",
     "scip_commit_ts",
     "scip_commit_go",
-    "scip_commit_jvm",
-    "pr_cursor",
 )
-
-
-# The counts row's own fingerprint leaves pr_cursor out — the
-# PR-history cursor moves every few minutes and only code_pr_history's count
-# follows it, which the max-age ceiling covers; busting seven scans on it
-# would make every code.repos poll rescan the tables. The JVM watermark joins
-# only once set (`counts_fingerprint`).
-_COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "scip_commit_go")
 
 # The extensions whose text rows `coverage` counts: the source languages read as text, and
 # the lanes' own, whose rows from before their lane stay text until re-read.
@@ -104,21 +95,13 @@ def _json_time(o: Any) -> str:
 
 
 def counts_fingerprint(state: IndexState) -> str:
-    """The watermarks whose move changes the code_* row counts (not the PR
-    cursor — see _COUNTS_KEYS). `scip_commit_jvm` is appended only when set, so a
-    namespace without a JVM tier keeps the fingerprint of a build that has none,
-    and the builds of a rolling upgrade read each other's shared rows (rule 316)."""
-    parts = [str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS]
+    """The indexed head and compiler watermarks that invalidate cached counts.
+    Append `scip_commit_jvm` only when set so builds on either side of a rolling
+    upgrade can share rows for namespaces without a JVM tier (rule 316)."""
+    parts = [str((state.get(k) or {}).get("value") or "") for k in _FINGERPRINT_KEYS]
     if jvm := (state.get("scip_commit_jvm") or {}).get("value"):
         parts.append(str(jvm))
     return "|".join(parts)
-
-
-def state_fingerprint(state: IndexState) -> str:
-    """The watermarks that move when a writer changes row counts, joined into
-    one comparable string. Any other state key (calibration, cursors of
-    read-only jobs) is deliberately excluded so it cannot bust the cache."""
-    return "|".join(str((state.get(k) or {}).get("value") or "") for k in _FINGERPRINT_KEYS)
 
 
 class StatusMixin(CodeRepoBase):
@@ -409,27 +392,26 @@ class StatusMixin(CodeRepoBase):
     ) -> dict[str, int]:
         """Live row counts per code table for one namespace.
 
-        `shared_state`: the namespace's `table_counts`
-        state entry when the caller already holds its state (`all_state_many`),
-        so the shared row is not read again.
+        Without a fingerprint, read the namespace state once for both the
+        fingerprint and the counts. Callers holding that state can pass
+        `counts_fingerprint(state)` and its `table_counts` entry directly.
 
-        Change-driven, not call-driven. Seven `count() ... FINAL` scans per
-        namespace are expensive: `code.repos` (the UI's repo panel) runs them
-        for every configured namespace on every poll, and the code_edges scan
-        alone reads millions of rows per call on a large repository. Counts only move when a writer
-        moves a watermark, so the caller passes the namespace's state
-        fingerprint (git_head, scip_commit, scip_commit_py, pr_cursor) and a
-        cached answer is served while it matches, up to `max_age_s` (heals and
-        tombstones that leave watermarks alone are covered by the ceiling).
-        Process-local; no fingerprint = compute one from all_state.
+        Embedding recovery can republish counts at the same head. A published
+        row takes precedence over conflicting cached counts. Otherwise the cache
+        serves counts while `counts_fingerprint(state)` matches, up to `max_age_s`.
         """
         if fingerprint is None:
-            fingerprint = counts_fingerprint(await self.all_state(org, ns))
+            state = await self.all_state(org, ns)
+            fingerprint = counts_fingerprint(state)
+            if shared_state is None:
+                shared_state = state.get("table_counts")
         key = (org, ns)
         hit = _COUNTS_CACHE.get(key)
         now = time.monotonic()
+        shared = parse_shared_counts(shared_state)
         if hit is not None and hit[0] == fingerprint and now - hit[1] < max_age_s:
-            return dict(hit[2])
+            if shared is None or shared == hit[2]:
+                return dict(hit[2])
         # The process cache is one of N web workers and dies
         # with every colour; the shared row in code_index_state is written
         # by whoever last computed (the ingest pass after it moved the
@@ -438,11 +420,8 @@ class StatusMixin(CodeRepoBase):
         # a few minutes old beats a FINAL scan per table per poll —
         # and the worker refreshes it on its next pass. Only a namespace with
         # no row at all is scanned by a reader.
-        shared = (
-            self._parse_shared_counts(shared_state.get("value"))
-            if shared_state is not None
-            else await self._shared_counts(org, ns)
-        )
+        if shared_state is None:
+            shared = await self._shared_counts(org, ns)
         if shared is not None:
             _COUNTS_CACHE.put(key, (fingerprint, now, dict(shared)))
             return dict(shared)
@@ -469,11 +448,11 @@ class StatusMixin(CodeRepoBase):
             return None
         try:
             parsed = json.loads(raw)
-        except (TypeError, ValueError):
+            if not isinstance(parsed, dict) or not parsed:
+                return None
+            counts = {str(k): int(v) for k, v in parsed.items()}
+        except (TypeError, ValueError, OverflowError):
             return None
-        if not isinstance(parsed, dict) or not parsed:
-            return None
-        counts = {str(k): int(v) for k, v in parsed.items()}
         # All zeros is a row written before the namespace held anything (a reader of a new
         # index); nothing republishes it for a namespace no writer moves.
         return counts if any(counts.values()) else None
