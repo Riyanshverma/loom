@@ -1124,6 +1124,234 @@ def _compact_report(query: str, source: str, *, compact: bool = True) -> PythonE
     )
 
 
+_DISPLAY = "Keep the title and offset in the displayed string."
+_LABEL = """class Label:
+    def __str__(self):
+        return f"{self.title}: {self.offset}"
+"""
+
+
+def test_rendering_question_follows_a_unique_string_method_only_in_compact_mode() -> None:
+    assert "__str__" not in _compact_report(_DISPLAY, _LABEL, compact=False).context
+    result = _compact_report(_DISPLAY, _LABEL)
+    assert [line.number for line in result.lines] == [6, 7]
+    assert result.lines[1] == ExcerptLine(
+        "service.py", 7, '        return f"{self.title}: {self.offset}"', "Label.__str__", True
+    )
+
+
+def test_rendering_question_keeps_the_string_method_and_its_direct_helper() -> None:
+    source = """class Label:
+    def parts(self):
+        yield self.title
+        yield str(self.offset)
+    def __str__(self):
+        return " ".join(self.parts())
+"""
+    result = _compact_report("Render the title and offset in that order", source)
+    assert [line.number for line in result.lines] == [6, 7, 8, 9, 10]
+    assert {line.method for line in result.lines} == {"Label.parts", "Label.__str__"}
+
+
+def _display_import(imports: str, action: str, *, compact: bool = True) -> PythonExcerpt:
+    source = (
+        "from typing import Any\n"
+        + imports
+        + "\ndef scan():\n    return 1\ndef probe():\n    return 2\n"
+        + _LABEL
+    )
+    start = source.splitlines().index("def scan():") + 1
+    return python_edit_excerpt(
+        f"{_DISPLAY} {action}",
+        [("a.py", start), ("a.py", start + 2)],
+        {"a.py": source},
+        compact=compact,
+    )
+
+
+@pytest.mark.parametrize(
+    ("statement", "action"),
+    [
+        ("from .tools import normalize_title", "Use normalized titles."),
+        ("from tools import tidy as clean_offset", "Use cleaned offsets."),
+        ("from tools import normalize_title", "Normalize titles."),
+    ],
+)
+def test_display_uses_the_bound_action_as_its_only_import(statement: str, action: str) -> None:
+    result = _display_import(statement, action)
+    assert [line for line in result.lines if not line.method] == [
+        ExcerptLine("a.py", 2, statement, None, False)
+    ]
+    assert _display_import(statement, action, compact=False).lines[0].number == 1
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "from tools import normalize_title as tidy",
+        "from normalize_title import tidy",
+        "from tools import normalize_title_case",
+        "from tools import title_normalize",
+        "from tools import normalize_title; setup()",
+        "from tools import (\n    normalize_title,\n)",
+        "if enabled:\n    from tools import normalize_title",
+        "from tools import normalize_title\nfrom alternate import normalize_title",
+        "from tools import normalize_title\nfrom alternate import (\n    normalize_title,\n)",
+        "from tools import normalize_title\nimport later as normalize_title; display()",
+        "from tools import normalize_title, clean_offset",
+        "from tools import normalize_title  # " + "x" * 220,
+    ],
+)
+def test_unclear_display_import_keeps_the_usual_choice(statement: str) -> None:
+    result = _display_import(statement, "Keep normalized titles and cleaned offsets.")
+    assert result.lines[0] == ExcerptLine("a.py", 1, "from typing import Any", None, False)
+
+
+@pytest.mark.parametrize(
+    ("first", "hit", "expected"),
+    [
+        ("from typing import Any", 4, 2),
+        ("from typing import Any", 1, 1),
+        ("from builtins import format", 4, 1),
+    ],
+)
+def test_the_only_renderer_keeps_imports_it_uses_and_import_hits(
+    first: str, hit: int, expected: int
+) -> None:
+    body = _LABEL.replace("self.title", "format(self.title)")
+    source = f"{first}\nfrom helper import normalize_title\n{body}"
+    result = python_edit_excerpt(
+        _DISPLAY + " Use normalized titles.", [("a.py", hit)], {"a.py": source}, compact=True
+    )
+    assert [line.number for line in result.lines if line.method is None] == [expected]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Collect the title and offset.",
+        _DISPLAY + " Check len() first.",
+        _DISPLAY + " Keep scan.",
+        _DISPLAY + " Check 'probe'.",
+        _DISPLAY + " Check document.title.",
+        "Do not display the title and offset.",
+        "Change parsing without rendering the title or offset.",
+        "Fix lookup but don't change how we display the title and offset.",
+        "Reject invalid values, leaving the display of title and offset alone.",
+    ],
+)
+def test_rendering_cannot_override_a_named_operation_or_field(query: str) -> None:
+    assert "__str__" not in _compact_report(query, _LABEL).context
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _LABEL + _LABEL.replace("Label", "Ticket"),
+        _LABEL.replace("self.offset", "self.title"),
+        _LABEL.replace("self.offset", "other.offset"),
+        _LABEL.replace("self.offset", "self.offset()"),
+        _LABEL.replace("__str__(self)", "__str__(other)"),
+        _LABEL.replace("__str__(self)", "__str__(self, required)"),
+        _LABEL.replace("__str__(self)", "__str__(self, *, required)"),
+        _LABEL.replace("def __str__", "@classmethod\n    def __str__"),
+        _LABEL.replace("def __str__", "@staticmethod\n    def __str__"),
+        _LABEL.replace("def __str__", "@property\n    def __str__"),
+        _LABEL.replace("return ", "pass  # "),
+        _LABEL.replace("return ", "value = "),
+        _LABEL + "    def __str__(self):\n        return 'unrelated'\n",
+        _LABEL.replace("return f", "check()\n        " * 31 + "return f"),
+        _LABEL.replace("return f", "return lambda: f"),
+        _LABEL.replace('return f"', 'return f"' + "x" * 220),
+        _LABEL.replace('return f"{self.title}: {self.offset}"', "self.title = self.offset"),
+        _LABEL.replace(
+            'return f"{self.title}: {self.offset}"', 'return "self.title and self.offset"'
+        ),
+    ],
+)
+def test_rendering_needs_visible_field_reads_on_one_unambiguous_path(source: str) -> None:
+    assert {line.method for line in _compact_report(_DISPLAY, source).lines} == {"scan", "probe"}
+
+
+@pytest.mark.parametrize(
+    "call", ["other.parts()", "self.parts()\n    def parts(self):\n        return ''"]
+)
+def test_rendering_avoids_unrelated_and_ambiguous_helpers(call: str) -> None:
+    source = f"""class Label:
+    def parts(self):
+        return self.title + str(self.offset)
+    def __str__(self):
+        return {call}
+"""
+    assert {line.method for line in _compact_report(_DISPLAY, source).lines} == {"scan", "probe"}
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        ("render", "Render title and offset with a colon."),
+        ("check", "Reject negative offsets. The displayed title and offset should stay unchanged."),
+        ("check", "Validate that offset is positive. Preserve the display of title and offset."),
+        ("check", "Retain the displayed title and offset."),
+    ],
+)
+def test_rendering_preserves_the_addressed_operation(name: str, query: str) -> None:
+    source = (
+        f"def {name}(title, offset):\n    return offset > 0 and bool(title)\n"
+        "def probe():\n    return 2\n" + _LABEL
+    )
+    args = (query, [("a.py", 1), ("a.py", 3)], {"a.py": source})
+    assert name in {line.method for line in python_edit_excerpt(*args, compact=True).lines}
+
+
+@pytest.mark.parametrize("expr", ["self.title + self.offset", "self.parts()"])
+def test_rendering_does_not_follow_a_shadowed_receiver(expr: str) -> None:
+    source = f"""class Label:
+    def parts(self):
+        return self.title + self.offset
+    def __str__(self):
+        return ", ".join({expr} for self in self.items)
+"""
+    assert {line.method for line in _compact_report(_DISPLAY, source).lines} == {"scan", "probe"}
+
+
+def test_rendering_in_a_first_person_question() -> None:
+    assert _compact_report("How do I display the title and offset?", _LABEL) == _compact_report(
+        _DISPLAY, _LABEL
+    )
+
+
+def test_rendering_ignores_a_helper_on_the_same_line_before_return() -> None:
+    source = """class Label:
+    def audit(self):
+        log(self.title, self.offset)
+    def __str__(self):
+        self.audit(); return self.name
+"""
+    assert {line.method for line in _compact_report(_DISPLAY, source).lines} == {"scan", "probe"}
+
+
+def test_rendering_does_not_displace_a_body_hit() -> None:
+    source = "def first():\n    return title + offset\ndef second():\n    return 2\n" + _LABEL
+    args = (_DISPLAY, [("a.py", 2), ("a.py", 3)], {"a.py": source})
+    result = python_edit_excerpt(*args, compact=True)
+    assert result == python_edit_excerpt(*args)
+    assert any(line.number == 2 for line in result.lines)
+
+
+def test_rendering_keeps_a_ranked_caller_of_the_same_helper() -> None:
+    source = """class Label:
+    def inspect(self):
+        return self.parts()
+    def __str__(self):
+        return self.parts()
+    def parts(self):
+        return self.title + str(self.offset)
+"""
+    result = python_edit_excerpt(_DISPLAY, [("a.py", 2)], {"a.py": source}, compact=True)
+    assert {"Label.inspect", "Label.parts"} <= {line.method for line in result.lines}
+
+
 def test_compact_recognizes_a_repeated_term_in_a_documented_member() -> None:
     source = '''class WorkScheduler:
     def reserve_slot(self, jobs):

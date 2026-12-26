@@ -20,6 +20,15 @@ _PER_FILE = 32
 _WIDTH = 220
 _SOURCE_BYTES = 256 * 1024
 _NAME = r"[A-Za-z_]\w*"
+_RENDER = re.compile(r"\b(?:display|render|print)(?:s|ed|ing)?\b", re.I)
+_EXCLUDE_RENDER = re.compile(
+    r"(?:\b(?:no|not|never|avoid|without|leave|leaving|preserve|retain)\b|n['’]t\b)[^.!?]*"
+    + _RENDER.pattern
+    + "|"
+    + _RENDER.pattern
+    + r"[^.!?]*\b(?:unchanged|intact|alone)\b",
+    re.I,
+)
 _COMMON = frozenset(
     "and for the from with only when that this any are not other still than will should must "
     "make keep use self return can def else but".split()
@@ -103,6 +112,7 @@ class _Question:
     literal_labels: set[str]
     compact: bool
     repeated: set[str]
+    rendering: bool
 
 
 def _question(query: str, *, compact: bool) -> _Question:
@@ -132,7 +142,19 @@ def _question(query: str, *, compact: bool) -> _Question:
     for word in tuple(calls):
         if word.endswith("ed"):
             calls.update((word[:-1], word[:-2]))
+    # A display mentioned as a constraint can be outside the requested edit.
+    rendering = (
+        compact
+        and prose
+        and not (marked or literal_labels or any(name.isupper() for name in names - {"I"}))
+        and (
+            "I" not in names or re.search(r"\b(?:do|can|should|would) I\b", query, re.I) is not None
+        )
+        and bool(_RENDER.search(query))
+        and not _EXCLUDE_RENDER.search(query)
+    )
     return _Question(
+        rendering=rendering,
         words=_tokens(query),
         names=names,
         qualified=qualified,
@@ -178,7 +200,8 @@ class _File:
     path: str
     lines: list[str]
     hits: list[tuple[int, int]]
-    import_line: int | None = None
+    import_line: int | None
+    imports: list[ast.Import | ast.ImportFrom]
 
 
 def _visible(line: str) -> bool:
@@ -190,9 +213,16 @@ def _visible(line: str) -> bool:
     )
 
 
-def _import_line(tree: ast.Module, lines: list[str]) -> int | None:
+def _bound(alias: ast.alias) -> str:
+    return alias.asname or alias.name.partition(".")[0]
+
+
+def _imports(
+    tree: ast.Module, lines: list[str], *, rendering: bool
+) -> tuple[int | None, list[ast.Import | ast.ImportFrom]]:
     # Keep one import for orientation, preferring the standard library.
     last = standard = None
+    imports: list[ast.Import | ast.ImportFrom] = []
     for node in tree.body:
         if isinstance(node, (_Function, ast.ClassDef)):
             break
@@ -201,11 +231,22 @@ def _import_line(tree: ast.Module, lines: list[str]) -> int | None:
         line = lines[node.lineno]
         if not _visible(line) or ";" in line:
             continue
+        if rendering:
+            imports.append(node)
         last = node.lineno
         name = node.names[0].name if isinstance(node, ast.Import) else node.module
         if name and name.partition(".")[0] in sys.stdlib_module_names:
             standard = last
-    return standard or last
+    if imports:
+        # An ineligible import can still rebind the name on a visible line.
+        bindings = Counter(
+            _bound(alias)
+            for stmt in tree.body
+            if isinstance(stmt, (ast.Import, ast.ImportFrom))
+            for alias in stmt.names
+        )
+        imports = [node for node in imports if all(bindings[_bound(a)] == 1 for a in node.names)]
+    return standard or last, imports
 
 
 def _nodes(fn: _Function) -> Iterator[ast.AST]:
@@ -239,6 +280,7 @@ def _calls(fn: _Function, owner: str) -> dict[tuple[str, str], list[ast.Call]]:
 class _Method:
     file: _File
     owner: str
+    scope: ast.ClassDef | None
     fn: _Function
     declarations: set[int]
     signature: list[int]
@@ -346,10 +388,11 @@ def _methods(
             omitted.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
     methods = []
     # Only direct members. A function-local class would overlap its outer body.
-    scopes = [("", tree.body)] + [
-        (cls.name, cls.body) for cls in tree.body if isinstance(cls, ast.ClassDef)
-    ]
-    for owner, members in scopes:
+    scopes: list[ast.ClassDef | None] = [None]
+    scopes.extend(cls for cls in tree.body if isinstance(cls, ast.ClassDef))
+    for scope in scopes:
+        owner = scope.name if scope else ""
+        members = scope.body if scope else tree.body
         for fn in members:
             if not isinstance(fn, _Function) or not fn.end_lineno or len(owner) > _WIDTH:
                 continue
@@ -376,6 +419,7 @@ def _methods(
             method = _Method(
                 file,
                 owner,
+                scope,
                 fn,
                 declarations,
                 signature,
@@ -553,6 +597,112 @@ def _keep_helper(first: _Method, method: _Method, query: _Question) -> bool:
     return bool((_tokens(method.fn.name) & query.words) - known)
 
 
+def _rebinds_self(fn: _Function) -> bool:
+    # A comprehension target named self can make a different object look like the receiver.
+    return any(
+        isinstance(n, ast.Name) and n.id == "self" and not isinstance(n.ctx, ast.Load)
+        for n in _nodes(fn)
+    )
+
+
+def _display_path(ranked: list[_Method], names: set[str]) -> list[_Method]:
+    """Find a single string conversion that reads multiple fields from the question."""
+    methods = {m.fn: m for m in ranked}
+    renderers = {m.scope: m for m in ranked if m.scope and m.fn.name == "__str__"}
+    match: list[_Method] = []
+    for scope, renderer in renderers.items():
+        definitions = Counter(n.name for n in scope.body if isinstance(n, _Function))
+        args = renderer.fn.args
+        positional = args.posonlyargs + args.args
+        if (
+            definitions["__str__"] != 1
+            or not isinstance(renderer.fn, ast.FunctionDef)
+            or renderer.fn.decorator_list
+            or len(positional) != 1
+            or positional[0].arg != "self"
+            or args.kwonlyargs
+            or _rebinds_self(renderer.fn)
+        ):
+            continue
+        # A direct call in the returned expression can build the string in parts.
+        body = set(renderer.body)
+        returns = [
+            n
+            for n in renderer.fn.body
+            if isinstance(n, ast.Return) and n.lineno == n.end_lineno and n.lineno in body
+        ]
+        if not returns:
+            continue
+        # A different call on the same line may have an unrelated side effect.
+        returned = {c for stmt in returns for c in ast.walk(stmt) if isinstance(c, ast.Call)}
+        for fn in scope.body:
+            if (
+                not isinstance(fn, ast.FunctionDef)
+                or fn.decorator_list
+                or fn not in methods
+                or definitions[fn.name] != 1
+            ):
+                continue
+            method = methods[fn]
+            if method is not renderer and not any(
+                isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == "self"
+                and call in returned
+                for call in renderer.calls.get((renderer.owner, fn.name), ())
+            ):
+                continue
+            params = fn.args.posonlyargs + fn.args.args
+            if not params or params[0].arg != "self" or _rebinds_self(fn):
+                continue
+            visible = set(method.body)
+            targets = {c.func for calls in method.calls.values() for c in calls}
+            fields = {
+                n.attr
+                for n in _nodes(fn)
+                if isinstance(n, ast.Attribute)
+                and isinstance(n.ctx, ast.Load)
+                and isinstance(n.value, ast.Name)
+                and n.value.id == "self"
+                and n not in targets
+                and n.attr.lower() in names
+                and n.lineno in visible
+                and n.end_lineno in visible
+            }
+            if len(fields) >= 2:
+                if match:
+                    return []
+                match = [renderer] if method is renderer else [renderer, method]
+    return match
+
+
+def _display_import(path: list[_Method], query: _Question) -> int | None:
+    """A phrase such as 'normalized titles' can name an imported helper."""
+    file = path[0].file
+    usual = file.import_line
+    if usual is None or any(hit == usual for _, hit in file.hits):
+        return usual
+    used = {n.id for m in path for n in ast.walk(m.fn) if isinstance(n, ast.Name)}
+    match = None
+    for node in file.imports:
+        for alias in node.names:
+            bound = _bound(alias)
+            if node.lineno == usual and bound in used:
+                return usual
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            parts = re.fullmatch(r"([a-z]{3,})_([a-z]{3,})", bound)
+            if not parts:
+                continue
+            verb, noun = parts.groups()
+            past = verb + ("d" if verb.endswith("e") else "ed")
+            if any((word, _singular(noun)) in query.phrases for word in (verb, past)):
+                if match is not None:
+                    return usual
+                match = node.lineno
+    return match or usual
+
+
 def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
     selected = _seeds(ranked, query)
     if not selected:
@@ -578,6 +728,23 @@ def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
                     selected.append(method)
                     if len(selected) == _TOTAL // 2:
                         return selected
+    named = {word.lower() for word in query.names} if query.rendering else set()
+    if query.rendering and not any(
+        m.type_query or m.fn.name.lower() in named or any(n in m.body for _, n in m.file.hits)
+        for m in selected
+    ):
+        path = _display_path(ranked, named)
+        if (
+            path
+            and sum(m.line_count for m in path) + int(path[0].file.import_line is not None)
+            <= _PER_FILE
+            and (
+                set(path) == set(selected)
+                or not any(m is p or _calls_method(m, p) for m in selected for p in path)
+            )
+        ):
+            path[0].file.import_line = _display_import(path, query)
+            return path
     return selected
 
 
@@ -935,7 +1102,7 @@ def python_edit_excerpt(
         if "\r" in source or not source or any(n >= len(lines) for _, n in positions):
             raise ValueError("Hit does not identify a physical source line")
         tree, continuations = _parse(source)
-        file = _File(path, lines, positions, _import_line(tree, lines))
+        file = _File(path, lines, positions, *_imports(tree, lines, rendering=question.rendering))
         ranked.extend(_methods(file, tree, continuations, question))
     # On a named type, break ties in favor of complete logic over one-line accessors.
     ranked.sort(
