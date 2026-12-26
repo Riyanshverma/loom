@@ -17,7 +17,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check
 from tests.unit.nesting_transports import IDENT, probe, wire
 
-_GRANT = OPERATIONS_BY_NAME["grants.create"]
+_GRANT = OPERATIONS_BY_NAME["grants.approve"]
 _SET = OPERATIONS_BY_NAME["memory.set"]
 
 
@@ -90,7 +90,7 @@ def test_the_registered_op_refuses_before_validation() -> None:
     assert refused is not None
     assert refused.error_detail() == {
         "code": "UNKNOWN_ARGUMENT",
-        "message": _message("grants.create", ["dry_run"]),
+        "message": _message("grants.approve", ["dry_run"]),
         "ignored_args": ["dry_run"],
     }
 
