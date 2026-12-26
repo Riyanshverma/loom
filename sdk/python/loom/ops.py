@@ -521,6 +521,7 @@ OpName = Literal[
     "namespace.list_categories",
     "namespace.list_mine",
     "namespace.list_ontology",
+    "namespace.list_ontology_starters",
     "namespace.mark_seen",
     "namespace.ontology_verbs",
     "namespace.plan_ontology",
@@ -1150,6 +1151,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.list_categories",
     "namespace.list_mine",
     "namespace.list_ontology",
+    "namespace.list_ontology_starters",
     "namespace.mark_seen",
     "namespace.ontology_verbs",
     "namespace.plan_ontology",
@@ -6925,6 +6927,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "namespace.list_ontology_starters": OpSpec(
+        "namespace.list_ontology_starters",
+        "NamespaceListOntologyStartersInput",
+        "NamespaceListOntologyStartersBody",
+        "NamespaceListOntologyStartersOutput",
+        True,
+        "viewer",
+        "experimental",
+        20,
+        False,
+        True,
+    ),
     "namespace.mark_seen": OpSpec(
         "namespace.mark_seen",
         "NamespaceMarkSeenInput",
@@ -9842,6 +9856,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.list": {"audience": "audience"},
     "namespace.list_accessible": {"reply_offset": ""},
     "namespace.list_categories": {"reply_offset": "", "audience": "audience"},
+    "namespace.list_ontology_starters": {"reply_offset": ""},
     "namespace.ontology_verbs": {"reply_offset": "", "audience": "audience"},
     "namespace.plan_ontology": {"audience": "audience"},
     "namespace.search_categories": {"reply_offset": "", "audience": "audience"},
@@ -10282,6 +10297,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_namespace_list_categories": "namespace.list_categories",
     "loom_namespace_list_mine": "namespace.list_mine",
     "loom_namespace_list_ontology": "namespace.list_ontology",
+    "loom_namespace_list_ontology_starters": "namespace.list_ontology_starters",
     "loom_namespace_mark_seen": "namespace.mark_seen",
     "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
     "loom_namespace_plan_ontology": "namespace.plan_ontology",
@@ -42316,12 +42332,13 @@ class MentorGuideOutput(TypedDict, total=False):
 
 
 class NamespaceApplyOntologyInput(TypedDict, total=False):
-    "Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed."
+    "Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed."
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
-    document: Required[str]
+    document: NotRequired[Optional[str]]
+    starter: NotRequired[Optional[str]]
     format: NotRequired[Literal["yaml", "json"]]
     base: NotRequired[Optional[str]]
     mode: NotRequired[Literal["create_update", "create_only"]]
@@ -42351,12 +42368,13 @@ class ExpectRow(TypedDict, total=False):
 
 
 class NamespaceApplyOntologyBody(TypedDict, total=False):
-    "Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed."
+    "Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed."
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
-    document: Required[str]
+    document: NotRequired[Optional[str]]
+    starter: NotRequired[Optional[str]]
     format: NotRequired[Literal["yaml", "json"]]
     base: NotRequired[Optional[str]]
     mode: NotRequired[Literal["create_update", "create_only"]]
@@ -42387,6 +42405,7 @@ class NamespaceApplyOntologyOutput(TypedDict, total=False):
     first_types: NotRequired[Optional[str]]
     types_accepted: NotRequired[int]
     offered_per_input: NotRequired[int]
+    version: NotRequired[Optional[str]]
     applied: Required["AppliedCounts"]
 
 
@@ -42447,6 +42466,7 @@ class AppliedCounts(TypedDict, total=False):
     written: Required[int]
     skipped: NotRequired[list["TermRef"]]
     recorded: NotRequired[bool]
+    starter: NotRequired[str]
 
 
 class NamespaceAuditInput(TypedDict, total=False):
@@ -43466,6 +43486,47 @@ class ExtractionOffer(TypedDict, total=False):
     offered_per_input: Required[int]
 
 
+class NamespaceListOntologyStartersInput(TypedDict, total=False):
+    "List the starter vocabularies plan_ontology and apply_ontology take, with their terms."
+
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+
+
+class NamespaceListOntologyStartersBody(TypedDict, total=False):
+    "List the starter vocabularies plan_ontology and apply_ontology take, with their terms."
+
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+
+
+class NamespaceListOntologyStartersOutput(TypedDict, total=False):
+    starters: Required[list["OntologyStarter"]]
+
+
+class OntologyStarter(TypedDict, total=False):
+    name: Required[str]
+    version: Required[int]
+    latest: Required[int]
+    title: Required[str]
+    summary: Required[str]
+    terms: Required[list["StarterTerm"]]
+
+
+class StarterTerm(TypedDict, total=False):
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    description: Required[str]
+    aliases: NotRequired[list[str]]
+    follow: NotRequired[Literal["", "seed"]]
+
+
 class NamespaceMarkSeenInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -43530,12 +43591,13 @@ class OntologyVerb(TypedDict, total=False):
 
 
 class NamespacePlanOntologyInput(TypedDict, total=False):
-    "Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."
+    "Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing."
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
-    document: Required[str]
+    document: NotRequired[Optional[str]]
+    starter: NotRequired[Optional[str]]
     format: NotRequired[Literal["yaml", "json"]]
     base: NotRequired[Optional[str]]
     mode: NotRequired[Literal["create_update", "create_only"]]
@@ -43554,12 +43616,13 @@ class NamespacePlanOntologyInput(TypedDict, total=False):
 
 
 class NamespacePlanOntologyBody(TypedDict, total=False):
-    "Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."
+    "Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing."
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
-    document: Required[str]
+    document: NotRequired[Optional[str]]
+    starter: NotRequired[Optional[str]]
     format: NotRequired[Literal["yaml", "json"]]
     base: NotRequired[Optional[str]]
     mode: NotRequired[Literal["create_update", "create_only"]]
@@ -43590,6 +43653,7 @@ class NamespacePlanOntologyOutput(TypedDict, total=False):
     first_types: NotRequired[Optional[str]]
     types_accepted: NotRequired[int]
     offered_per_input: NotRequired[int]
+    version: NotRequired[Optional[str]]
 
 
 class NamespaceRegisterInput(TypedDict, total=False):

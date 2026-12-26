@@ -10909,6 +10909,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.list_categories": 80,
     "namespace.list_mine": 120,
     "namespace.list_ontology": 60,
+    # Loom's starter documents, parsed once per process; no statement.
+    "namespace.list_ontology_starters": 20,
     "namespace.mark_seen": 50,
     # The snapshot (cached) and one grouped read of the namespace's triple rows, capped as
     # the tune report's verb read is.

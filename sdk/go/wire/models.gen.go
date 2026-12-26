@@ -470,6 +470,7 @@ type AppliedCounts struct {
 	Written  int64      `json:"written"`
 	Skipped  *[]TermRef `json:"skipped,omitempty"`
 	Recorded *bool      `json:"recorded,omitempty"`
+	Starter  *string    `json:"starter,omitempty"`
 }
 
 // AppliedFile is a model used by Loom operations.
@@ -22313,7 +22314,8 @@ type NamespaceApplyOntologyInput struct {
 	Audience       Optional[string]      `json:"audience,omitempty"`
 	Org            string                `json:"org"`
 	Namespace      string                `json:"namespace"`
-	Document       string                `json:"document"`
+	Document       Optional[string]      `json:"document,omitempty"`
+	Starter        Optional[string]      `json:"starter,omitempty"`
 	Format         *string               `json:"format,omitempty"`
 	Base           Optional[string]      `json:"base,omitempty"`
 	Mode           *string               `json:"mode,omitempty"`
@@ -22349,6 +22351,7 @@ type NamespaceApplyOntologyOutput struct {
 	FirstTypes      Optional[string]      `json:"first_types,omitempty"`
 	TypesAccepted   *int64                `json:"types_accepted,omitempty"`
 	OfferedPerInput *int64                `json:"offered_per_input,omitempty"`
+	Version         Optional[string]      `json:"version,omitempty"`
 	Applied         AppliedCounts         `json:"applied"`
 }
 
@@ -22971,6 +22974,24 @@ type NamespaceListOntologyOutput struct {
 	FilesTruncated  *bool                        `json:"files_truncated,omitempty"`
 }
 
+// NamespaceListOntologyStartersInput is the request to namespace.list_ontology_starters.
+type NamespaceListOntologyStartersInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             *string          `json:"org,omitempty"`
+}
+
+// NamespaceListOntologyStartersOutput is the response from namespace.list_ontology_starters.
+type NamespaceListOntologyStartersOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Starters    []OntologyStarter  `json:"starters"`
+}
+
 // NamespaceListOutput is the response from namespace.list.
 type NamespaceListOutput struct {
 	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
@@ -23034,7 +23055,8 @@ type NamespacePlanOntologyInput struct {
 	Audience       Optional[string]    `json:"audience,omitempty"`
 	Org            string              `json:"org"`
 	Namespace      string              `json:"namespace"`
-	Document       string              `json:"document"`
+	Document       Optional[string]    `json:"document,omitempty"`
+	Starter        Optional[string]    `json:"starter,omitempty"`
 	Format         *string             `json:"format,omitempty"`
 	Base           Optional[string]    `json:"base,omitempty"`
 	Mode           *string             `json:"mode,omitempty"`
@@ -23070,6 +23092,7 @@ type NamespacePlanOntologyOutput struct {
 	FirstTypes      Optional[string]      `json:"first_types,omitempty"`
 	TypesAccepted   *int64                `json:"types_accepted,omitempty"`
 	OfferedPerInput *int64                `json:"offered_per_input,omitempty"`
+	Version         Optional[string]      `json:"version,omitempty"`
 }
 
 // NamespacePolicy is a model used by Loom operations.
@@ -23893,6 +23916,16 @@ type OntologyRef struct {
 	ConfirmedBy     *string          `json:"confirmed_by,omitempty"`
 	ConfirmedAt     Optional[string] `json:"confirmed_at,omitempty"`
 	ConfirmedNote   *string          `json:"confirmed_note,omitempty"`
+}
+
+// OntologyStarter is a model used by Loom operations.
+type OntologyStarter struct {
+	Name    string        `json:"name"`
+	Version int64         `json:"version"`
+	Latest  int64         `json:"latest"`
+	Title   string        `json:"title"`
+	Summary string        `json:"summary"`
+	Terms   []StarterTerm `json:"terms"`
 }
 
 // OntologyVerb is a model used by Loom operations.
@@ -30007,6 +30040,15 @@ type StackSignatureFacet struct {
 	Fence        Optional[string] `json:"fence,omitempty"`
 	Frames       *int64           `json:"frames,omitempty"`
 	FramePattern Optional[string] `json:"frame_pattern,omitempty"`
+}
+
+// StarterTerm is a model used by Loom operations.
+type StarterTerm struct {
+	Kind        string    `json:"kind"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Aliases     *[]string `json:"aliases,omitempty"`
+	Follow      *string   `json:"follow,omitempty"`
 }
 
 // StatusSet is a model used by Loom operations.

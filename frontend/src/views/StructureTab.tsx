@@ -86,6 +86,8 @@ import { type Placed, treeOrder } from "./structure/treeOrder";
 import { VerbsOutsidePanel } from "./structure/VerbsOutsidePanel";
 import { ExportDialog } from "./structure/ExportDialog";
 import { ApplyFileDialog } from "./structure/ApplyFileDialog";
+import { BulkAcceptNotice } from "./structure/BulkAcceptNotice";
+import { StarterDialog } from "./structure/StarterDialog";
 import { SubtypesDialog, liveChildren } from "./structure/SubtypesDialog";
 import { applyTerms, entriesMax, termsFailure } from "../lib/ontologyRefusals";
 import {
@@ -800,7 +802,9 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  * the possibly stale and the retired and rejected ones under their own filters, which the
  * address keeps, as it keeps Origin, which lists the namespace's own terms or the seed's
  * alone. While the namespace sets no term of its own, a first-run block above the seed
- * relations offers Add term and Draft from code. Find narrows the rows by name and alias.
+ * relations offers Add term, a starter vocabulary, a file and Draft from code; while terms
+ * from a starter are pending, a notice above the list accepts them in one apply. Find
+ * narrows the rows by name and alias.
  * The rows are one tab stop, drawn a step at a time; a row's name opens TermDialog, and its
  * button and menu change its status at once, a retire or a reject with an Undo. A possibly
  * stale row shows what changed behind a disclosure, open under its filter, where Still
@@ -859,6 +863,7 @@ function Vocabulary({
   const [settled, setSettled] = useState<Settled | null>(null);
   const [exporting, setExporting] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [starting, setStarting] = useState(false);
   // The entity type a retire asks about, with the live types naming it as their parent type.
   const [subtypes, setSubtypes] = useState<{ entry: OntologyEntry; children: string[] } | null>(null);
   const [subtypesBusy, setSubtypesBusy] = useState(false);
@@ -1004,6 +1009,16 @@ function Vocabulary({
     const at = names.findIndex((el) => el.dataset.key === key);
     return at < 0 ? -1 : names.slice(0, at).filter((el) => el.hasAttribute("data-row-open")).length;
   };
+
+  // The first-run block leaves once a re-read lists a term the namespace sets, such as after
+  // an apply opened from one of its buttons. A focus that left with that button goes to
+  // More, where an apply opened from More leaves it.
+  const more = useRef<HTMLButtonElement>(null);
+  const wasFirstRun = useRef(false);
+  useLayoutEffect(() => {
+    if (wasFirstRun.current && !firstRun && document.activeElement === document.body) more.current?.focus();
+    wasFirstRun.current = firstRun;
+  }, [firstRun]);
 
   // A worklist link: its filter, and its row drawn past Show more with "What changed" open;
   // a term its filter does not list is said so. Find, and an Origin that hides the term, are
@@ -1447,8 +1462,10 @@ function Vocabulary({
         origin={origin}
         onOrigin={changeOrigin}
         filterBox={filterBox}
+        more={more}
         registerReason={registerReason}
         onAdd={add}
+        onStarter={() => setStarting(true)}
         onExport={() => setExporting(true)}
         onApply={() => setApplying(true)}
       />
@@ -1464,6 +1481,18 @@ function Vocabulary({
           onClose={() => setApplying(false)}
         />
       )}
+      {starting && (
+        <StarterDialog
+          scope={identity}
+          entries={entries}
+          applyReason={applyReason}
+          onApplied={(said) => {
+            setNotice(said);
+            refresh();
+          }}
+          onClose={() => setStarting(false)}
+        />
+      )}
       {subtypes && (
         <SubtypesDialog
           name={subtypes.entry.name}
@@ -1475,6 +1504,17 @@ function Vocabulary({
           onCancel={() => setSubtypes(null)}
         />
       )}
+      <BulkAcceptNotice
+        scope={identity}
+        entries={entries}
+        applyReason={applyReason}
+        onAccepted={(said) => {
+          toast(said, "ok");
+          heading()?.focus();
+          refresh();
+        }}
+        onFailed={(err, starter) => multiFailed(docsText("ui.structure.bulk.failed", { starter }))(err)}
+      />
       {latestFile && (
         <p className="m-0 mt-1 break-all text-xs text-text-muted">
           {latestFile.commit
@@ -1499,11 +1539,14 @@ function Vocabulary({
           actions={
             <>
               <AddTermButton primary reason={registerReason} onAdd={add} />
-              <DraftFromCode />
-              {/* A viewer previews what a file would change. */}
+              {/* A viewer previews what a starter or a file would change. */}
+              <Button type="secondary" htmlType="button" onClick={() => setStarting(true)}>
+                {docsText(applyReason ? "ui.structure.starter.preview_first" : "ui.structure.starter.open_first")}
+              </Button>
               <Button type="secondary" htmlType="button" onClick={() => setApplying(true)}>
                 {docsText(applyReason ? "ui.structure.review.preview_first" : "ui.structure.review.open_first")}
               </Button>
+              <DraftFromCode />
             </>
           }
         />

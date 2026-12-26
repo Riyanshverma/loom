@@ -1,9 +1,10 @@
-"""`loom ontology apply`, `applied`, `accept` and `retire` with a subtypes flag against a
-fake server: the plan's rows, field lines, resolve flags and totals, the lines after them,
-the apply of the plan's `expect`, the line an apply that recorded no version prints, bare
-term names given their kind by a first plan, one retry after a 429, a refused plan, the
-applied versions and what nothing recorded and nothing read print, the in-memory applies'
-documents, and the exit codes."""
+"""`loom ontology apply`, `applied`, `starters`, `accept` and `retire` with a subtypes flag
+against a fake server: the plan's rows, field lines, resolve flags and totals, the lines
+after them, the apply of the plan's `expect`, the line an apply that recorded no version
+prints, bare term names given their kind by a first plan, one retry after a 429, a refused
+plan, the applied versions and what nothing recorded and nothing read print, a starter's
+blocks, plan, sentences and usage errors, the in-memory applies' documents, `accept
+--source`, and the exit codes."""
 
 from __future__ import annotations
 
@@ -23,6 +24,8 @@ APPLY = "namespace.apply_ontology"
 LIST = "namespace.list_ontology"
 EXPORT = "namespace.export_ontology"
 REGISTER = "namespace.register_ontology"
+STARTERS = "namespace.list_ontology_starters"
+ENGINEERING = "starter:engineering@1"
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
 SHA = "a" * 64
 
@@ -103,6 +106,7 @@ class Server:
         self.listed: dict[str, Any] = {"entries": [], "files": []}
         self.exported: dict[str, Any] = {}
         self.terms: list[dict[str, Any]] = []
+        self.starters: httpx.Response = httpx.Response(200, json={"starters": []})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -119,6 +123,8 @@ class Server:
             return httpx.Response(200, json=answer)
         if op == EXPORT:
             return httpx.Response(200, json=self.exported)
+        if op == STARTERS:
+            return self.starters
         if op == REGISTER:
             assert self.refusal is not None
             return httpx.Response(self.refusal[0], json=self.refusal[1])
@@ -745,3 +751,270 @@ def test_a_type_with_no_live_subtypes_retires_alone_and_a_retired_one_is_left(
     server.exported = _exported(_type("service", "retired"))
     assert _run(capsys, "retire", "service", "--detach-subtypes")[0] == 0
     assert len(server.bodies(PLAN)) == 1
+
+
+def _starter_term(name: str, kind: str = "entity_type") -> dict[str, Any]:
+    return {"kind": kind, "name": name, "description": "", "aliases": [], "follow": ""}
+
+
+def test_starters_prints_one_block_per_starter_its_names_wrapped(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = [f"term_number_{i:02d}" for i in range(8)]
+    answer = {
+        "starters": [
+            {
+                "name": "engineering",
+                "version": 1,
+                "latest": 1,
+                "title": "Engineering",
+                "summary": "Services and teams",
+                "terms": [_starter_term(n) for n in names],
+            },
+            {
+                "name": "customer",
+                "version": 1,
+                "latest": 1,
+                "title": "Customer",
+                "summary": "Accounts",
+                "terms": [_starter_term("account")],
+            },
+        ]
+    }
+    server.starters = httpx.Response(200, json=answer)
+    code, out, err = _run(capsys, "starters")
+    assert (code, err) == (0, "")
+    assert out == (
+        "engineering@1  Engineering  8 terms\n"
+        "Services and teams\n"
+        + ", ".join(names[:6])
+        + ",\n"
+        + ", ".join(names[6:])
+        + "\n\ncustomer@1  Customer  1 term\nAccounts\naccount\n"
+    )
+    assert max(len(line) for line in out.splitlines()) <= 100
+    code, out, _ = _run(capsys, "starters", "--json")
+    assert (code, json.loads(out)) == (0, answer)
+    server.starters = httpx.Response(404, json={"detail": {"code": "UNKNOWN_OP"}})
+    assert _run(capsys, "starters") == (
+        1,
+        "",
+        "loom ontology starters: this server does not support starter vocabularies yet; try "
+        "again after the upgrade\n",
+    )
+
+
+def _starter_plan(*rows: dict[str, Any]) -> dict[str, Any]:
+    return _plan(*rows, version="engineering@1")
+
+
+def test_apply_starter_plans_the_starter_and_names_its_version(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kept = _row("entity_type", "team", "kept")
+    # `only` leaves the refused term out of the second plan
+    server.plans = [httpx.Response(200, json=_starter_plan(ADD, kept, REFUSED))]
+    server.plan = _starter_plan(ADD, kept, _row("entity_type", "incident", "untouched"))
+    code, out, _ = _run(capsys, "apply", "--starter", "engineering", "--only", "invoice")
+    assert code == 0
+    assert out.splitlines()[-2:] == ["Starter vocabulary engineering@1.", APPLY_HINT]
+    first, second = server.bodies(PLAN)
+    assert first == {"starter": "engineering", "on_refusal": "stop", "status": "accepted"}
+    assert second["only"] == [{"kind": "entity_type", "name": "invoice"}]
+
+
+def test_a_starter_s_apply_says_when_extraction_uses_its_terms_or_how_to_accept_them(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.plan = _starter_plan(ADD)
+    server.applied = {**server.plan, "applied": {"written": 11, "skipped": []}}
+    assert _run(capsys, "apply", "--starter", "engineering", "--apply")[:2] == (
+        0,
+        "Added 11 terms from engineering@1. Extraction uses them within a minute; agents are "
+        "told nothing new until a term has usage notes.\n",
+    )
+    follow = [{"field": "layer", "result": "follow"}, {"field": "memory_facts", "result": True}]
+    server.plan = _starter_plan(ADD, _row("relation_verb", "caused_by", "add", fields=follow))
+    server.applied = {**server.plan, "applied": {"written": 2, "skipped": []}}
+    code, out, _ = _run(capsys, "apply", "--starter", "engineering", "--pending", "--apply")
+    accept = (
+        "`loom ontology accept --source starter:engineering@1 --apply --org acme --namespace "
+        "billing`.\n"
+    )
+    assert (code, out) == (
+        0,
+        f"Added 2 terms from engineering@1. 1 of them is pending; accept it with {accept}",
+    )
+    assert server.bodies(PLAN)[-1]["status"] == "pending"
+    # the pronoun follows the count: one term written, or several pending
+    server.plan = _starter_plan(ADD)
+    server.applied = {**server.plan, "applied": {"written": 1, "skipped": []}}
+    assert _run(capsys, "apply", "--starter", "engineering", "--pending", "--apply")[1] == (
+        f"Added 1 term from engineering@1. It is pending; accept it with {accept}"
+    )
+    server.plan = _starter_plan(ADD, _row("entity_type", "team", "add"))
+    server.applied = {**server.plan, "applied": {"written": 2, "skipped": []}}
+    assert _run(capsys, "apply", "--starter", "engineering", "--pending", "--apply")[1] == (
+        f"Added 2 terms from engineering@1. 2 of them are pending; accept them with {accept}"
+    )
+    server.applied = {**server.plan, "applied": {"written": 0, "skipped": []}}
+    assert _run(capsys, "apply", "--starter", "engineering", "--apply")[1] == (
+        "Nothing to add: billing holds every term of engineering@1.\n"
+    )
+
+
+def test_a_starter_s_apply_sends_the_version_its_plan_previewed(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the apply sends the bare name again, which a server of another build may
+    resolve to another version than the plan's."""
+    server.plan = _starter_plan(ADD)
+    assert _run(capsys, "apply", "--starter", "engineering", "--apply")[0] == 0
+    sent = [b["starter"] for b in (*server.bodies(PLAN), *server.bodies(APPLY))]
+    assert sent == ["engineering", "engineering@1"]
+
+
+def test_a_busy_starter_plan_is_said_as_vocabulary_checks(
+    server: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a starter's busy plan names a file, which a starter has none of."""
+
+    async def sleep(s: float) -> None:
+        pass
+
+    monkeypatch.setattr("loom.cli_ontology.asyncio.sleep", sleep)
+    limited = {"detail": {"code": "RATE_LIMITED", "retry_after_s": 3}}
+    # more 429s than the client's pacing and the command's one retry send
+    server.plans = [httpx.Response(429, headers={"Retry-After": "3"}, json=limited)] * 50
+    assert _run(capsys, "apply", "--starter", "engineering") == (
+        1,
+        "",
+        "loom ontology apply: Too many vocabulary checks in billing right now; try again in 3 s\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        ([], "give FILE or --starter"),
+        (["FILE", "--starter", "engineering"], "give FILE or --starter, not both"),
+        (
+            ["--starter", "engineering", "--base", "b.yaml", "--prune"],
+            "--starter only adds the terms billing does not hold; leave out --base and --prune",
+        ),
+        (
+            ["--starter", "engineering", "--source", "x", "--commit", "3f2a1c9"],
+            "--starter only adds the terms billing does not hold; leave out --source and --commit",
+        ),
+    ],
+)
+def test_apply_without_one_of_file_and_starter_or_with_a_file_s_flags_is_a_usage_error(
+    server: Server, ontology: Path, capsys: pytest.CaptureFixture[str], argv: list[str], said: str
+) -> None:
+    argv = [str(ontology) if a == "FILE" else a for a in argv]
+    assert _run(capsys, "apply", *argv) == (2, "", f"loom ontology apply: {said}\n")
+    assert server.sent == []
+
+
+def test_a_starter_written_otherwise_is_refused_by_the_parser(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        _run(capsys, "apply", "--starter", "Engineering")
+    assert stopped.value.code == 2
+    assert "is not NAME or NAME@VERSION" in capsys.readouterr().err
+    assert server.sent == []
+
+
+@pytest.mark.parametrize("op", [PLAN, APPLY])
+def test_a_server_without_starters_is_named(
+    server: Server, capsys: pytest.CaptureFixture[str], op: str
+) -> None:
+    """Fails when a server a release behind, which requires a document, is said to refuse
+    the starter itself, also when only the apply reaches one."""
+    missing = {"type": "missing", "loc": ["body", "document"], "msg": "Field required"}
+    detail = {"code": "VALIDATION_FAILED", "message": "invalid", "errors": [missing]}
+    refusal = [httpx.Response(422, json={"detail": detail})]
+    if op == PLAN:
+        server.plans = refusal
+    else:
+        server.plan = _starter_plan(ADD)
+        server.applies = refusal
+    assert _run(capsys, "apply", "--starter", "engineering", "--apply") == (
+        1,
+        "",
+        "loom ontology apply: this server does not support starter vocabularies yet; try "
+        "again after the upgrade\n",
+    )
+    assert server.sent[-1][0] == op
+
+
+def test_accept_source_accepts_every_pending_term_from_that_source(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    team, incident = _type("team", "pending"), _type("incident", "pending")
+    server.listed = {
+        "entries": [
+            *_listed(team | {"source": ENGINEERING}, incident | {"source": ENGINEERING}),
+            *_listed(_type("deal", "pending", source="file:acme/shop:ontology.yaml")),
+        ]
+    }
+    server.exported = _exported(team, incident, _type("deal", "pending"))
+    server.plan = _plan(
+        _row("entity_type", "team", "change"), _row("entity_type", "incident", "change")
+    )
+    code, out, _ = _run(capsys, "accept", "--source", ENGINEERING, "--apply")
+    assert (code, out) == (0, "Accepted 2 terms from engineering@1.\n")
+    assert server.bodies(LIST)[-1] == {"status": "pending"}
+    sent = server.bodies(APPLY)[-1]
+    assert sent["keep_source"] is True
+    assert sent["only"] == [
+        {"kind": "entity_type", "name": "team"},
+        {"kind": "entity_type", "name": "incident"},
+    ]
+    assert json.loads(sent["document"])["terms"] == [
+        team | {"status": "accepted"},
+        incident | {"status": "accepted"},
+    ]
+
+
+def test_accept_source_with_nothing_pending_or_with_names_sends_no_plan(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.exported = _exported(_type("team"))
+    assert _run(capsys, "accept", "--source", ENGINEERING) == (
+        0,
+        "",
+        "loom ontology accept: no pending term from starter:engineering@1 in billing; nothing "
+        "to accept\n",
+    )
+    assert _run(capsys, "accept", "team", "--source", ENGINEERING) == (
+        2,
+        "",
+        "loom ontology accept: give pending terms or --source, not both\n",
+    )
+    assert _run(capsys, "accept")[::2] == (
+        2,
+        "loom ontology accept: give pending terms or --source\n",
+    )
+    # --kind narrows NAME: beside --source it would be ignored
+    assert _run(capsys, "accept", "--source", ENGINEERING, "--kind", "entity_type") == (
+        2,
+        "",
+        "loom ontology accept: --source accepts every pending term from starter:engineering@1; "
+        "leave out --kind\n",
+    )
+    assert server.bodies(PLAN) == []
+
+
+def test_accept_source_of_a_starter_without_its_version_is_a_usage_error(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Every term a starter adds records `starter:<name>@<version>`: a bare name matches none.
+    assert _run(capsys, "accept", "--source", "starter:engineering", "--apply") == (
+        2,
+        "",
+        "loom ontology accept: --source starter:engineering names no version; give the one "
+        "its terms record, such as starter:engineering@1\n",
+    )
+    assert server.sent == []

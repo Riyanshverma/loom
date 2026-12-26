@@ -798,6 +798,18 @@ def test_an_end_user_gets_no_directory_self_service() -> None:
     assert {"collection.create", "collection.list"} <= gates.END_USER_ORG_OPS
 
 
+def test_an_end_user_lists_no_starter_vocabulary() -> None:
+    """The starters feed an admin's plan: their list is an org-level op an end user is
+    refused, as docs/features/team-vocabulary.md says."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    op = OPERATIONS_BY_NAME["namespace.list_ontology_starters"]
+    target = gates.Target(org=ORG, namespace=None, named_namespace=None, register_namespace=None)
+    with pytest.raises(PermissionError, match="not open to an end user"):
+        asyncio.run(gates.authorize(op, _user("alice"), target, transport="http"))
+
+
 def test_an_erasure_rewrite_outranks_a_row_versioned_by_a_faster_clock() -> None:
     from server.erasure.store import steps_principals
 

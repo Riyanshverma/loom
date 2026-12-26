@@ -145,16 +145,17 @@ Every document loads back as the tree it was written from under both PyYAML's lo
 
 ## Plan and apply
 
-`namespace.plan_ontology` (viewer) reads a document and answers what applying it would change, one row per term, and writes nothing. `namespace.apply_ontology` (admin) takes the same input and writes it. Both read a document of at most 2 MiB in UTF-8, and refuse a longer one with 422 `document_too_large` (apply it [in parts](#files-past-2-mib)) and one they cannot read with 422 `document_invalid`, at its `line` where it has one; each refusal names the `document`, `file` or `base`. YAML is parsed by libyaml, one document at a time per server process: a second parse waits up to 2 seconds, then answers 503 `parse_busy`. JSON with a duplicate key is refused.
+`namespace.plan_ontology` (viewer) reads a document, or a [starter vocabulary](team-vocabulary.md#starter-vocabularies), and answers what applying it would change, one row per term, and writes nothing. `namespace.apply_ontology` (admin) takes the same input and writes it. Both read a document of at most 2 MiB in UTF-8, and refuse a longer one with 422 `document_too_large` (apply it [in parts](#files-past-2-mib)) and one they cannot read with 422 `document_invalid`, at its `line` where it has one; each refusal names the `document`, `file` or `base`. YAML is parsed by libyaml, one document at a time per server process: a second parse waits up to 2 seconds, then answers 503 `parse_busy`. JSON with a duplicate key is refused.
 
 Both take `audience`, as every read of content does, and serve only what you and that audience may both read: a code ref in a repository either of you cannot read is never named. A plan for an audience leaves the live binding check to the apply, as a viewer's plan does. A plan past its reply budget (`reply_chars`, or over MCP `mcp_reply_max_chars`) is refused with `reply_budget_too_small`, never cut, since an apply sent its `expect` writes what the plan previewed: narrow it with `only`.
 
 | Input         | Default         | Means                                                                                                                                            |
 | ------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `document`    | required        | The `loom-ontology/1` document.                                                                                                                  |
+| `document`    | none            | The `loom-ontology/1` document. Send it or `starter`, not both.                                                                                  |
+| `starter`     | none            | A starter vocabulary, `engineering` or `engineering@1`; without a version, the latest. Takes no `base`, `prune`, `source` or `commit`.           |
 | `format`      | `yaml`          | `yaml` or `json`.                                                                                                                                |
 | `base`        | none            | The version of the file Loom last applied, in the file's `format`: it turns on the three-way comparison below.                                   |
-| `mode`        | `create_update` | `create_only` adds terms and never changes one Loom holds.                                                                                       |
+| `mode`        | `create_update` | `create_only` adds terms and never changes one Loom holds; a starter is always `create_only`.                                                    |
 | `prune`       | `false`         | Also retire terms the file does not hold; with `base`, only the ones the base held, at the layer it held them. Refused with `create_only`.       |
 | `take_file`   | `[]`            | Terms whose conflicts take the file's values.                                                                                                    |
 | `keep_loom`   | `[]`            | Terms that keep Loom's version, whatever the file or `prune` would change in them.                                                               |
@@ -162,7 +163,7 @@ Both take `audience`, as every read of content does, and serve only what you and
 | `retarget`    | `false`         | Allow `prune` for a file whose `scope` names another namespace.                                                                                  |
 | `source`      | none            | The file's label, such as `acme/shop:ontology.yaml`: an apply records the version it applied, and a plan answers the last one in `last_applied`. |
 | `commit`      | none            | The file's commit, recorded with `source`.                                                                                                       |
-| `keep_source` | `false`         | Keep each written term's recorded source, for an edit built from listed terms; refused with `source` or `commit`.                                |
+| `keep_source` | `false`         | Keep each written term's recorded source, for an edit built from listed terms; refused with `source`, `commit` or `starter`.                     |
 | `on_refusal`  | `stop`          | `stop` writes nothing while a term is refused; `skip` leaves refused terms out. A conflict nobody resolved stops either way.                     |
 | `status`      | `accepted`      | The status of the terms an apply adds; `pending` adds them for review.                                                                           |
 | `expect`      | none            | Apply only, optional: the plan's `expect`, so the apply writes exactly what the plan showed; left out, it writes what it plans now.              |
@@ -199,7 +200,7 @@ An apply writes nothing while a term is refused under `on_refusal: stop` or a co
 
 A namespace holds at most `namespace_ontology_entries_max` live terms (5,000 by default); a register, a seed move or an apply past it is refused with `ontology_entries_max`. Code refs Loom does not store yet are resolved in the code index before any term is planned: a term listing more than 8 is refused as `document_invalid`, and a file in which more terms than `namespace_ontology_entries_max` name such refs is refused whole with `ontology_entries_max`, so apply it in parts. A ref Loom stores is never read in the index, whatever form the file writes it in, such as a path in the namespace's repository, so a term keeps it after its code moved. A base's refs are only compared, so they read no index: a ref the base writes in any form a file takes matches the stored ref it names, also after its code is gone, and is removed when the file drops it. A base ref in no repository you read is compared as written and refuses nothing. Plan and apply draw on the `ontology.file` rate class, 12 calls and one more every 5 seconds per namespace.
 
-A written term records where it came from in `source`: `file:<source>@<commit>`, `file:` when no `source` was sent, or, with `keep_source`, what it held.
+A written term records where it came from in `source`: `file:<source>@<commit>`, `file:` when no `source` was sent, `starter:<name>@<version>` for a starter, or, with `keep_source`, what it held. A plan of a starter names the version it planned in `version` (`engineering@1`), and `applied.starter` names the starter every term row an apply stored records, as with a bulk Accept of a starter's pending terms, or `""`.
 
 ### Files past 2 MiB
 
@@ -240,7 +241,7 @@ Rows an apply leaves as they are print only with `--all`. With `--source` it pri
 
 `applied` prints `SOURCE  COMMIT  AT  BY` for each file the namespace applied, or with `--source` the one; `--json` prints the list, or the one entry or `null`. Nothing recorded exits 0 (`No applied version of acme/shop:ontology.yaml in billing.`), so a first run takes no base; a list that could not read the versions exits 1 and prints nothing on standard output, never as nothing recorded.
 
-`accept TERM...` accepts pending terms in one apply, so a pending type and its pending parent type are accepted together, and `retire TYPE --with-subtypes` retires an entity type with every live subtype below it, or `--detach-subtypes` makes its subtypes top-level and retires it, in one apply. Each keeps every term's recorded source.
+`apply --starter NAME[@VERSION]` plans a [starter vocabulary](team-vocabulary.md#starter-vocabularies) in place of FILE. `accept TERM...` accepts pending terms in one apply, so a pending type and its pending parent type are accepted together, `accept --source starter:engineering@1` accepts every pending term an apply recorded with that source, and `retire TYPE --with-subtypes` retires an entity type with every live subtype below it, or `--detach-subtypes` makes its subtypes top-level and retires it, in one apply. Each keeps every term's recorded source.
 
 ## Plan and apply from Python
 
@@ -285,7 +286,7 @@ On the list, a term's row says where a file or a starter last set the term (**Ap
 ## Where to use it
 
 - `namespace.export_ontology` ([reference](../reference/operations/namespace.md#namespaceexport_ontology)): in the dashboard, Settings → Structure → **More** → **Export vocabulary**; `loom ontology export`; the SDKs' generated `export_ontology` (Python) and `exportOntology` (TypeScript) methods; over MCP, through `loom_op`.
-- `namespace.plan_ontology` and `namespace.apply_ontology` ([reference](../reference/operations/namespace.md#namespaceplan_ontology)): Settings → Structure → **More** → **Apply file**; `loom ontology apply`, `accept` and `retire --with-subtypes`; the SDKs' generated `plan_ontology` and `apply_ontology` (Python, [above](#plan-and-apply-from-python)) and `planOntology` and `applyOntology` (TypeScript) methods; over MCP, through `loom_op`.
+- `namespace.plan_ontology` and `namespace.apply_ontology` ([reference](../reference/operations/namespace.md#namespaceplan_ontology)): Settings → Structure → **More** → **Apply file** and **Add starter vocabulary**; `loom ontology apply`, `accept` and `retire --with-subtypes`; the SDKs' generated `plan_ontology` and `apply_ontology` (Python, [above](#plan-and-apply-from-python)) and `planOntology` and `applyOntology` (TypeScript) methods; over MCP, through `loom_op`.
 - `files` on `namespace.list_ontology`: `loom ontology applied`; the version line above Settings → Structure's list; the workflow template in `integrations/ontology-ci/`.
 
 ## Related

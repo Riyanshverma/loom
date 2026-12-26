@@ -111,6 +111,7 @@ vi.mock("../api/structure", async (importOriginal) => {
     setInherited: vi.fn(),
     ontologyVerbs: vi.fn(async () => ({ verbs: [], truncated: false, stored_forms: {} })),
     exportOntology: vi.fn(),
+    listStarters: vi.fn(async () => []),
     planOntology: vi.fn(),
     applyOntology: vi.fn(),
     // The term dialog's line stays in flight: the page's tests read the dialog's fields.
@@ -279,13 +280,13 @@ describe("StructureTab", () => {
     signIn("admin");
     render(<StructureTab />);
     expect(await screen.findByText("No record schema yet. Add one with New schema.")).toBeInTheDocument();
-    // The vocabulary's first-run block offers its two ways to start; the empty list says
+    // The vocabulary's first-run block offers its ways to start; the empty list says
     // nothing more under the filters.
     const block = must(
       (await screen.findByRole("heading", { name: "team has no terms of its own yet." })).parentElement,
       "the first-run block",
     );
-    for (const name of ["Add term", "Draft from code"])
+    for (const name of ["Add term", "Add a starter vocabulary", "Apply a file", "Draft from code"])
       await waitFor(() => expect(within(block).getByRole("button", { name })).not.toHaveAttribute("aria-disabled"));
     expect(screen.queryByText("No accepted or pending term.")).toBeNull();
     expect(await screen.findByText("No category yet. Add one below.")).toBeInTheDocument();
@@ -300,6 +301,9 @@ describe("StructureTab", () => {
     );
     for (const name of ["Add term", "Draft from code"])
       await waitFor(() => expect(within(seen).getByRole("button", { name })).toHaveAttribute("aria-disabled", "true"));
+    // A viewer previews what a starter or a file would change.
+    for (const name of ["Preview a starter vocabulary", "Preview a file"])
+      expect(within(seen).getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
     expect(await screen.findByText("No category yet.")).toBeInTheDocument();
   });
 
@@ -369,6 +373,80 @@ describe("StructureTab", () => {
     expect(await screen.findByRole("dialog", { name: "Apply file" })).toBeInTheDocument();
   });
 
+  it("opens Add starter vocabulary from More, and from the first-run block as a preview for a viewer", async () => {
+    signIn("viewer");
+    vi.mocked(api.listOntology).mockResolvedValueOnce({ entries: [], delivery: null });
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Preview a starter vocabulary" }));
+    expect(await screen.findByRole("dialog", { name: "Add starter vocabulary" })).toBeInTheDocument();
+    expect(api.listStarters).toHaveBeenCalledWith("acme");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    const items = screen.getAllByRole("menuitem").map((i) => i.textContent);
+    expect(items).toEqual(["Add starter vocabulary", "Apply file", "Export vocabulary"]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Add starter vocabulary" }));
+    expect(await screen.findByRole("dialog", { name: "Add starter vocabulary" })).toBeInTheDocument();
+  });
+
+  // Fails when the focus stays on the first-run block's button, which leaves with the block
+  // once the re-read lists the added term.
+  it("gives the focus to More after a starter applied from the first-run block", async () => {
+    signIn("admin");
+    vi.mocked(api.listOntology)
+      .mockResolvedValueOnce(vocabulary())
+      .mockResolvedValue(vocabulary(term("entity_type", "service", { origin: "namespace" })));
+    vi.mocked(api.listStarters).mockResolvedValueOnce([
+      {
+        name: "engineering",
+        version: 1,
+        latest: 1,
+        title: "Engineering",
+        summary: "Services and teams",
+        terms: [{ kind: "entity_type", name: "service", description: "", aliases: [], follow: "" }],
+      },
+    ]);
+    const row = { kind: "entity_type" as const, name: "service", action: "add" as const, sha256: "x" };
+    const planned = { rows: [row], totals: {}, plan_sha256: "x", expect: [row], version: "engineering@1" };
+    vi.mocked(api.planOntology).mockResolvedValue(planned);
+    vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 1, skipped: [] } });
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a starter vocabulary" }));
+    await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Add 1 term" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "team has no terms of its own yet." })).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+  });
+
+  it("accepts a starter's pending terms from the notice, says so and gives the focus to the heading", async () => {
+    signIn("admin");
+    const pending = (name: string) =>
+      term("entity_type", name, { status: "pending", origin: "namespace", source: "starter:engineering@1" });
+    vi.mocked(api.listOntology).mockResolvedValue(vocabulary(pending("team"), pending("incident")));
+    const doc = {
+      format: "loom-ontology/1",
+      terms: ["team", "incident"].map((name) => ({ kind: "entity_type", name, status: "pending" })),
+    };
+    vi.mocked(api.exportOntology).mockResolvedValue({
+      document: JSON.stringify(doc),
+      format: "json",
+      terms: 2,
+      partial: { code_refs_hidden: 0, unreadable: [] },
+    });
+    const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [] };
+    vi.mocked(api.planOntology).mockResolvedValue(planned);
+    vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
+    render(<StructureTab />);
+    expect(await screen.findByText("2 terms from engineering@1 are pending.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted 2 terms from engineering@1.", "ok"));
+    expect(vi.mocked(api.planOntology).mock.calls[0][1].keepSource).toBe(true);
+    await waitFor(() => expect(screen.getByRole("heading", { name: /^Team vocabulary/ })).toHaveFocus());
+  });
+
   it("shows the latest applied file and where a file or a starter last set each term", async () => {
     signIn("viewer");
     vi.mocked(api.listOntology).mockResolvedValueOnce({
@@ -425,7 +503,9 @@ describe("StructureTab", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its 2 subtypes" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired service and its 2 subtypes.", "ok"));
     const sent = vi.mocked(api.planOntology).mock.calls[0][1];
-    expect(JSON.parse(sent.document).terms.map((t: { name: string; status: string }) => [t.name, t.status])).toEqual([
+    expect(
+      JSON.parse(sent.document ?? "").terms.map((t: { name: string; status: string }) => [t.name, t.status]),
+    ).toEqual([
       ["service", "retired"],
       ["microservice", "retired"],
       ["edge_service", "retired"],
@@ -481,7 +561,7 @@ describe("StructureTab", () => {
       { kind: "entity_type", name: "service" },
       { kind: "entity_type", name: "microservice" },
     ]);
-    expect(JSON.parse(sent.document).terms.every((t: { status: string }) => t.status === "accepted")).toBe(true);
+    expect(JSON.parse(sent.document ?? "").terms.every((t: { status: string }) => t.status === "accepted")).toBe(true);
   });
 
   it("lets a writer add a category", async () => {

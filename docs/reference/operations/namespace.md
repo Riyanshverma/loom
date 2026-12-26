@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `namespace.apply_ontology`
 
-Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed.
+Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed.
 
 `POST /v1/namespace.apply_ontology` · MCP `loom_namespace_apply_ontology` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -19,10 +19,11 @@ Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` pr
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `document` | `str` | required | The ontology document, loom-ontology/1, at most 2 MiB (document_too_large). |
+| `document` | `str \| None` | `None` | The ontology document, loom-ontology/1, at most 2 MiB (document_too_large); send it or starter. |
+| `starter` | `str \| None` | `None` | A starter vocabulary, name or name@version (namespace.list_ontology_starters lists them); send it or document. |
 | `format` | `Literal['yaml', 'json']` | `'yaml'` | Format of document. |
 | `base` | `str \| None` | `None` | The version of this file Loom last applied, in the document's format; turns on the three-way check. |
-| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` | create_only never changes an existing term. |
+| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` | create_only never changes an existing term; a starter is always create_only. |
 | `prune` | `bool` | `False` | Also retire terms not in the file (with base: only terms base listed). |
 | `take_file` | `list[TermRef]` | *(computed)* | Terms whose conflicts take the file's values. |
 | `keep_loom` | `list[TermRef]` | *(computed)* | Terms whose conflicts and changes keep Loom's values. |
@@ -30,7 +31,7 @@ Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` pr
 | `retarget` | `bool` | `False` | Allow a prune when the file names another scope. |
 | `source` | `str \| None` | `None` | Label of the file, such as repo:path, recorded with the apply; a plan answers its last applied version. |
 | `commit` | `str \| None` | `None` | Commit of the file, recorded with the apply. |
-| `keep_source` | `bool` | `False` | Keep each changed term's recorded source; for edits built from listed terms, not from a file. |
+| `keep_source` | `bool` | `False` | Keep each changed term's recorded source; for edits built from listed terms, not from a file or a starter. |
 | `on_refusal` | `Literal['stop', 'skip']` | `'stop'` | stop writes nothing when any term is refused or a conflict is unresolved; skip leaves refused terms out, and an unresolved conflict still stops. |
 | `status` | `Literal['accepted', 'pending']` | `'accepted'` | Status of created terms; follow entries are written in their layer state. |
 | `expect` | `list[ExpectRow] \| None` | `None` | Optional: a plan's expect, to write what it previewed and refuse a term changed since (changed_since_preview); left out, the apply writes what it plans now. |
@@ -50,6 +51,7 @@ Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` pr
 | `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
 | `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
 | `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
+| `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
 | `applied` | `AppliedCounts` | What the apply wrote: the term rows it stored and the refused terms it left out. |
 
 ## `namespace.audit`
@@ -614,6 +616,24 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `files` | `list[AppliedFile]` | The last applied version of each ontology file, latest first, at most 100. |
 | `files_truncated` | `bool` | True when more files were applied than listed; send files_source to read one. |
 
+## `namespace.list_ontology_starters`
+
+List the starter vocabularies plan_ontology and apply_ontology take, with their terms.
+
+`POST /v1/namespace.list_ontology_starters` · MCP `loom_namespace_list_ontology_starters` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `starters` | `list[OntologyStarter]` | Each starter's versions, the newest last. |
+
 ## `namespace.mark_seen`
 
 Record a visit to a namespace, clearing its new mark.
@@ -662,7 +682,7 @@ Verbs stored in this namespace's facts that its vocabulary does not hold, with t
 
 ## `namespace.plan_ontology`
 
-Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing.
+Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing.
 
 `POST /v1/namespace.plan_ontology` · MCP `loom_namespace_plan_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -671,10 +691,11 @@ Preview what applying a loom-ontology/1 file changes in this namespace; writes n
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `document` | `str` | required | The ontology document, loom-ontology/1, at most 2 MiB (document_too_large). |
+| `document` | `str \| None` | `None` | The ontology document, loom-ontology/1, at most 2 MiB (document_too_large); send it or starter. |
+| `starter` | `str \| None` | `None` | A starter vocabulary, name or name@version (namespace.list_ontology_starters lists them); send it or document. |
 | `format` | `Literal['yaml', 'json']` | `'yaml'` | Format of document. |
 | `base` | `str \| None` | `None` | The version of this file Loom last applied, in the document's format; turns on the three-way check. |
-| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` | create_only never changes an existing term. |
+| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` | create_only never changes an existing term; a starter is always create_only. |
 | `prune` | `bool` | `False` | Also retire terms not in the file (with base: only terms base listed). |
 | `take_file` | `list[TermRef]` | *(computed)* | Terms whose conflicts take the file's values. |
 | `keep_loom` | `list[TermRef]` | *(computed)* | Terms whose conflicts and changes keep Loom's values. |
@@ -682,7 +703,7 @@ Preview what applying a loom-ontology/1 file changes in this namespace; writes n
 | `retarget` | `bool` | `False` | Allow a prune when the file names another scope. |
 | `source` | `str \| None` | `None` | Label of the file, such as repo:path, recorded with the apply; a plan answers its last applied version. |
 | `commit` | `str \| None` | `None` | Commit of the file, recorded with the apply. |
-| `keep_source` | `bool` | `False` | Keep each changed term's recorded source; for edits built from listed terms, not from a file. |
+| `keep_source` | `bool` | `False` | Keep each changed term's recorded source; for edits built from listed terms, not from a file or a starter. |
 | `on_refusal` | `Literal['stop', 'skip']` | `'stop'` | stop writes nothing when any term is refused or a conflict is unresolved; skip leaves refused terms out, and an unresolved conflict still stops. |
 | `status` | `Literal['accepted', 'pending']` | `'accepted'` | Status of created terms; follow entries are written in their layer state. |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
@@ -702,6 +723,7 @@ Preview what applying a loom-ontology/1 file changes in this namespace; writes n
 | `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
 | `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
 | `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
+| `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
 
 ## `namespace.register`
 

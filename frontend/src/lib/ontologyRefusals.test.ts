@@ -56,7 +56,7 @@ describe("applyTerms", () => {
     vi.mocked(applyOntology).mockResolvedValue({ ...PLAN, applied: { written: 2, skipped: [] } });
     await applyTerms(scope, KEYS, (t) => ({ ...t, status: "accepted" }));
     const [, sent] = vi.mocked(planOntology).mock.calls[0];
-    expect(JSON.parse(sent.document).terms).toEqual([
+    expect(JSON.parse(sent.document ?? "").terms).toEqual([
       { kind: "entity_type", name: "service", status: "accepted", description: "A unit." },
       { kind: "entity_type", name: "microservice", status: "accepted", parent_type: "service" },
     ]);

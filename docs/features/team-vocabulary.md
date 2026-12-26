@@ -208,6 +208,30 @@ A register of a seed relation keeps the stored row's status, and a status sent t
 
 Each listed term carries `warnings`, each a `code` and a `text` with the fix: `relation_lemma_collision` when two of its spellings are stored as one verb another relation's spelling is stored as too, and `alias_ambiguous` when an entity type shares an alias with another. `section_warnings` holds `types_over_offer` when more entity types are accepted than extraction offers per input (`extraction`, 20): an input is offered the types it names first, so its text says to retire the types the namespace doesn't need or to add aliases that inputs use. `namespace.validate` reports the same warning as its `types_over_offer` check, left out of a report scoped to `keys`.
 
+## Starter vocabularies
+
+Loom ships two starter vocabularies, small sets of terms a namespace adds in one apply:
+
+| Starter         | Terms                                                                                                                                                                                                                                                                                                                                                       |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engineering@1` | entity types `service`, `library`, `api` (alias `endpoint`), `datastore` (`database`), `team` (`squad`), `person`, `decision` (`adr`) and `incident` (`outage`); relations `owns`, `depends_on` (transitive), `implements`, `governed_by` and `mitigates`, each with its inverse; and the seed relations `caused_by` and `member_of`, used for memory facts |
+| `customer@1`    | entity types `account` (aliases `company`, `client`, `customer`), `person` (`contact`), `ticket` (`case`), `product`, `subscription` (`plan`), `deal` (`opportunity`) and `policy`; relations `belongs_to`, `reported_by` (inverse `reporter_of`), `escalated_to` and `governed_by` (inverse `governs`)                                                     |
+
+Each term has a description that says when to use it and no usage notes or code refs, so a starter tells agents nothing until an admin writes notes; extraction uses its accepted entity types and verbs within a minute. `namespace.list_ontology_starters` (any caller with a role in the org, not an end-user token; no namespace) lists each version with its title, summary and terms. `namespace.plan_ontology` and `namespace.apply_ontology` take `starter` (`engineering`, or `engineering@1`) in place of `document` ([plan and apply](ontology-files.md#plan-and-apply)), and refuse a name or version Loom does not ship with 422 `starter_unknown`, which lists the starters it has. A starter is create-only: a term the namespace holds is `kept`, and an apply never changes or retires one. Each term it adds records `starter:engineering@1` as its source, which its row shows as **From starter engineering@1**. A term that clashes with one the namespace holds is refused, and `only` leaves it out. With `status: pending` the starter's own terms are added pending and its seed relations (engineering's `caused_by` and `member_of`) accepted, since a pending row over a seed relation turns it off for links: engineering@1 under Pending writes 13 pending terms and 2 seed relations.
+
+A bulk Accept accepts a starter's pending terms in one apply that keeps each term's source: the notice above the list in the dashboard ("13 terms from engineering@1 are pending." with **Accept all 13 terms from engineering@1**, or **Accept 1 term from engineering@1** for one), or `loom ontology accept --source starter:engineering@1 --apply`, whose label names the version as each term records it (`--source starter:engineering` exits 2, as does `--kind` beside `--source`). Both accept only the terms the vocabulary still holds as pending when they run: a term another admin accepted, rejected or retired after the notice was read stays as they left it, and the dashboard's toast counts the terms written. Its audit event reads "Accepted 13 terms from engineering@1".
+
+```bash
+loom ontology starters
+loom ontology apply --starter engineering --namespace billing
+loom ontology apply --starter customer@1 --pending --namespace billing --apply
+loom ontology accept --source starter:customer@1 --namespace billing --apply
+```
+
+`starters` prints one block per starter: `engineering@1  Engineering  15 terms`, its summary, then its term names. `apply --starter` prints the plan as for a file, then the version it planned; it takes no `--base`, `--prune`, `--source` or `--commit` (exit 2). With `--apply` it applies that version, which a bare NAME resolved to at the plan, and prints "Added 11 terms from engineering@1. Extraction uses them within a minute; agents are told nothing new until a term has usage notes.", or under `--pending` how many are pending and the `accept --source` command that accepts them.
+
+In the dashboard, Settings → Structure → **More** → **Add starter vocabulary**, or **Add a starter vocabulary** on a namespace with no terms of its own, opens a dialog: pick a starter, untick the terms you do not want (a refused term starts unticked and cannot be ticked), choose **Add as** Accepted or Pending, and press **Add 11 terms**. A term refused when you press **Add**, such as one whose alias another term took since the preview, comes back as a refused row, unticked and locked, and nothing is written until you press **Add** again. A plan the server refuses as busy is made once more after the wait it names. Once the terms are added, the dialog closes, the focus goes to **More**, and the status line says how many terms were added and, under Pending, how many of them are pending. When a newer version of a starter the namespace applied adds terms the namespace stores no row of, the dialog says so above the picker ("engineering@2 is available: 3 new terms"). A viewer opens it as a preview, **Preview a starter vocabulary**, with **Add** unavailable. During an upgrade, a server a release behind takes no starter and writes nothing: the dialog says "This server does not support starter vocabularies yet; try again after its upgrade.", and `apply --starter` exits 1 saying so, whichever of the plan and the apply that server answered.
+
 ## The `loom ontology` command
 
 ```bash
@@ -378,6 +402,13 @@ A write of `usage_notes`, `code_refs`, `transitive`, an entity type's `aliases` 
 - `namespace.export_ontology` ([reference](../reference/operations/namespace.md#namespaceexport_ontology)):
   the vocabulary as one file, from Settings → Structure → **More** or
   `loom ontology export` ([ontology files](ontology-files.md)).
+
+- `namespace.list_ontology_starters` ([reference](../reference/operations/namespace.md#namespacelist_ontology_starters)):
+  Settings → Structure → **More** → **Add starter vocabulary**; `loom ontology starters`;
+  the SDKs' generated `list_ontology_starters` (Python and Ruby), `listOntologyStarters`
+  (TypeScript), `ListOntologyStarters` (Go) and `namespace_list_ontology_starters` (Rust)
+  methods; over MCP, through `loom_op`. A starter applies through
+  `namespace.plan_ontology` and `namespace.apply_ontology` with `starter`.
 
 ## Related
 
