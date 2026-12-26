@@ -81,6 +81,14 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
         local.catalog = catalog
 
 
+def test_published_html_does_not_disable_source_selection():
+    catalog = _catalog({**_SOURCES, "src/_site/readme/index.html": ""})
+    assert catalog.source_paths == tuple(_SOURCES)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
 def test_exact_named_linked_and_topic_decisions_win():
     sources = {
         **_SOURCES,

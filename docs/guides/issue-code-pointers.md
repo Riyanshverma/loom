@@ -157,11 +157,14 @@ lists the answer's places to edit:
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
 - A test, or a file of a test data directory, is a place when the request asks for tests
-  or the prompt names its file. A document is one when the request asks for
-  documentation or the prompt names its file. A numbered Python migration, a C or C++
-  file in a directory below a directory named `external`, a top-level `extern` or
-  `release` directory, a packaging script and the top-level `pyproject.toml` are places
-  only when the prompt names the file.
+  or the prompt names its file.
+- A document is a place when the request asks for documentation or the prompt names
+  its file. This includes `.html` and `.htm` files under `_site/`, `_build/html/` and
+  `_build/dirhtml/`. HTML templates elsewhere and scripts in those directories remain
+  eligible for implementation questions.
+- A numbered Python migration, a C or C++ file in a directory below a directory named
+  `external`, a top-level `extern` or `release` directory, a packaging script and the
+  top-level `pyproject.toml` are places only when the prompt names the file.
 - A class and its own methods send one pointer: the method the prompt names, else the
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
