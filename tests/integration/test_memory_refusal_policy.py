@@ -10,6 +10,7 @@ import uuid
 import httpx
 import pytest
 
+from server.core import pg
 from tests.integration._resources import unique_org
 
 
@@ -303,6 +304,9 @@ async def test_structured_deleted_values_are_refused_canonically(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    pg.enabled(), reason="ClickHouse-only: under Postgres a demote decides in its own transaction"
+)
 @pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
 @pytest.mark.parametrize("residue", [False, True])
 async def test_delayed_shared_retirement_cannot_recreate_erased_content(

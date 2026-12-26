@@ -340,14 +340,17 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:boot-copy",
         "process:budget_warning",
         "process:capture_review",
+        "process:code-vector-index",
         "process:code_coverage_notify",
         # The code-repos refresher's decision of a branch's inheritance.
         "process:code_inheritance",
         "process:code_rename",
         "process:consolidation",
+        "process:conversations-vector-index",
         "process:copy-rule-runs",
         CURATOR_ACTOR,
         "process:embedding-rebuild",
+        "process:entities-vector-index",
         # The alias rows an entity address decision owns, and the suggestion rows it settles.
         "process:entity-decision",
         # The entity suggestion pass's suggestion rows.
@@ -370,6 +373,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:memory-refusals",
         "process:memory-vector-index",
         "process:namespace_reminder",
+        "process:other-vector-index",
         "process:period_digest",
         "process:proposal_policy",
         "process:session_brief",
@@ -377,6 +381,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:task_lease_sweep",
         "process:tracker-github-feed",
         "process:tracker-linear-feed",
+        "process:tracker-vector-index",
         "process:user_corrections",
     }
 )

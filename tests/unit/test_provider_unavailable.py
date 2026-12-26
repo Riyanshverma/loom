@@ -30,8 +30,8 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.llm import openai as oa
 from server.llm.fallback import FallbackLLMClient
 from server.llm.local import LocalLLMClient
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
-from server.memory.app import set_commit
 from server.memory.app import write as write_mod
 from server.observability.event_args import bounded_error
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -209,7 +209,6 @@ def _wire_set(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     store = MemoryStore()
     wire_memory_store(monkeypatch, store)
     monkeypatch.setattr(write_mod, "get_embedder", _embedder)
-    monkeypatch.setattr(set_commit, "get_embedder", _embedder)
     return store
 
 
@@ -243,6 +242,27 @@ def test_a_set_past_the_retry_share_answers_when_to_resend_and_writes_nothing(
     assert detail["retry_after_s"] == 57 and BODY not in str(detail)
     assert len(sent) == 1 + 3  # the first try and the three retries the floor allows
     assert store.versions == [] and store.embeddings == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields", [{"memory_type": "episodic"}, {"sensitivity": "high"}], ids=["episodic", "high"]
+)
+async def test_a_write_that_is_not_embedded_builds_no_embedder(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    """Fails when memory.set builds its embedder before it knows that it embeds: an unset
+    provider key would then refuse a write that sends no text to the provider."""
+    store = _wire_set(monkeypatch)
+
+    def unbuildable() -> Any:
+        raise RuntimeError("no provider key is set")
+
+    monkeypatch.setattr(write_mod, "get_embedder", unbuildable)
+    out = await write_mod.handle_memory_set(MemorySetInput(**WRITE | fields))
+    assert [row["memory_id"] for row in store.versions] == [out.memory_id]
+    # A `high` row's fence retires the key's vectors.
+    assert all(row["tombstoned_at"] is not None for row in store.embeddings)
 
 
 def _hit() -> _MemorySearchHit:

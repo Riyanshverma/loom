@@ -1,8 +1,8 @@
 """The assistant's wire shape, pinned in `tests/unit/snapshots/assistant_contract.json`:
 `assistant.ask`'s input and output schemas, the chat route's request, response headers,
-event order and whole-answer keys, the error fields of each outcome row, and one example
-stream per outcome. A change to any of them fails here until the snapshot is regenerated
-on purpose, with the changed contract named in the commit:
+event order and whole-answer keys, the error fields of each outcome row, one example
+stream per outcome and one of a correction turn. A change to any of them fails here until
+the snapshot is regenerated on purpose, with the changed contract named in the commit:
 
     LOOM_UPDATE_ASSISTANT_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_assistant_contract.py
 
@@ -58,8 +58,9 @@ UPDATE = os.environ.get("LOOM_UPDATE_ASSISTANT_SNAPSHOT") == "1"
 
 # The phases of a stream, in order: each event belongs to one, an event's phase never
 # comes before the phase of the event ahead of it, and a phase may be absent or repeat.
-# Progress events and the text chunks share a phase: a model turn's own event follows
-# its text. An error event may end the stream in any phase.
+# Progress events, the text chunks and `loom.text_retry`, which voids the text before it,
+# share a phase: a model turn's own event follows its text. An error event may end the
+# stream in any phase.
 EVENT_ORDER = [
     ["mirrored"],
     [
@@ -69,6 +70,7 @@ EVENT_ORDER = [
         "loom.wrap_up",
         "loom.model",
         "chat.completion.chunk",
+        "loom.text_retry",
     ],
     ["loom.text_done"],
     ["loom.chart"],
@@ -95,6 +97,9 @@ HIT = {
     "synced_from": {"name": "team-wiki", "kind": "wiki", "synced_at": "2026-03-04T06:00:00+00:00"},
 }
 WIKI = SourceCoverage(name="team-wiki", kind="wiki", state="current")
+# The cited section quoted with words the hit does not hold, and with words it does.
+MISQUOTED = CITED[:-1] + ' | "Deploys freeze from Friday noon until Sunday night"]'
+QUOTED = CITED[:-1] + ' | "Deploys freeze from Friday noon until Monday morning"]'
 
 
 def _covered(leg: LegCoverage, *sources: SourceCoverage) -> dict[str, Any]:
@@ -132,8 +137,9 @@ def _refused_tool(_name: str, _arguments: dict[str, Any]) -> Response:
 QUESTION = "When do deploys freeze?"
 FOUND = LegCoverage(leg="knowledge", state="searched", hits=1)
 OUTCOMES = ("ok", "ok_partial", "no_answer", "too_broad", "timeout", "error")
-# The streams played offline: one per outcome, and a supported answer with a chart.
-STREAMS = (*OUTCOMES, "chart")
+# The streams played offline: one per outcome, a supported answer with a chart, and an
+# `ok` answer written again in its correction turn.
+STREAMS = (*OUTCOMES, "chart", "corrected")
 FREEZES = "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
 FREEZES_RESULT = {
     "columns": [{"name": "weekday", "type": "String"}, {"name": "n", "type": "UInt64"}],
@@ -150,8 +156,8 @@ def _counted(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def _outcome(name: str) -> dict[str, Any]:
-    """`run_answer`'s arguments for an answer that ends with outcome `name`, built for
-    each run: the stalled one runs on a clock of its own."""
+    """`run_answer`'s arguments for the stream `name` (`STREAMS`), built for each run: the
+    stalled one runs on a clock of its own."""
     return {
         # A supported answer citing a document a search of one source found.
         "ok": {
@@ -227,6 +233,18 @@ def _outcome(name: str) -> dict[str, Any]:
                 f"Most freezes fall on a Friday.\n\n```sql\n{FREEZES}\n```",
             ],
             "tools_answer": _counted,
+        },
+        # A first text whose quote the hit does not hold, voided by `loom.text_retry`, then
+        # the correction turn's text, which quotes the hit.
+        "corrected": {
+            "turns": [
+                Turn(
+                    calls=[("loom_knowledge_search", {"query": "freeze", "sources": ["team-wiki"]})]
+                ),
+                f"Deploys freeze from Friday noon {MISQUOTED}.",
+                f"Deploys freeze from Friday noon {QUOTED}.",
+            ],
+            "tools_answer": _answering(FOUND),
         },
     }[name]
 
@@ -545,8 +563,8 @@ def test_schemas_agree_with_the_stable_snapshot() -> None:
 def test_each_stream_event_holds_to_its_pinned_model() -> None:
     """Every pinned event of every example stream validates against the route's model of
     it, which refuses a key it does not declare; the `ok` stream sends each of them but
-    the head frame, which only a private answer sends, and `loom.chart`, which the
-    `chart` stream sends."""
+    the head frame, which only a private answer sends, `loom.chart`, which the `chart`
+    stream sends, and `loom.text_retry`, which the `corrected` stream sends."""
     sent: dict[str, set[str]] = {}
     for name, events in _snapshot()["streams"].items():
         if not isinstance(events, list):
@@ -555,5 +573,6 @@ def test_each_stream_event_holds_to_its_pinned_model() -> None:
             if (kind := _kind(event)) in CHAT_EVENTS:
                 CHAT_EVENTS[kind].model_validate(event)
                 sent.setdefault(name, set()).add(kind)
-    assert sent["ok"] == CHAT_EVENTS.keys() - {"mirrored", "loom.chart"}
+    assert sent["ok"] == CHAT_EVENTS.keys() - {"mirrored", "loom.chart", "loom.text_retry"}
     assert "loom.chart" in sent["chart"]
+    assert "loom.text_retry" in sent["corrected"]

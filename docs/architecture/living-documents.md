@@ -700,7 +700,10 @@ claim, on the head read there:
 A text write runs the same checks once before it embeds, on a read with sequential
 consistency, and answers from there when they settle it, without an embedding call or a
 claim; under the claim it runs them again only when the head moved since. An unguarded
-write reads before the claim without sequential consistency: that read decides nothing.
+write reads before the claim without sequential consistency: that read decides nothing,
+except under the Postgres authority, where it and a read of the head's version before it
+and after it refuse a write over a head ClickHouse does not hold
+([knowledge documents](storage-authority.md#knowledge-documents)).
 
 Of any number of guarded text writes that name revision `N`, the first to hold the claim
 reads `N`, stores `N + 1` and releases; every later one reads `N + 1` under the claim and
@@ -1984,7 +1987,9 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   chunk's `hidden`, so a default ranking from them reads none of a hidden chunk's. A hit says why its
   original hid it in `hidden`, and `loom_search` prints the label under it.
 - **Whole documents.** `knowledge.get` serves the text without the passages and says how many it left out
-  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text. The outline and synthesis leave hidden
+  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text, and a meeting's or chat's turn ranges
+  count it (`hidden_text.ranges_in_served`): each moves left past the cuts before it and shrinks by one inside it, and
+  a turn the cuts leave out whole is not listed. The outline and synthesis leave hidden
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).

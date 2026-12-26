@@ -523,10 +523,13 @@ class _Change:
 
 @dataclass(slots=True)
 class Writing:
-    """One `writing` transaction: its connection, and the changes its block records."""
+    """One `writing` transaction: its connection, the changes its block records, and the
+    steps its block hands back to run once it commits (a namespace's creation hooks,
+    `server.core.namespace_creation`)."""
 
     conn: Any
     changes: list[_Change]
+    after: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
     def changing(
         self,
@@ -548,14 +551,15 @@ async def writing() -> AsyncIterator[Writing]:
     each change (`Writing.changing`). Its tail bumps the generations, then the policy last,
     since every memory commit of the org waits on that lock. Once the commit returns, or
     fails with an unknown outcome, this process drops the changes; only a commit sends the
-    notices."""
+    notices and runs the block's steps (`Writing.after`)."""
     from server.core import pg, pg_generations
 
     changes: list[_Change] = []
+    after: list[Callable[[], Awaitable[None]]] = []
     notices: list[str] = []
     try:
         async with pg.transaction() as conn:
-            yield Writing(conn, changes)
+            yield Writing(conn, changes, after)
             notices = await _bump(conn, changes)
     except BaseException as e:
         if pg.may_have_committed(e):
@@ -563,6 +567,8 @@ async def writing() -> AsyncIterator[Writing]:
         raise
     _drop(changes)
     await pg_generations.notify(notices)
+    for step in after:
+        await step()
 
 
 async def _bump(conn: Any, changes: list[_Change]) -> list[str]:

@@ -2052,10 +2052,11 @@ async def leave_deployment(ch: Any, *, budget_s: float) -> None:
 
 
 async def _disconnect(ch: Any) -> None:
-    from server.core.ch import disconnect_analyst_client
+    from server.core.ch import disconnect_analyst_client, disconnect_content_shard_clients
 
     await ch.disconnect()
     await disconnect_analyst_client()
+    await disconnect_content_shard_clients()
 
 
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:

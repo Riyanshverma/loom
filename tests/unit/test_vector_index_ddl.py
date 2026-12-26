@@ -24,7 +24,9 @@ MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 
 def _migration() -> Path:
-    (path,) = MIGRATIONS.glob("*_chunk_vectors.sql")
+    """The migration that creates `loom.chunk_vectors`: `NNN_chunk_vectors.sql`, not the
+    memory chunk index's `NNN_memory_chunk_vectors.sql`."""
+    (path,) = MIGRATIONS.glob("[0-9][0-9][0-9]_chunk_vectors.sql")
     return path
 
 

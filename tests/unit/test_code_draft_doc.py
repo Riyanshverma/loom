@@ -34,6 +34,8 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.knowledge.app import code_drafts
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState, Rejection
@@ -515,6 +517,10 @@ async def test_a_trunk_with_a_block_drafts_without_reading_its_head(world: World
 
 
 async def test_gate_closed_answers_503(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the op, which is not idempotent, answers the closed gate as a call that
+    may have written (`retryable: false`): the gate is its first step, and the refused
+    call read no index state and wrote no draft. The body is built as HTTP builds it."""
+
     async def closed(_ch: Any, migration: int) -> bool:
         assert migration == handler.CODE_DRAFT_GATE_MIGRATION
         return False
@@ -522,7 +528,14 @@ async def test_gate_closed_answers_503(world: World, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(handler.machines, "fleet_at", closed)
     with pytest.raises(OverloadedError) as shut:
         await _call(path="svc")
-    assert shut.value.extra == {"retry_after_s": 30}
+    assert shut.value.extra == {"retry_after_s": 30, "retryable": True}
+    (op,) = [o for o in OPERATIONS if o.name == "code.draft_doc"]
+    status = shut.value.status_code
+    body = classified(handler_failure_detail(shut.value.to_detail(), status, op.idempotent), status)
+    assert (status, op.idempotent, body["code"]) == (503, False, "OVERLOADED")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+    assert world.drafts.writes == []
+    assert (world.index.state_reads, world.index.head_reads) == (0, 0)
 
 
 async def test_the_transports_default_namespace_is_no_target(world: World) -> None:

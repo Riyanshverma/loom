@@ -26,7 +26,9 @@ DIRECT = {
         "entry has no shipment state to read before them"
     ),
     ("code/app/common.py", "_make"): (
-        "the block of an entry indexed here, made after the answer's reads"
+        "the block of an entry indexed here, made after the answer's reads, or read again "
+        "after them when the head read beside them changed or left the cache while the "
+        "answer was read"
     ),
     ("code/app/draft_doc.py", "handle_code_draft_doc"): (
         "the head a refusal names and the drafts start from, which for an entry another "
@@ -100,8 +102,9 @@ def test_every_freshness_block_is_made_across_the_reads_of_its_answer() -> None:
         tree = ast.parse(file.read_text())
         for function in _direct_references(tree):
             found[(file.relative_to(SERVER).as_posix(), function)] += 1
-    # one direct call in each function listed, and no other anywhere in the server
-    assert dict(found) == dict.fromkeys(DIRECT, 1)
+    # one direct call in each function listed, two in `_make`, and no other anywhere in
+    # the server
+    assert dict(found) == {**dict.fromkeys(DIRECT, 1), ("code/app/common.py", "_make"): 2}
     assert all(DIRECT.values())
 
 

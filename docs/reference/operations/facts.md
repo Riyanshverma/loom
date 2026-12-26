@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `facts.expire_by_adapter`
 
-Tombstone graph-level triples emitted by a specific extractor (e.g. a buggy adapter) without touching the parent memories.
+Delete for good one extractor adapter's triples, leaving the memories they came from.
 
 `POST /v1/facts.expire_by_adapter` · MCP `loom_facts_expire_by_adapter` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
 

@@ -330,9 +330,12 @@ async def record_mined(
     section: str,
     quote: str | Quote,
     doc_metadata: Mapping[str, Any] | None = None,
+    *,
+    doc_revision: int = 1,
 ) -> None:
-    """The edge the extractor writes for the extractor's row of `key`, mined from `uri`
-    (whose metadata gives its origin) with one quote: its words alone, or located."""
+    """The edge the extractor writes for the extractor's row of `key`, mined from `uri` at
+    `doc_revision` (whose metadata gives its origin) with one quote: its words alone, or
+    located."""
     from server.memory.app import decision_lineage
     from server.memory.store import memory_rows_by_identity_keys
 
@@ -344,7 +347,7 @@ async def record_mined(
         doc_namespace=doc_namespace,
         source_uri=uri,
         section=section,
-        doc_revision=1,
+        doc_revision=doc_revision,
         doc_metadata=doc_metadata or {},
         quotes=[
             quote if isinstance(quote, Quote) else Quote(quote, None, "", None, None, None, "")

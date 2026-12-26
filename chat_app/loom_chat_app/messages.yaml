@@ -335,6 +335,16 @@
   visibility: private
   template:
     - text: "Some sources you can read were left out because not everyone here can read them. Ask me in a direct message to include them."
+- id: withheld_by_screen_block
+  trigger: Loom's outbound screen held the answer back from the conversation's audience because it found something the organization keeps out of shared conversations; nothing is posted for the audience
+  visibility: private
+  template:
+    - text: "Your answer was held back because it contained something your organization keeps out of shared conversations. Ask in a direct message."
+- id: withheld_by_screen
+  trigger: Loom's outbound screen could not check the answer for the conversation's audience, so it held the answer back; nothing is posted for the audience
+  visibility: private
+  template:
+    - text: "Your answer was held back because it could not be checked for a shared conversation. Ask again, or ask in a direct message."
 - id: owner_audience_map_public
   trigger: A conversation audience.map lists is public, so it is answered under audience.workspace
   visibility: owner
@@ -635,6 +645,7 @@
     too_many_series: "it had more series than one chart may draw"
     too_many_charts: "the answer already had its most charts"
     rows_cut: "the query's rows were cut, so it would have missed some"
+    screened: "it showed something your organization keeps out of shared conversations"
     other: "it could not be drawn"
   example: { reason: "it had more points than one chart may plot" }
 - id: answer_actions

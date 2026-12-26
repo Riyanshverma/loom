@@ -292,12 +292,12 @@ def alive(v: Version | None, at: datetime) -> bool:
 
 def claim_text(value: str) -> str:
     """The text a stored value holds: a string decoded, any other JSON with sorted keys,
-    and text that is no JSON as it is."""
+    and text that is no JSON, or nests deeper than the parser reads, as it is."""
     try:
         decoded = json.loads(value)
-    except ValueError:
+        return decoded if isinstance(decoded, str) else json.dumps(decoded, sort_keys=True)
+    except (ValueError, RecursionError):
         return value
-    return decoded if isinstance(decoded, str) else json.dumps(decoded, sort_keys=True)
 
 
 def norm(value: str, memory_type: str, *, dependent: bool) -> str:

@@ -8,6 +8,7 @@
     "too_many_series": "A chart was left out: it had more series than one chart may draw.",
     "too_many_charts": "A chart was left out: the answer already had its most charts.",
     "rows_cut": "A chart was left out: the query's rows were cut, so it would have missed some.",
+    "screened": "A chart was left out: it showed something your organization keeps out of shared conversations.",
     "constructor": "A chart was left out: it could not be drawn.",
     "something_new": "A chart was left out: it could not be drawn."
   },

@@ -3,7 +3,8 @@ in the vocabulary's comparison space; to a pending type where no accepted one ho
 to several where two accepted types claim it; else to none. A type expands to the types
 below it, at most three levels down; a broken chain reads as cut; a register refuses a
 parent type that is unknown, loops, nests too deep or is pending under an accepted type,
-and a retire of a type live types name as their parent type."""
+a retire of a type live types name as their parent type, and a retire's parent type that
+loops."""
 
 from __future__ import annotations
 
@@ -57,6 +58,13 @@ def test_the_accepted_types_by_name_and_a_flat_expansion() -> None:
 
 def _types(*entries: TypeEntry) -> dict[str, TypeEntry]:
     return {e.name: e for e in entries}
+
+
+def _indexed(
+    types: dict[str, TypeEntry],
+) -> tuple[dict[str, TypeEntry], dict[str, set[str]]]:
+    """The types and their `children_of` index, as the write checks take them."""
+    return types, type_tree.children_of(types.values())
 
 
 HIERARCHY = type_tree.build(
@@ -150,8 +158,13 @@ def test_the_fingerprint_moves_when_a_type_moves_and_not_otherwise() -> None:
 
 def test_a_parent_type_is_a_live_type_of_the_namespace() -> None:
     types = _types(TypeEntry("service", "accepted", parent="component"))
-    assert type_tree.check_parent(types, "service") == type_tree.Refusal("parent_type_unknown")
-    assert type_tree.check_parent(_types(TypeEntry("service", "accepted")), "service") is None
+    assert type_tree.check_parent(*_indexed(types), "service") == type_tree.Refusal(
+        "parent_type_unknown"
+    )
+    assert (
+        type_tree.check_parent(*_indexed(_types(TypeEntry("service", "accepted"))), "service")
+        is None
+    )
 
 
 def test_a_parent_type_that_leads_back_to_the_type_is_refused_with_the_loop() -> None:
@@ -160,12 +173,34 @@ def test_a_parent_type_that_leads_back_to_the_type_is_refused_with_the_loop() ->
         TypeEntry("service", "accepted", parent="component"),
         TypeEntry("microservice", "accepted", parent="service"),
     )
-    assert type_tree.check_parent(types, "component") == type_tree.Refusal(
+    assert type_tree.check_parent(*_indexed(types), "component") == type_tree.Refusal(
         "parent_type_cycle", chain=("component", "service", "microservice", "component")
     )
     selfish = _types(TypeEntry("service", "accepted", parent="service"))
-    assert type_tree.check_parent(selfish, "service") == type_tree.Refusal(
+    assert type_tree.check_parent(*_indexed(selfish), "service") == type_tree.Refusal(
         "parent_type_cycle", chain=("service", "service")
+    )
+
+
+def test_a_retired_types_parent_type_is_refused_a_loop_alone() -> None:
+    types = _types(
+        TypeEntry("system", "accepted"),
+        TypeEntry("component", "accepted", parent="system"),
+        TypeEntry("service", "accepted", parent="component"),
+        TypeEntry("microservice", "accepted", parent="service"),
+        TypeEntry("legacy", "tombstoned", parent="microservice"),
+    )
+    # Four parent types above it, and below a parent type that is not live: the restore
+    # that makes it live checks those.
+    assert type_tree.check_loop(types, "legacy") is None
+    types["legacy"] = types["legacy"]._replace(parent="retired_too")
+    assert type_tree.check_loop(types, "legacy") is None
+    # The loop runs through the type the write retires.
+    types["system"] = types["system"]._replace(parent="microservice")
+    types["microservice"] = types["microservice"]._replace(status="tombstoned")
+    assert type_tree.check_loop(types, "microservice") == type_tree.Refusal(
+        "parent_type_cycle",
+        chain=("microservice", "system", "component", "service", "microservice"),
     )
 
 
@@ -178,28 +213,30 @@ def test_a_parent_type_that_puts_more_than_three_above_a_type_is_refused() -> No
         TypeEntry("microservice", "accepted", parent="service"),
         TypeEntry("lambda", "accepted", parent="microservice"),
     )
-    assert type_tree.check_parent(types, "service") == type_tree.Refusal(
+    assert type_tree.check_parent(*_indexed(types), "service") == type_tree.Refusal(
         "parent_type_depth", chain=("system", "component", "service", "microservice", "lambda")
     )
-    assert type_tree.check_parent(types, "component") == type_tree.Refusal(
+    assert type_tree.check_parent(*_indexed(types), "component") == type_tree.Refusal(
         "parent_type_depth", chain=("system", "component", "service", "microservice", "lambda")
     )
     # A top-level type with subtypes four levels down, as a restore brings back.
-    assert type_tree.check_parent(types, "system") == type_tree.Refusal(
+    assert type_tree.check_parent(*_indexed(types), "system") == type_tree.Refusal(
         "parent_type_depth", chain=("system", "component", "service", "microservice", "lambda")
     )
     del types["lambda"]
-    assert type_tree.check_parent(types, "service") is None
-    assert type_tree.check_parent(types, "system") is None
+    assert type_tree.check_parent(*_indexed(types), "service") is None
+    assert type_tree.check_parent(*_indexed(types), "system") is None
 
 
 def test_an_accepted_type_takes_an_accepted_parent_type() -> None:
     types = _types(
         TypeEntry("component", "pending"), TypeEntry("service", "accepted", parent="component")
     )
-    assert type_tree.check_parent(types, "service") == type_tree.Refusal("parent_type_pending")
+    assert type_tree.check_parent(*_indexed(types), "service") == type_tree.Refusal(
+        "parent_type_pending"
+    )
     types["service"] = types["service"]._replace(status="pending")
-    assert type_tree.check_parent(types, "service") is None
+    assert type_tree.check_parent(*_indexed(types), "service") is None
 
 
 def test_a_retire_of_a_parent_type_names_its_children_unless_the_write_moves_them() -> None:
@@ -209,11 +246,18 @@ def test_a_retire_of_a_parent_type_names_its_children_unless_the_write_moves_the
         TypeEntry("daemon", "pending", parent="service"),
         TypeEntry("person", "accepted"),
     )
-    assert type_tree.check_retire(types, ["service"]) == type_tree.Refusal(
+    assert type_tree.check_retire(*_indexed(types), ["service"]) == type_tree.Refusal(
         "type_has_children", parent="service", children=("daemon", "microservice")
     )
-    assert type_tree.check_retire(types, ["service", "microservice"]) == type_tree.Refusal(
-        "type_has_children", parent="service", children=("daemon",)
+    assert type_tree.check_retire(
+        *_indexed(types), ["service", "microservice"]
+    ) == type_tree.Refusal("type_has_children", parent="service", children=("daemon",))
+    assert (
+        type_tree.check_retire(*_indexed(types), ["service"], also=["daemon", "microservice"])
+        is None
     )
-    assert type_tree.check_retire(types, ["service"], also=["daemon", "microservice"]) is None
-    assert type_tree.check_retire(types, ["person"]) is None
+    assert type_tree.check_retire(*_indexed(types), ["person"]) is None
+    # A move to pending is held by the accepted subtypes alone.
+    assert type_tree.check_retire(*_indexed(types), ["service"], accepted_only=True) == (
+        type_tree.Refusal("type_has_children", parent="service", children=("microservice",))
+    )

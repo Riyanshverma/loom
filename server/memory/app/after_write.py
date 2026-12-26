@@ -8,15 +8,17 @@ reindex when it is lost, and read by nothing on the write's own path, so it runs
 response: each is a few more inserts, seconds of them when the service's inserts are slow.
 
 `schedule` runs such a coroutine as a task of the request (it keeps the request's context,
-so its statements carry the request's `log_comment`, unless it is `detached`: a task that
-outlives the request starts with an empty one); the set holds the live tasks of the running
-loop, and `drain()` at shutdown lets them land before the ClickHouse client goes away. A
-task scheduled with a `scope` (org, namespace) can be waited on by a read of that namespace
-in the same process (`settle`); the other processes see a graph projection in flight through
-`server/memory/app/graph_write_marks.py`. A task that keeps the request's context runs as a
-step of its own (`write_trace.timed_step`): its spans stay out of the request's trace row,
-and when the request reached its durable write, loom.write_trace records the step's run and
-lag.
+so its statements carry the request's `log_comment` with the step's name after it, unless it
+is `detached`: a task that outlives the request starts with an empty one); the set holds the
+live tasks of the running loop, and `drain()` at shutdown lets them land before the
+ClickHouse client goes away. A task scheduled with a `scope` (org, namespace) can be waited
+on by a read of that namespace in the same process (`settle`); the other processes see a
+graph projection in flight through `server/memory/app/graph_write_marks.py`. A task that
+keeps the request's context runs as a step of its own (`write_trace.timed_step`): its spans
+stay out of the request's trace row, and when the request reached its durable write,
+loom.write_trace records the step's run and lag. The age of each such step's oldest
+unfinished task, from its queueing, is the gauge `loom.after_write.oldest_step_seconds`,
+which `LoomAfterWriteStepBehind` reads.
 """
 
 from __future__ import annotations
@@ -29,7 +31,8 @@ from typing import Any
 
 from server.core import lease_writes, pg
 from server.core.background import register_deferred_task
-from server.observability import write_trace
+from server.core.ch import set_query_tag, step_tag
+from server.observability import metrics_gauges, write_trace
 
 log = logging.getLogger("server.memory.app.after_write")
 
@@ -69,14 +72,20 @@ def schedule(
         _TASKS.discard(stale)
         _CANCELLED_AT_DRAIN.discard(stale)
         _SCOPES.pop(stale, None)
+        metrics_gauges.note_step_ended(stale)
     if detached:
         task = loop.create_task(coro, name=name, context=contextvars.Context())
     else:
         context = lease_writes.leave_refusal_block(pg.leave_request(contextvars.copy_context()))
+        # Its statements carry its name after its caller's tag.
+        context.run(set_query_tag, step_tag(name))
         task = loop.create_task(write_trace.timed_step(coro, step=name), name=name, context=context)
         # A step cancelled before it started never awaits `coro`; closing it then keeps it
         # from being collected unawaited, and does nothing to one that ran.
         task.add_done_callback(lambda _t: coro.close())
+        # Not for a detached task: it drains a queue for as long as rows keep coming.
+        metrics_gauges.note_step_queued(task, name)
+        task.add_done_callback(metrics_gauges.note_step_ended)
     register_deferred_task(task)
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)

@@ -38,6 +38,7 @@ import {
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
+import { isDiscussion } from "../lib/decisionWords";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
@@ -949,10 +950,10 @@ export function MemoryInspector({
   // where the reviews went unread. A server a release behind serves none: Verify stays. A
   // trunk offers neither, as it offers no Verify: its confirmation label says unread reviews.
   const reviewed = !repository && detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
-  // A meeting or chat decision with review fields is edited through Edit and confirm…,
+  // A conversation's decision with review fields is edited through Edit and confirm…,
   // which records who stands behind the new text: the drawer's Edit, Delete and Report a
   // problem… stay off it. A document-origin or recorded decision keeps them.
-  const discussionReviewed = reviewed && (detail?.origin === "meeting" || detail?.origin === "chat");
+  const discussionReviewed = reviewed && isDiscussion(detail?.origin);
   // One Mark as wrong… per decision: the review's wherever the read names `reject`, which
   // records who marked it; the drawer's own (memory.reject) elsewhere, never on the
   // decision extractor's rows, which memory.reject refuses.
@@ -1920,7 +1921,7 @@ export function MemoryInspector({
         // admins to remove it, or their words in it.
         !repository &&
           detail.memory_type === "decision" &&
-          (detail.origin === "meeting" || detail.origin === "chat") &&
+          isDiscussion(detail.origin) &&
           !!detail.memory_id && {
             label: ASK_TO_REMOVE,
             icon: "trash",

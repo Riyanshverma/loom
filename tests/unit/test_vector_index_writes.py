@@ -596,10 +596,11 @@ async def test_an_overtaken_writes_rows_are_dropped_inside_the_erasure_fence_pat
 async def test_an_ivf_namespace_loses_the_rows_a_write_left_from_its_graph(
     install: Any, build: str
 ) -> None:
-    """A namespace moved from `hnsw` to `ivf` (through a scan, once the build dropped the
-    graph and wrote `off`) holds no index, whatever its `ivf` build writes on the `build`
-    row: a write that still held the `hnsw` state put a row in the index table, and the
-    erasure's reset drops it at once. No other drop would ever come."""
+    """A namespace moved from `hnsw` to `ivf` holds no index once the move passed and the
+    build dropped the graph's partitions and wrote the move's row `off`, whatever its
+    `ivf` build then writes on the `build` row: a write that still held the `hnsw` state
+    put a row in the index table, and the erasure's reset drops it at once. No other
+    drop would ever come."""
     clusters = _method("docs", vi.IVF)
     ch = install(_CH([clusters, {**clusters, "slot": "build", "value": build}]))
     ch.partitions = ["0af3"]

@@ -9,9 +9,7 @@ stewardship (docs/architecture/stewardship.md#how-a-state-is-derived). All of it
 once x deletes the memory, whose tombstone carries the label. The audit rows of the
 assign and of a review, which name the key, are listed by `audit.list` to the viewer of
 both and not to the viewer of `c` alone (docs/architecture/labels.md#audit-rows-of-labelled-rows).
-Skips on a server that does not enforce auth (an auth-off server labels no write) and
-under the Postgres authority, whose `live_revisions` serves no row of a shadow, so no
-admin can put the row under stewardship there."""
+The server must enforce auth to assign labels."""
 
 from __future__ import annotations
 
@@ -41,8 +39,6 @@ class _World:
             unsigned = {"org": self.org, "namespace": self.c, "memory_key": "k"}
             if c.post("/v1/memory.get", json=unsigned).status_code != 401:
                 pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
-            if c.get("/health").json().get("storage_authority") == "postgres":
-                pytest.skip("live_revisions serves no shadow row under the Postgres authority")
 
     def token(self, *namespaces: str, role: str = "writer", subject: str = "") -> str:
         name = subject or f"sa:steward-label-{uuid.uuid4().hex[:6]}"
@@ -77,8 +73,8 @@ class _World:
             if event.startswith("stewardship.")
         }
 
-    def labelled_summary(self) -> str:
-        """Bot x's `summary` in `c`, written in a run that read `r1`, so it is stored in
+    def labelled_summary(self, key: str = "summary") -> str:
+        """Bot x's summary in `c`, written in a run that read `r1`, so it is stored in
         `c`'s derived shadow with the label `[r1]`; and `plain`, which every reader of `c`
         reads. Answers x's token."""
         x = self.token(self.r1, self.c, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
@@ -87,7 +83,7 @@ class _World:
         run = f"run-{uuid.uuid4().hex[:10]}"
         self.ok(x, "run.begin", {"namespace": self.c, "agent": "x", "run_id": run, "goal": "sum"})
         assert self.ok(x, "memory.get", incident, run)["found"] is True
-        summary = {"namespace": self.c, "agent": "x", "memory_key": "summary", "value": VALUE}
+        summary = {"namespace": self.c, "agent": "x", "memory_key": key, "value": VALUE}
         assert self.ok(x, "memory.set", summary, run)["input_namespaces"] == [self.r1]
         plain = {
             "namespace": self.c,
@@ -129,6 +125,29 @@ class _World:
 
 
 @pytest.mark.slow
+def test_a_finding_cites_a_shared_memory_only_for_readers_of_its_sources(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    w = _World(control_plane_url, mint_test_token)
+    key = "summaries/" + uuid.uuid4().hex
+    w.labelled_summary(key)
+    admin = w.token(w.c, w.r1, role="admin")
+    body = {"namespace": w.c, "sample_limit": 3}
+    report = w.ok(admin, "namespace.audit", body)
+    finding = next(f for f in report["findings"] if f["code"] == "hash_keys")
+    assert finding["count"] == 1
+    assert [s["memory_key"] for s in finding["samples"]] == [key]
+    assert finding["samples_complete"]
+    (cited,) = finding["evidence"]
+    assert cited["memory_key"] == key
+    assert cited["memory_id"] == finding["samples"][0]["memory_id"]
+
+    restricted = w.ok(w.token(w.c, role="admin"), "namespace.audit", body)
+    assert all(f["code"] != "hash_keys" or f["count"] == 0 for f in restricted["findings"])
+    assert key not in str(restricted)
+
+
+@pytest.mark.slow
 def test_a_labelled_memorys_item_is_listed_only_to_readers_of_its_label(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -153,8 +172,9 @@ def test_a_labelled_memorys_item_is_listed_only_to_readers_of_its_label(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("result", ["needs_evidence", "confirmed"])
 def test_the_audit_rows_of_an_assign_and_a_review_of_a_labelled_memory_go_only_to_its_readers(
-    control_plane_url: str, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any, result: str
 ) -> None:
     """An admin of both puts `summary` and `plain` under stewardship, and a person who
     writes both reviews each. Every audit row names its key: a viewer of both lists the
@@ -173,8 +193,11 @@ def test_the_audit_rows_of_an_assign_and_a_review_of_a_labelled_memory_go_only_t
         w.ok(admin, "stewardship.assign", {**w.target(key), "review_every_days": 90})
         read = {"namespace": w.c, "agent": "x", "memory_key": key}
         sha = w.ok(person, "memory.get", read)["content_sha256"]
-        review = {**w.target(key), "result": "needs_evidence", "if_match_sha256": sha}
+        review = {**w.target(key), "result": result, "if_match_sha256": sha}
         w.ok(person, "stewardship.review", review)
+        if result == "confirmed":
+            assert w.ok(admin, "stewardship.get", w.target(key))["item"]["state"] == "current"
+            assert w.ok(person, "memory.get", read)["verification"] == "human"
     rows = {
         (event, key)
         for event in ("stewardship.assign", "stewardship.review")

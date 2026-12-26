@@ -110,7 +110,9 @@ BASELINE = {
     # and quotes no value.
     "server/core/governance_replay.py": 1,
     "server/core/runtime_files.py": 1,
-    "server/core/schema/migrate.py": 5,
+    # The upgrade floor's refusal keeps KeeperRequired's text, which can hold the driver's
+    # error: the run prints it for the operator, and no op answers it.
+    "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
     "server/erasure/api/erasure.py": 1,
@@ -130,6 +132,9 @@ BASELINE = {
     # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
     # quotes none of the URL, which can carry a password.
     "server/identity/app/instance_transfers.py": 1,
+    # A JSON document's syntax fault: json's fixed message and the line, neither of which
+    # quotes the caller's document.
+    "server/identity/app/ontology_plan_apply.py": 2,
     # ParseFailed.path, a file path in the repository the pass reads and none of the
     # parser's text: kept in the pass's errors, a list that is only logged.
     "server/identity/app/ontology_refs_follow.py": 1,
@@ -150,6 +155,9 @@ BASELINE = {
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
+    # gold_from_json's ValueError: Loom-written, it names the field of the caller's own
+    # decision and what the field needs, and quotes none of an item's text.
+    "server/knowledge/app/decision_labels.py": 1,
     "server/knowledge/app/document_checks.py": 2,
     # the download gate's refusals (effective_auth, personal_namespace, check_acted_for,
     # check_authorized): Loom-written text that quotes only what the caller sent (its

@@ -17,6 +17,9 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth import authz
+from server.auth.authz import Role
+from server.auth.jwt import AuthInfo
 from server.core.errors import (
     ImportInProgressError,
     LoomServerError,
@@ -24,6 +27,8 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.knowledge.api.models_archive_import import KnowledgeSourceImportArchiveInput
 from server.knowledge.app import archive_import, sources
@@ -60,6 +65,7 @@ from tests.unit.test_knowledge_source_import_archive import (
     _refused,
 )
 from tests.unit.test_knowledge_source_import_archive import w as w  # the fixture
+from tests.unit.test_knowledge_sources import no_grant_reads as no_grant_reads  # the fixture
 
 PREFIX = job_prefix(TEAM)
 TAG = source_tag(NAME)
@@ -510,6 +516,10 @@ async def test_an_unknown_or_foreign_job_reads_as_a_cancel_s_unknown_one(w: Worl
 async def test_an_owed_publication_answers_retry_before_anything_is_counted(
     w: World, monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
+    """Fails when the op, which is not idempotent, answers an undo's dry run or confirm
+    that waits on a publication as a call that may have written (`retryable: false`), or
+    when the refused call counts, takes a claim, or writes a decision or an audit row. The
+    body is built as HTTP builds it."""
     job = _done(w)
     _write(w, job, *_addresses(1))
     if dry_run:
@@ -526,11 +536,17 @@ async def test_an_owed_publication_answers_retry_before_anything_is_counted(
 
     e = await _refused(undo_job=job.job_id, **mode)
 
-    assert isinstance(e, OverloadedError)
-    assert e.extra == {"retry_after_s": 30, "reason": "publication_pending"}
+    assert isinstance(e, OverloadedError) and e.status_code == 503
+    assert e.extra == {"retry_after_s": 30, "reason": "publication_pending", "retryable": True}
+    op = OPERATIONS_BY_NAME["knowledge.source.import_archive"]
+    body = classified(handler_failure_detail(e.to_detail(), 503, op.idempotent), 503)
+    assert (op.idempotent, body["code"]) == (False, "OVERLOADED")
+    assert (body["reason"], body["retryable"]) == ("publication_pending", True)
+    # The reason has no row of its own: the body names the wait and no step.
+    assert (body["retry_after_s"], body.get("next_step")) == (30, None)
     assert asked == [(ORG, NS, PREFIX, SYNC_WORKER_ACTOR, "", 1, {"tombstones": True})]
-    assert not w.jobs.copy_reads and not w.jobs.inserts
-    assert not any(s.startswith("claim") for s in w.order)
+    assert not w.jobs.copy_reads and not w.jobs.inserts and not w.audits
+    assert w.order == ["fleet", "source"]
 
 
 # ---- the modes and a cancel ------------------------------------------------------------------
@@ -560,6 +576,44 @@ def test_an_undo_names_its_mode() -> None:
         archive_import.mode_of(_input(undo_job=UNKNOWN))
     assert caught.value.to_detail()["code"] == "MODE_REQUIRED"
     assert "undo_job" in caught.value.message
+
+
+def _auth(role: Role) -> AuthInfo:
+    subject = f"{role.name.lower()}@{ORG}"
+    return AuthInfo(subject, ORG, (NS,), (role,), is_service_account=False)
+
+
+async def test_a_writer_may_not_undo_and_a_viewer_s_inspect_shows_no_undo(
+    w: World, no_grant_reads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both undo modes are modes of the op, whose admin role is checked before either runs,
+    so a writer may neither count nor confirm an undo. Inspect lists the jobs, and with them
+    their undo figures, to the namespace's admins alone."""
+    op = OPERATIONS_BY_NAME["knowledge.source.import_archive"]
+    for mode in ({"dry_run": True}, {"confirm": NAME, "preview_sha256": "ab" * 32}):
+        assert isinstance(_input(undo_job=UNKNOWN, **mode), op.input_model)
+    await authz.check_authorized(_auth(Role.ADMIN), op.required_role, ORG, NS)
+    for role in (Role.WRITER, Role.VIEWER):
+        with pytest.raises(PermissionError):
+            await authz.check_authorized(_auth(role), op.required_role, ORG, NS)
+
+    job = _done(w)
+    _write(w, job, *_addresses(1))
+    await _previewed_undo(w, job)
+    admin = False
+
+    async def row_in_scope(org: str, namespace: str, role: Role, **_: Any) -> bool:
+        return admin or role < Role.ADMIN
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+
+    def inspect() -> Any:
+        return sources._archive_imports(w.src, sources._WorkerViewer(sources._Caller()))
+
+    assert await inspect() == []
+    admin = True
+    (listed,) = await inspect()
+    assert listed.job_id == job.job_id and listed.undo is not None
 
 
 @pytest.mark.parametrize("state", ["undo_queued", "undoing"])

@@ -1,23 +1,13 @@
 """Password-based sign-in: verify email-or-namespace + password, mint a JWT
-with the user's full namespace set.
+with the user's namespace set.
 
-The namespace set is the namespaces the person owns (by
-contact email) plus every *restricted* namespace they hold an active direct
-grant on. A restricted namespace is read only by a token
-that names it, and the live grant is re-checked on every call, so naming
-it here removes the "sign in with a different token" dead end for the
-maintainers and approved readers of a restricted repository without
-widening anything a revoked grant would still have to close. Standard
-namespaces are not added: they authorize through the grant already, and a
-name on a 365-day token would outlive the grant.
-
-A soft-deleted restricted namespace is named only to its admins (a live direct
-admin grant), who decide whether it comes back: every op that brings one back asks
-the gate at admin, which still needs the token's own role there. The name follows
-the grant alone, as for an active one: a token minted later with re-read roles
-(an OAuth refresh) keeps its names, as a role change alone never changes them. No
-fan-out, default or dashboard listing takes in a soft-deleted namespace
-(`namespace_kinds.deleted`), so the name serves only calls that address it."""
+The namespace set is the namespaces the person owns (by contact email). It names no
+grant: a sign-in reaches a standard namespace through the person's grant, and the
+restricted gate counts the person's own sign-in as naming each restricted namespace of
+its org (`AuthorizationClaims.own_sign_in`, `authz._check_restricted`), so the live
+grant decides on every call. A grant made after the sign-in reaches from it once the grant
+cache hears it, and a revoked one ends access, with no name on a 365-day token to outlive
+either."""
 
 from __future__ import annotations
 
@@ -38,9 +28,8 @@ from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
-from server.core import pg, pg_mirrors, pg_registry, write_deadline
+from server.core import pg, pg_registry, write_deadline
 from server.core.ch import get_client, own_write_reads
-from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import subject_refusal
 
 log = logging.getLogger(__name__)
@@ -255,17 +244,13 @@ async def _check_credentials(ident: str, password: str, org: str) -> Identity | 
         and r["org"] == primary["org"]
         and r["password_hash"] == primary["password_hash"]
     ]
-    return await _with_restricted_grants(_identity_from_rows([primary, *same_credential]))
+    return await _with_org_admin(_identity_from_rows([primary, *same_credential]))
 
 
-async def _with_restricted_grants(
-    identity: Identity,
-) -> Identity:
-    """Add the restricted namespaces the person holds a grant on to a resolved
-    identity (password and OIDC share it so the two never drift on the
-    namespace set)."""
+async def _with_org_admin(identity: Identity) -> Identity:
+    """A resolved identity with `org_admin` for the holder of a live org admin row
+    (password and OIDC share it so the two never drift on the role)."""
     subject, org, namespaces, roles = identity
-    namespaces = await widen_with_restricted_grants(subject, org, namespaces)
     if roles == ["writer"] and await _org_admin(subject, org):
         roles = ["org_admin"]
     return subject, org, namespaces, roles
@@ -312,76 +297,6 @@ async def _org_admin(subject: str, org: str) -> bool:
     except Exception:  # noqa: BLE001 — a sign-in never fails on this read; writer is the lesser role
         log.warning("login: org admin read failed for %r in %r; signing in as writer", subject, org)
         return False
-
-
-async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[str]) -> list[str]:
-    """`namespaces` (the person's own, first — their order is
-    the read priority) followed by every restricted namespace in `org` the
-    subject holds a live direct grant on: a live namespace at any role, a soft-deleted
-    one at admin; sorted, deduplicated.
-    Only restricted rows are added — see the module docstring. A failed read
-    leaves the set as it was: a login must never fail on this lookup, and
-    the owned namespaces alone are the safe fallback."""
-    ch = get_client()
-    try:
-        from server.auth.aliases import subject_aliases
-
-        subjects = [s.lower() for s in await subject_aliases(org, subject, ch=ch)]
-        if pg.enabled():
-            rows = await pg.fetch_rows(_PG_RESTRICTED_GRANTS, org, subjects)
-        else:
-            # LIVE_GRANT's columns are the grant row's: the namespaces side selects none of
-            # them.
-            with pg_mirrors.reading(pg_mirrors.orgs([org])):
-                rows = await ch.query_all(
-                    """
-                    SELECT g.namespace AS namespace
-                    FROM (SELECT * FROM loom.namespace_grants FINAL) AS g
-                    INNER JOIN (SELECT org, namespace, classification, active
-                                FROM loom.namespaces FINAL) AS n
-                        ON n.org = g.org AND n.namespace = g.namespace
-                    WHERE g.org = {org:String}
-                      AND lower(g.subject) IN {subs:Array(String)}
-                      AND {live}
-                      AND toString(n.classification) = 'restricted'
-                      AND (ifNull(n.active, true) = true OR g.role = 'admin')
-                    ORDER BY g.namespace
-                    """.replace("{live}", LIVE_GRANT),
-                    params={"org": org, "subs": subjects},
-                )
-    except Exception:
-        log.warning(
-            "login: restricted-grant lookup failed for %r in %r; token names owned namespaces only",
-            subject,
-            org,
-            exc_info=True,
-        )
-        return list(namespaces)
-    own = list(namespaces)
-    seen = set(own)
-    extra = sorted({str(r.get("namespace") or "") for r in rows if r.get("namespace")} - seen)
-    return own + extra
-
-
-# The restricted namespaces a subject holds a live grant on, on the Postgres heads: a live
-# namespace at any role, a soft-deleted one at admin. A cached generic plan assumes an
-# average org's few rows for `org = $1`, so `org` never leads here. The person's grants are
-# read by subject first (MATERIALIZED keeps `org` out of that scan), and each grant's
-# namespace is a key lookup in a scalar subquery, which the planner cannot turn into a join
-# over the org's restricted namespaces. It can turn an EXISTS or a JOIN into one, which
-# under that plan reads them all in a large org that sits beside many small ones.
-_PG_RESTRICTED_GRANTS = f"""
-WITH held AS MATERIALIZED (
-    SELECT org, namespace, role FROM loom.namespace_grants
-    WHERE lower(subject) = ANY($2::text[]) AND {LIVE_GRANT}
-)
-SELECT g.namespace
-FROM held AS g
-WHERE g.org = $1
-  AND (SELECT n.classification = 'restricted' AND (n.active OR g.role = 'admin')
-       FROM loom.namespaces AS n WHERE n.org = g.org AND n.namespace = g.namespace)
-ORDER BY g.namespace
-"""
 
 
 def _identity_from_rows(rows: list[dict[str, Any]], *, verified_email: str = "") -> Identity:
@@ -519,9 +434,7 @@ async def resolve_identity_for_email(
     if len({r["owner_email"] for r in rows}) > 1:
         return None
     # An org's IdP vouches within its org only: no platform role from its email.
-    return await _with_restricted_grants(
-        _identity_from_rows(rows, verified_email="" if org else ident)
-    )
+    return await _with_org_admin(_identity_from_rows(rows, verified_email="" if org else ident))
 
 
 @router.post("/v1/auth/login", response_model=LoginOutput)

@@ -17,8 +17,10 @@ The same read says which namespaces `namespace.delete` soft-deleted. A call that
 addresses one still reaches it (its admin reviews it before bringing it back), but no
 fan-out sweeps it and no call that names no namespace lands in it, so a deleted
 namespace's memories stop reaching an agent's recall. Unreadable, nothing is deleted,
-but for an op addressed by a memory id, which a deleted namespace holds none of: it asks
-`deleted` with `fail_closed` and answers as for a missing id.
+but for two readers that ask `deleted` with `fail_closed`: an op addressed by a memory id,
+which a deleted namespace holds none of, answers as for a missing id, and the restricted
+gate's sign-in check (`IdentityDirectory.is_deleted`) refuses a sign-in whose grant is
+below admin.
 
 Under the Postgres authority an org's snapshot is read from the registry's Postgres head,
 patched by name from its notices and lives, under a verified listener, up to
@@ -105,7 +107,8 @@ async def kind_map(org: str, *, fail_closed: bool = False) -> dict[str, str]:
 async def deleted(org: str, *, fail_closed: bool = False) -> frozenset[str]:
     """The namespaces soft-deleted in `org`, from `kind_map`'s cached read; none when the
     directory is unreadable, or, with `fail_closed` (a lookup that must not choose a
-    namespace on a guess), BackendUnavailableError."""
+    namespace on a guess, or a check that must not pass on one: `IdentityDirectory.is_deleted`,
+    the restricted gate's sign-in check), BackendUnavailableError."""
     return (await _read(org, fail_closed=fail_closed)).deleted
 
 

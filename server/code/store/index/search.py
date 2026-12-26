@@ -20,6 +20,8 @@ from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import query_all_sliced
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import BASES
 
 # Sent, not left to the server's defaults (`lexical_search_chunks` says why).
 _LEXICAL_INDEX_SETTINGS = {
@@ -375,41 +377,62 @@ class SearchMixin(CodeRepoBase):
         from server.core.vectors.search_settings import vector_search_settings
         from server.settings import settings
 
-        # The cards' codes shortlist needs x10 — on 202 real code questions over
-        # 49k live cards, rabitq at x3 kept recall@15 0.994 (188/202 identical),
-        # x10 1.000.
-        # Inert until loom.code_summaries carries the codec.
-        cards_settings = vector_search_settings(
-            limit=pool,
-            table="loom.code_summaries",
-            fetch_multiplier=float(settings.code_search_cards_fetch_multiplier),
-        )
         where_prefix = "AND startsWith(scope_path, {prefix:String})" if path_prefix else ""
         if skip_tests:
             # Source files only — two thirds of the ClickHouse
             # cards are tests, and for a behaviour question they are the nearest
             where_prefix += skip_tests_sql("scope_path")
-        rows = await self._ch.query_all(
-            f"""
-            SELECT scope_path AS path, summary, pagerank,
-                   cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
-            FROM loom.code_summaries FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND embedding_model = {{model:String}} AND scope_type = 'file'
-              AND embedding_dim > 0 AND tombstoned_at IS NULL AND summary != ''
-              {where_prefix}
-            ORDER BY distance ASC
-            LIMIT {{pool:UInt32}}
-            {cards_settings}
-            """,
-            {
-                "org": org,
-                "ns": ns,
-                "model": model,
-                "q": query_vec,
-                "pool": pool,
-                **({"prefix": path_prefix} if path_prefix else {}),
-            },
+        base = BASES["code_summaries"]
+
+        async def card_rows(
+            keys: list[Any] | None, limit: int, *, codes: bool
+        ) -> list[dict[str, Any]]:
+            keyed = f"AND {base.key_restriction}" if keys is not None else ""
+            # The cards' codes shortlist needs x10 — on 202 real code questions over
+            # 49k live cards, rabitq at x3 kept recall@15 0.994 (188/202 identical),
+            # x10 1.000.
+            # Inert until loom.code_summaries carries the codec.
+            fragment = vector_search_settings(
+                limit=limit,
+                table="loom.code_summaries",
+                fetch_multiplier=float(settings.code_search_cards_fetch_multiplier),
+                quantized=None if codes else False,
+            )
+            return await self._ch.query_all(
+                f"""
+                SELECT scope_path AS path, summary, pagerank,
+                       cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+                FROM loom.code_summaries FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}} AND scope_type = 'file'
+                  AND embedding_dim > 0 AND tombstoned_at IS NULL AND summary != ''
+                  {where_prefix}
+                  {keyed}
+                ORDER BY distance ASC
+                LIMIT {{pool:UInt32}}
+                {fragment}
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "model": model,
+                    "q": query_vec,
+                    "pool": limit,
+                    **({"prefix": path_prefix} if path_prefix else {}),
+                    **({"ck": keys} if keys is not None else {}),
+                },
+            )
+
+        rows = await class_index.nearest(
+            "code_summaries",
+            org,
+            ns,
+            model=model,
+            vector=query_vec,
+            limit=pool,
+            run=card_rows,
+            filtered=bool(path_prefix) or skip_tests,
+            ch=self._ch,
         )
         return _nearest_first(rows, "path")
 
@@ -505,7 +528,7 @@ class SearchMixin(CodeRepoBase):
         the scan becomes codes-first plus a full-precision rescore of LIMIT x
         multiplier candidates — 254 -> 120 ms p50 and 2,034 -> 959 MB read at
         recall@200 0.999; without the codec, a no-op."""
-        from server.core.vectors.code_tables import code_vector_table
+        from server.core.vectors.code_tables import DEFAULT_TABLE, code_vector_table
         from server.core.vectors.search_settings import vector_search_settings
 
         payload = "symbol_ids" if locations_only else "content, symbol_ids, context_description"
@@ -518,31 +541,58 @@ class SearchMixin(CodeRepoBase):
         # maps to (the coded column is one width per table); the served
         # label resolves to loom.code_chunks.
         table = code_vector_table(model)
-        rows = await self._ch.query_all(
-            f"""
-            SELECT chunk_id, path, scope, kind, start_line, end_line,
-                   {payload},
-                   cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
-            FROM {table} FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND embedding_model = {{model:String}} AND embedding_dim > 0
-              AND tombstoned_at IS NULL
-              {where_prefix}
-              {scope_sql}
-            ORDER BY distance ASC
-            LIMIT {{pool:UInt32}}
-            {vector_search_settings(limit=pool, table=table)}
-            """,
-            {
-                "org": org,
-                "ns": ns,
-                "model": model,
-                "q": query_vec,
-                "pool": pool,
-                **({"prefix": path_prefix} if path_prefix else {}),
-                **scope_params,
-            },
-        )
+        base = BASES["code_chunks"]
+
+        async def chunk_rows(
+            keys: list[Any] | None, limit: int, *, codes: bool
+        ) -> list[dict[str, Any]]:
+            keyed = f"AND {base.key_restriction}" if keys is not None else ""
+            fragment = vector_search_settings(
+                limit=limit, table=table, quantized=None if codes else False
+            )
+            return await self._ch.query_all(
+                f"""
+                SELECT chunk_id, path, scope, kind, start_line, end_line,
+                       {payload},
+                       cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}} AND embedding_dim > 0
+                  AND tombstoned_at IS NULL
+                  {where_prefix}
+                  {scope_sql}
+                  {keyed}
+                ORDER BY distance ASC
+                LIMIT {{pool:UInt32}}
+                {fragment}
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "model": model,
+                    "q": query_vec,
+                    "pool": limit,
+                    **({"prefix": path_prefix} if path_prefix else {}),
+                    **scope_params,
+                    **({"ck": keys} if keys is not None else {}),
+                },
+            )
+
+        if table != DEFAULT_TABLE:
+            # A second width's table has no graph of its own: its scan serves.
+            rows = await chunk_rows(None, pool, codes=True)
+        else:
+            rows = await class_index.nearest(
+                "code_chunks",
+                org,
+                ns,
+                model=model,
+                vector=query_vec,
+                limit=pool,
+                run=chunk_rows,
+                filtered=bool(path_prefix) or bool(scope_sql),
+                ch=self._ch,
+            )
         return _nearest_first(rows, "path", "start_line", "chunk_id")
 
     async def vector_shortlist_ids(

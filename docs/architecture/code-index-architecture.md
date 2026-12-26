@@ -666,23 +666,23 @@ the work owed.
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
 `code_index_state`. Every `code_ingest` pass drains it in a leg of its own, after the
 commits and before the walk: each entry with paths or lookups queued re-extracts up to
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` of them in an equal share of the pass time left, the
-walk counting as one more entry, and the time an entry leaves unused goes to the ones after
-it. The `dependents_pending` queue keeps up to `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX`
-paths. For the rest, `dependents_scans` holds the lookup keys and the last path covered. A
-drain with an empty queue stores one page of paths before advancing its cursor, staging one
-path at a time with the queue limit at zero. Within an entry's share, the leg drains again
-while a drain empties the queue and lookups remain, so a pass can take several pages, and a
-page with no paths that ends its lookup costs a read, not a pass. The leg stops once as many
-of its drains as lookups remain moved nothing on, re-extracting or skipping no path and
-leaving no fewer lookups, as a target past the read limit or a retry that fails again does,
-so such a lookup is tried at most once for each lookup remaining in a pass, not once per
-path of the budget. A restart can repeat a page. The drain reads the page outside the
-queue's claim and stores it only if the queue is still empty and the same lookup is still
-first. The drain puts failed paths behind outstanding lookups so a broken file cannot block
-other callers. Files the deadline left unstarted stay at the front of the path queue. Before
-the first index publishes `git_head`, each slice can drain two pages under a shared
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget with a minimum of one path.
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` of them in an equal share of the pass time
+left, the walk counting as one more entry, and the time an entry leaves unused goes to the
+ones after it. The `dependents_pending` queue keeps up to
+`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans` holds the
+lookup keys and the last path covered. A drain with an empty queue stores one page of paths
+before advancing its cursor, staging one path at a time with the queue limit at zero. Within
+an entry's share, the leg drains again while a drain empties the queue and lookups remain,
+so a pass can take several pages, and a page with no paths that ends its lookup costs a
+read, not a pass. The leg stops once as many of its drains as lookups remain moved nothing
+on, re-extracting or skipping no path and leaving no fewer lookups, as a target past the
+read limit or a retry that fails again does, so such a lookup is tried at most once for each
+lookup remaining in a pass, not once per path of the budget. A restart can repeat a page.
+The drain reads the page outside the queue's claim and stores it only if the queue is still
+empty and the same lookup is still first. The drain puts failed paths behind outstanding
+lookups so a broken file cannot block other callers. Files the deadline left unstarted stay
+at the front of the path queue. Before the first index publishes `git_head`, each slice can
+drain two pages under a shared `LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` budget.
 
 The cursor record has a 2 MiB limit including room for paths and retries. When only part of
 a commit fits, Loom saves the lookups that fit and keeps the step owed. When not even the
@@ -712,13 +712,16 @@ coverage and names the gap in its static links. The graph cache stamp includes
 all three rows because a repair can finish at the same indexed commit.
 
 A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
-the name table the same way, so it runs the same step over the files it changed, under
-the same caps. Before each write, a commit's round of files and a reconciliation's batch
-record those files' symbols in their own `code_index_state` row (`dependents_owed`), which
-no queue writer rewrites, adding to any record already there. The step reads the change
-from the rows against that record, then drops the files it ran over from it. A worker that
-dies between the writes and the step, a commit sliced across passes, or a step that fails
-leaves them for the next commit's step or the next reconciliation. The watermark moves
+the name table the same way, so it runs the same step over the files it changed, under the
+same caps. Before each write, a commit's round of files and a reconciliation's batch record
+those files' symbols in their own `code_index_state` row (`dependents_owed`), which no queue
+writer rewrites, adding to any record already there. A backfill writes files the index has
+no row for. Once a round's files are read, it records only those that ingest may index: it
+leaves out a file the denylist refuses other than as generated and, when the round is parsed
+ahead, one its parse reads as no language, as neither writes a symbol. The step reads the
+change from the rows against that record, then drops the files it ran over from it. A worker
+that dies between the writes and the step, a commit sliced across passes, or a step that
+fails leaves them for the next commit's step or the next reconciliation. The watermark moves
 with the commit's last file whether or not its step ran.
 
 The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`

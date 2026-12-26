@@ -3,7 +3,8 @@
 `loom.namespaces.visibility` only ever widens access (`public` = every
 principal of the org). `classification = 'restricted'` says the opposite:
 no default applies, and a read needs BOTH a token that names the namespace
-explicitly AND a live direct grant (server/auth/authz.py, `_check_restricted`).
+explicitly, or the person's own sign-in, AND a live direct grant
+(server/auth/authz.py, `_check_restricted`).
 
 Two inputs, restricted wins:
 

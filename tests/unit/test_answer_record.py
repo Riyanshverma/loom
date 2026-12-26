@@ -82,14 +82,22 @@ def _ticket(**kw: Any) -> runtime.Ticket:
     return runtime.Ticket(**{**base, **kw})
 
 
-def _answer(text: str = TEXT, receipts: list[Receipt] | None = None, **kw: Any) -> runtime.Answer:
-    """An answer that streamed `text` after `receipts`, its citations checked as the
-    answer's checks check them unless `kw` gives them."""
+def _answer(
+    text: str = TEXT,
+    receipts: list[Receipt] | None = None,
+    spans: list[CitationSpan] | None = None,
+    **kw: Any,
+) -> runtime.Answer:
+    """An answer that streamed `text` after `receipts`, its final text checked against them
+    and the provider citation `spans` as the answer's checks check it: the answer's
+    citations, and the items the record reads."""
     read = list(RECEIPTS if receipts is None else receipts)
-    state = agent.State(receipts=read)
-    kw.setdefault("citations", evidence.verify(text, read))
+    checked = evidence.check(text, read, spans or [], unknown_names=[], require_quotes=False)
     kw.setdefault("answer_set", AnswerSet(HOME, (HOME, READ)))
-    return runtime.Answer(run_id=state.run_id, text=[text], state=state, **kw)
+    state = agent.State(receipts=read, checked=checked)
+    return runtime.Answer(
+        run_id=state.run_id, text=[text], state=state, citations=checked.citations, **kw
+    )
 
 
 @pytest.fixture
@@ -168,7 +176,7 @@ def test_a_citation_whose_quote_failed_is_not_kept() -> None:
     doc = "[doc:kb://acme/refunds.md § Window, revision 4]"
     result = SearchResult("kb://acme/refunds.md", "Refunds", ("Returns close in 30 days.",), doc)
     span = CitationSpan(result, result.source, "Returns never close.", 0, 1)
-    answer = _answer(citations=evidence.verify(TEXT, RECEIPTS, [span]))
+    answer = _answer(spans=[span])
     assert [c.verified for c in answer.citations] == [True, False]
     assert answer_record.finished_answer(_ticket(), answer).citations == (
         CitedItem("memory", READ, "refunds/window", 3, -1, True),
@@ -321,7 +329,8 @@ def checks(monkeypatch: pytest.MonkeyPatch) -> None:
 async def _ended_events(ticket: runtime.Ticket, answer: runtime.Answer) -> list[Any]:
     """Every event `_ended` yields once the answer's checks ran, in order: each event's
     data, and `[DONE]` as the string."""
-    checked = await runtime._checked(ticket, answer)
+    await runtime._verify(ticket, answer, require_quotes=False)
+    checked = runtime._citations_event(answer, held=False)
     events: list[Any] = []
     async for chunk in runtime._ended(ticket, answer, checked, progress=True):
         data = chunk.decode().removeprefix("data: ").strip()

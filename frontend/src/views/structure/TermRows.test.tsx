@@ -110,5 +110,8 @@ it("names a subtype with its parent type and indents it by the parent types abov
   );
   expect(screen.getByRole("button", { name: "Edit microservice, a kind of service" })).toBeInTheDocument();
   expect(screen.getByText("a kind of service")).toBeInTheDocument();
-  expect(screen.getByRole("listitem")).toHaveStyle({ paddingInlineStart: "3rem" });
+  // Indented by the components layer's class, a step per parent type above it.
+  const row = screen.getByRole("listitem");
+  expect(row).toHaveClass("term-depth");
+  expect(row.style.getPropertyValue("--depth")).toBe("2");
 });

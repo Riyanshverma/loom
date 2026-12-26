@@ -1,7 +1,8 @@
 """The result an answer's model reads leaves out the time its read took (a coverage leg's
 `ms` and `tier`, a memory search's `fallback_elapsed_ms` and work ledger, a document set's
-`resolve_ms`, a live call's `stats.elapsed_ms`), on every route, and keeps every other value; and those are the only read
-times the output models of the assistant's roster declare."""
+`resolve_ms`, a live call's `stats.elapsed_ms`, a composite part's `elapsed_ms`), on every
+route, and keeps every other value; and those are the only read times the output models of
+the assistant's roster declare."""
 
 from __future__ import annotations
 
@@ -172,7 +173,7 @@ def test_a_result_loses_the_time_its_read_took_and_nothing_else() -> None:
     }
     flight = {"memory_key": "trip/flight", "version": 1, "value": shaped}
     filed = {"source_uri": "kb://b", "metadata": shaped, "properties": {"fallback_elapsed_ms": 3}}
-    result = {
+    result: dict[str, Any] = {
         "coverage": {
             "legs": [{"leg": "knowledge", "state": "searched", "ms": 41, "tier": "cold"}],
             "summary": "s",
@@ -193,7 +194,21 @@ def test_a_result_loses_the_time_its_read_took_and_nothing_else() -> None:
                 "id": "c1",
                 "rows": [{"elapsed_ms": 7}],
                 "stats": {"elapsed_ms": 12, "upstream_calls": 1},
-            }
+            },
+            {
+                "id": "c2",
+                "coverage": {"legs": [{"leg": "part:p", "state": "searched", "ms": 30}]},
+                "parts": [
+                    {
+                        "id": "p",
+                        "kind": "live",
+                        "coverage": {"legs": [{"leg": "part:p", "state": "searched", "ms": 30}]},
+                        "elapsed_ms": 30,
+                        "result": {"rows": [{"elapsed_ms": 5}], "stats": {"elapsed_ms": 28}},
+                    },
+                    {"id": "q", "kind": "query", "elapsed_ms": 9, "result": {"stats": {"n": 1}}},
+                ],
+            },
         ],
         "repeat_of": "call-1",
     }
@@ -203,8 +218,24 @@ def test_a_result_loses_the_time_its_read_took_and_nothing_else() -> None:
         "knowledge": result["knowledge"],
         "doc_sets": [{"name": "deploys", "documents": 4}],
         "live": result["live"],
-        # A live call's rows keep a column of the same name.
-        "calls": [{"id": "c1", "rows": [{"elapsed_ms": 7}], "stats": {"upstream_calls": 1}}],
+        # A live call's rows, a live part's too, keep a column of the same name, and only
+        # a live part's result is read as a call.
+        "calls": [
+            {"id": "c1", "rows": [{"elapsed_ms": 7}], "stats": {"upstream_calls": 1}},
+            {
+                "id": "c2",
+                "coverage": {"legs": [{"leg": "part:p", "state": "searched"}]},
+                "parts": [
+                    {
+                        "id": "p",
+                        "kind": "live",
+                        "coverage": {"legs": [{"leg": "part:p", "state": "searched"}]},
+                        "result": {"rows": [{"elapsed_ms": 5}], "stats": {}},
+                    },
+                    {"id": "q", "kind": "query", "result": {"stats": {"n": 1}}},
+                ],
+            },
+        ],
         "repeat_of": "call-1",
     }
     # A repeat's result, which carries the earlier call's, is read the same way.
@@ -227,6 +258,9 @@ _DROPPED = {
     ".retrieval_work",
     ".doc_sets[].resolve_ms",
     ".calls[].stats.elapsed_ms",
+    ".calls[].coverage.legs[].ms",
+    ".calls[].parts[].coverage.legs[].ms",
+    ".calls[].parts[].elapsed_ms",
 }
 # `knowledge.get`'s past-time block, which `server.core.past_time.build_coverage` builds
 # with no legs.

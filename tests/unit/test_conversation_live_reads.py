@@ -272,7 +272,7 @@ DIGESTS = {
     "embedding_state": "55f099608d88cae8",
     "export_conversations": "1f1c94baecd46c6d",
     "export_conversations.user": "416f2c089f786ace",
-    "instance_export._left_behind": "9a484b0aea061649",
+    "instance_export._left_behind": "42701e053e5dae1d",
     "list_saved_messages": "c0c0fa7a3ae9613c",
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",
@@ -704,6 +704,13 @@ ALLOWED = {
         "conversation_threads' own column, and the request's user_id"
     ),
     "server/erasure/app/handlers.py": "the request's user and scope, no statement",
+    "server/erasure/app/saga_steps.py": (
+        "the conversations vector class's index an erasure drops, and the erased user, no statement"
+    ),
+    "server/core/vectors/index/classes.py": (
+        "the conversations vector class, whose graph holds conversation_embeddings' and "
+        "session_summaries' rows by their own tombstone and user, no statement"
+    ),
     "server/core/governance_journal.py": (
         "the tables a removal path deletes from, and a record's user, no statement"
     ),

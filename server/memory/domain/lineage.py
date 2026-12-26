@@ -16,6 +16,7 @@ from typing import Any, Final, Literal, Protocol
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
@@ -25,6 +26,8 @@ from server.memory.domain.provenance import cli_actor
 # One identity for every row the extractor writes: `loom.memory` keys rows by identity, so
 # a key written from another would be a second live row beside the first.
 EXTRACTOR_AGENT: Final = "loom-decisions"
+# The writer identity (agent, user_id, session_id) of every row the extractor writes.
+EXTRACTOR_WRITER: Final = (EXTRACTOR_AGENT, "-", "-")
 # The actor read-back of merged pull request descriptions writes as.
 PR_DECISIONS_ACTOR: Final = "worker:code-pr-decisions"
 # The actors whose versions never freeze a row (frozen rule 3): the sync worker, the
@@ -37,7 +40,16 @@ EXTRACTOR_ACTORS: Final = frozenset(
 CASCADE_ACTOR: Final = "worker:decision-cascade"
 MemoryKey = tuple[str, str, str, str, str]  # (namespace, agent, user_id, session_id, memory_key)
 # A PR description's edge reads `document`: every read serves `origin` as this closed list.
-ORIGINS: Final = ("meeting", "chat", "document", "recorded")
+ORIGINS: Final = ("meeting", "chat", "email", "issue", "document", "recorded")
+# The origins of a written thread, whose quotes fall in messages, each with its own link.
+THREAD_ORIGINS: Final = ("chat", "email", "issue")
+# The origins of a discussion: a meeting and every written thread, whose quotes fall in turns.
+DISCUSSION_ORIGINS: Final = ("meeting", *THREAD_ORIGINS)
+# The edge states that support a version: a live source, or one a removal kept.
+SUPPORTING_STATES: Final = ("live", "kept")
+# The stances of an edge whose document stated a version: '' is an edge an earlier build
+# wrote, which stated its row's decision.
+AUTHOR_STANCES: Final = ("states", "changes", "")
 ITEM_TYPES: Final = (
     "meeting_transcript",
     "slack_thread",
@@ -157,7 +169,8 @@ class LineageEdge:
     # The stored version this copy was read at; 0 for an edge not read from the store. A
     # rewrite of a stored edge names it and lands only over it.
     version: int = 0
-    # The latest time the source said the decision; None when unknown.
+    # When the source said the decision (`quote_turns.said_time`): its outcome quote's
+    # time, else its item time; None when unknown.
     said_at: datetime | None = None
     # The outcome quote's speaker as the source holds it, and the speaker's person keys.
     speaker: str = ""
@@ -176,8 +189,18 @@ class LineageEdge:
         return (self.doc_namespace, self.source_uri)
 
 
-def origin_of(md: Mapping[str, Any]) -> str:
-    """Where a document's words were said: a meeting transcript, a chat, or a document."""
+def origin_of(md: Mapping[str, Any], *, widened: bool) -> str:
+    """Where a document's words were said: a meeting transcript, a chat, or a document;
+    with `widened` (every live server serves the email and issue origins), an issue thread
+    reads `issue` and an email thread `email`. Without it an issue or email thread reads
+    `chat`, as `discussion_kind` answers, so no row holds an origin an older server
+    refuses."""
+    if widened:
+        stated = md.get(ITEM_TYPE_KEY)
+        if stated == "issue_thread":
+            return "issue"
+        if stated == "email_thread":
+            return "email"
     return discussion_kind(md) or "document"
 
 

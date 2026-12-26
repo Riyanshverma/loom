@@ -103,7 +103,7 @@ function open(
   delivery: VocabularyDelivery | null = null,
   verb: string | null = null,
 ) {
-  const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn() };
+  const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
   render(<TermDialog scope={scope} entry={entry} entries={entries} delivery={delivery} verb={verb} {...props} />);
   return props;
 }
@@ -378,6 +378,21 @@ describe("TermDialog", () => {
     );
   });
 
+  // Fails if the server's words, which name the setting an operator raises, reach the dialog.
+  it("says a save past the namespace's live terms in the dashboard's words", async () => {
+    vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+      refused({ reason: "ontology_entries_max", count: 5000, limit: 5000 }),
+    );
+    const { onClose } = open(null);
+    await userEvent.type(screen.getByLabelText("Name"), "Invoice");
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "team holds 5,000 live terms, the limit; retire terms first, or ask an operator to raise the limit.",
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent("namespace_ontology_entries_max");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("keeps a pending term pending when its notes change, and sends a status picked", async () => {
     open(term("relation_verb", "works_at", { status: "pending", cardinality: "one" }));
     expect(screen.getByLabelText("Status")).toHaveTextContent("Pending");
@@ -428,7 +443,7 @@ describe("TermDialog", () => {
     vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
       new NotAppliedError("namespace.register_ontology", ["usage_notes"], { labels: { usage_notes: "Usage notes" } }),
     );
-    const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn() };
+    const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
     const { rerender } = render(<TermDialog scope={scope} entry={null} entries={[]} {...props} />);
     const name = screen.getByLabelText("Name");
     await userEvent.type(name, "Customer");
@@ -1873,7 +1888,7 @@ describe("TermDialog", () => {
       expect(screen.queryByText("No other accepted entity type to pick.")).toBeNull();
     });
 
-    it("puts the server's refusal of the parent type on its field, and of a retire on Status", async () => {
+    it("puts the server's refusal of the parent type on its field, and of a move to pending on Status", async () => {
       const words = "Not registered: lambda > worker would put 4 parent types above lambda; a type has at most 3.";
       vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
         new ApiError({
@@ -1893,7 +1908,7 @@ describe("TermDialog", () => {
       expect(screen.getByText(words)).toBeInTheDocument();
       cleanup();
       const children =
-        "Not registered: service is the parent type of microservice; choose another parent type for it first, or retire it too.";
+        "Not registered: service is the parent type of microservice; choose another parent type for it first, or move it to pending too.";
       vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
         new ApiError({
           status: 422,
@@ -1903,12 +1918,36 @@ describe("TermDialog", () => {
         }),
       );
       open(service, listed);
-      await choose("Status", "Retired");
+      await choose("Status", "Pending");
       await save();
       await waitFor(() =>
         expect(screen.getByLabelText("Status")).toHaveAccessibleDescription(expect.stringContaining(children)),
       );
       expect(screen.getByText(children)).toBeInTheDocument();
+    });
+
+    it("asks what becomes of the subtypes of a type set to Retired, saving nothing", async () => {
+      const { onSubtypes, onClose } = open(service, listed);
+      await choose("Status", "Retired");
+      await save();
+      expect(onSubtypes).toHaveBeenCalledWith(service, ["microservice"]);
+      expect(onClose).toHaveBeenCalled();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+      cleanup();
+      // a list read before the subtype was added: the server's refusal names it
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "Not registered: service is the parent type of microservice.",
+          detail: { reason: "type_has_children", field: "status", children: ["microservice"] },
+        }),
+      );
+      const stale = open(service, [service, draft]);
+      await choose("Status", "Retired");
+      await save();
+      await waitFor(() => expect(stale.onSubtypes).toHaveBeenCalledWith(service, ["microservice"]));
+      expect(stale.onClose).toHaveBeenCalled();
     });
 
     it("says the save kept everything but the parent type on a server a release behind", async () => {

@@ -511,6 +511,18 @@ PG_ORG_KEPT: dict[str, str] = {
         "the governance records of removals, the org's deletion among them, which a restore "
         "replays to take the rows out again; no content."
     ),
+    # The content directory names the rows the org's content shards hold by id: deleting
+    # it before those rows are gone would leave them unreachable.
+    "loom.content_namespaces": (
+        "a namespace's numeric id and shard, no content; kept while the org's content shard "
+        "rows it names remain."
+    ),
+    "loom.content_orgs": (
+        "the org's numeric id, no content; kept while the org's content shard rows remain."
+    ),
+    "loom.content_shards": (
+        "a dedicated content shard's registry row, no content; kept while its database remains."
+    ),
 }
 
 # Published to loom.audit_log by the job itself, then counted with the batches.

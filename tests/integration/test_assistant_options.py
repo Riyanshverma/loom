@@ -1,7 +1,8 @@
 """The assistant's per-answer options against a live server: the chat route reads them
 from the body's `loom` object and `assistant.ask` from its own fields, a refused value
 is the caller's 422 on both surfaces, a `loom` key the server does not read is named in
-`ignored_args`, and an answer ends with its completion, which says whether a reasoning
+`ignored_args`, `assistant.ask` applies its citation options and still names a field it
+does not have, and an answer ends with its completion, which says whether a reasoning
 effort was sent and whose prompt-cache figures the answer's own row of `cost.summary` by
 run holds.
 
@@ -120,6 +121,14 @@ class _Asker:
         body = {"messages": messages, "stream": streamed, **({"loom": loom} if loom else {})}
         return await past_rate_limit(lambda: self.client.post(ROUTE, json=body, headers=headers))
 
+    async def ask(self, fields: dict[str, Any]) -> httpx.Response:
+        """`assistant.ask` in the viewer's namespace with `fields`."""
+        body = {"org": self.org, "namespace": self.ns, **fields}
+        headers = {"Authorization": f"Bearer {self.viewer}"}
+        return await past_rate_limit(
+            lambda: self.client.post("/v1/assistant.ask", json=body, headers=headers)
+        )
+
 
 async def test_an_answer_takes_its_options_and_ends_with_its_completion(
     control_plane_url: str, mint_test_token: Callable[..., str]
@@ -162,6 +171,25 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
         assert done["completion"]["run_id"] == done["id"]
         assert done["completion"]["request_id"] == "opts-stream"
         assert done["completion"]["effort_applied"] is False
+
+
+async def test_assistant_ask_applies_its_citation_options_and_names_an_unknown_field(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _offline_only()
+    options = {"citation_retry": False, "require_quotes": True}
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        asker = _Asker(client, mint_test_token)
+        await asker.granted()
+        asked = {"question": "Which tickets are open?", **options, "quote_mode": "strict"}
+        r = await asker.ask(asked)
+    assert r.status_code == 200, r.text
+    answer = r.json()
+    assert answer["model"] == OFFLINE_MODEL, "the server's assistant is not its offline one"
+    ignored = set(answer.get("ignored_args", []))
+    assert "quote_mode" in ignored, answer
+    assert not ignored & options.keys(), answer
 
 
 async def test_an_answers_own_usage_row_holds_its_completions_cache_figures(

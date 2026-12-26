@@ -193,7 +193,9 @@ def _view(f: catalog_card.LintFinding) -> LintView:
 
 @asynccontextmanager
 async def _lease(key: str) -> AsyncIterator[None]:
-    """`key`'s lease for one change: 503 `composite_busy` while another holds it."""
+    """`key`'s lease for one change: 503 `composite_busy` while another holds it. Every
+    caller takes it before it writes anything, so the refusal is resendable on an op that
+    is not idempotent too (`retryable`)."""
     async with leases.holding(
         key, ttl_s=LEASE_TTL_S, wait_s=LEASE_WAIT_S, settle_writes=True
     ) as mine:
@@ -202,6 +204,7 @@ async def _lease(key: str) -> AsyncIterator[None]:
                 mark_notes.refusal_text("composite_busy"),
                 retry_after_s=1,
                 reason="composite_busy",
+                retryable=True,
             )
         yield
 

@@ -10,7 +10,7 @@ rank. Each namespace's corpus size and average length, and each of its terms'
 document frequency, is cached in this process for `knowledge_bm25_corpus_ttl_s`
 and summed over the namespaces a search reads; a search with more (namespace,
 term) pairs than the cache keeps sums them in ClickHouse and stores none.
-Tokenisation here must match the views: lower-cased `splitByNonAlpha` runs,
+Tokenisation here must match the views: the lower-cased words of `bm25.words`,
 digits included, of at least `bm25.MIN_TERM_LEN` bytes.
 
 The same read says which namespaces the lexical leg ranks from postings

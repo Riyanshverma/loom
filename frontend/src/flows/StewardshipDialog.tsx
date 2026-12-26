@@ -10,6 +10,7 @@ import { fieldError } from "../components/ui/fieldError";
 import { ListTime } from "../components/ui/ListTime";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { toast } from "../components/Toast";
+import { actorName } from "../lib/grantSubject";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
@@ -24,6 +25,7 @@ import {
   stateLabel,
   stewardName,
   reviewWriter,
+  type ReviewGroups,
   targetName,
 } from "../lib/stewardship";
 import { useOpReason } from "../lib/useOpReason";
@@ -44,6 +46,7 @@ const DEFAULT_DAYS = 90;
 export function StewardshipDialog({
   org,
   namespace,
+  groups,
   target,
   onClose,
   onChanged,
@@ -53,6 +56,7 @@ export function StewardshipDialog({
 }: {
   org: string;
   namespace: string;
+  groups?: ReviewGroups;
   target: StewardTarget;
   onClose: () => void;
   onChanged?: () => void;
@@ -196,7 +200,7 @@ export function StewardshipDialog({
                     <>
                       <dt className="text-text-muted">Assigned</dt>
                       <dd className="m-0">
-                        by {stewardName(item.assigned_by)}
+                        by {stewardName(actorName(item.assigned_by))}
                         {item.assigned_at && (
                           <>
                             , <ListTime time={item.assigned_at} />
@@ -218,6 +222,9 @@ export function StewardshipDialog({
               ) : (
                 <>
                   <OwnerPicker
+                    key={`${org}/${namespace}/${target.kind}`}
+                    groups={groups}
+                    inactiveGroup={item?.problem === "group_inactive" ? item.steward : undefined}
                     org={org}
                     namespace={namespace}
                     allowGroup={forItem}

@@ -31,6 +31,7 @@ from loom import cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import EXIT_FAILED, EXIT_NEGATIVE, EXIT_OK
 from loom.cli_ontology import (
+    APPLY_OP,
     CONFIRM_OP,
     KIND_WORD,
     REGISTER_OP,
@@ -138,6 +139,46 @@ def _inherited_sentence(subject: Mapping[str, Any]) -> str:
     return done.format(**words)
 
 
+# What an apply did to one term, by its action; the others are worded as a register's.
+_APPLIED: Final = {
+    "follow": "Followed the seed's {name} again",
+    "hide": "Hid {name}",
+    "show": "Showed {name} again",
+    "retire": "Retired {term}",
+}
+
+
+def _applied_sentence(subject: Mapping[str, Any], term: str) -> str:
+    """An apply's row: a written term's, as a set_inherited or register row words what it
+    did, then its source; or the apply's summary, which names no term (kind "-")."""
+    source_class = str(subject.get("source_class") or "")
+    starter = str(subject.get("starter") or "")
+    if subject.get("kind") == "-":
+        n = int(subject.get("written") or 0)
+        terms = f"{n} term{'' if n == 1 else 's'}"
+        if source_class == "file":
+            return f"Applied a file: {terms} written"
+        if source_class == "starter":
+            return f"Added starter {starter}: {terms} written"
+        if n and subject.get("accepted") == n:
+            return f"Accepted {terms} from {starter}" if starter else f"Accepted {terms}"
+        return f"Changed {terms}"
+    action = str(subject.get("action") or "")
+    words = {"name": subject.get("name") or "", "term": term}
+    if action in _APPLIED:
+        said = _APPLIED[action].format(**words)
+    else:
+        # '' before: the apply created the term
+        before = {"status": subject["status_before"]} if subject.get("status_before") else None
+        said = f"{_register_verb(before, {'status': subject.get('status_after')})} {term}"
+    if source_class == "file":
+        commit = str(subject.get("commit") or "")
+        return f"{said} from a file" + (f" at {commit[:12]}" if commit else "")
+    if source_class == "starter":
+        return f"{said} from starter {starter}"
+    return said
+
+
 def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
     """What an ontology audit row says happened to its term ("Added customer (entity
     type)"); None for a row of another event. The dashboard words the same rows alike
@@ -159,6 +200,8 @@ def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
         return f"{_register_verb(subject.get('before'), subject.get('after'))} {term}"
     if event_type == SET_INHERITED_OP:
         return _inherited_sentence(subject)
+    if event_type == APPLY_OP:
+        return _applied_sentence(subject, term)
     return None
 
 

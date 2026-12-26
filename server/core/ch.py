@@ -64,7 +64,7 @@ from server.core.ch_params import encodes
 from server.core.ch_request_cost import note_result_summary, request_query_id
 from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
-from server.core.ch_target import connection_kwargs
+from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
@@ -121,7 +121,8 @@ async def _guard_statement(
     return extra
 
 
-_QUERY_TAG_MAX = 120
+# not a setting: room for the longest op name, a kept 64-character request id, two steps
+_QUERY_TAG_MAX = 200
 
 
 def set_query_tag(tag: str) -> None:
@@ -144,11 +145,17 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
+def step_tag(step: str) -> str:
+    """The current tag with `step` after it, so the query log tells a step's statements from
+    the rest of its request, and the operation and the request id stay first, where
+    `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the current tag loses
+    its end rather than `step` its name, which a reader matches whole."""
+    head = current_query_tag()[: max(0, _QUERY_TAG_MAX - len(step) - 1)]
+    return f"{head} {step}".lstrip()
+
+
 def query_step_tag(step: str) -> AbstractContextManager[None]:
-    """`query_tag` with `step` after the current tag, for the block only: the query log
-    tells a step's statements from the rest of its request, and the operation and the
-    request id stay first, where `insights.store.usage_measures` reads them."""
-    return query_tag(f"{current_query_tag()} {step}".lstrip())
+    return query_tag(step_tag(step))
 
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
@@ -3011,6 +3018,75 @@ class AnalystCHClient(CHClient):
             except Exception as e:
                 self._failed_connects += 1
                 raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
+
+
+_SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
+
+
+class ContentShardClient(CHClient):
+    """The client of one content shard: its database on a member of its warehouse,
+    `host:port`, reached with the deployment's ClickHouse credentials. Statements keep
+    Loom's settings, guards, query tags and quota key (docs/architecture/content-directory.md)."""
+
+    def __init__(self, host: str, port: int, database: str) -> None:
+        super().__init__()
+        self._shard_connection = {
+            **connection_kwargs(database=database),
+            "host": host,
+            "port": port,
+            "secure": ch_secure(port=port),
+        }
+        self._failed_connects = 0
+
+    async def connect(self) -> None:
+        # No schema or vector probe: a shard's tables are the content set's, not Loom's.
+        limit = int(settings.ch_pool_maxsize)
+        client = await _make_driver(self._shard_connection, connector_limit=limit)
+        await _turn_off_unsafe_condition_cache(client)
+        self._client = client
+        self._connection_config = self._shard_connection
+        self._disconnecting = False
+
+    async def connect_once(self) -> None:
+        """Connect unless connected; a failed connect answers 503, and so does every caller
+        queued behind it."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_SHARD_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_SHARD_UNREACHABLE) from e
+
+
+# One client per (member, database) this process reached, which the registry's members and
+# shards bound: a switch of a warehouse's inserting member adds the new member's, and the
+# old member's stays open until shutdown.
+_content_shards: dict[tuple[str, int, str], ContentShardClient] = {}
+
+
+async def content_shard_client(host: str, port: int, database: str) -> ContentShardClient:
+    """The client of `database` on the member at `host:port`, connected on first use."""
+    key = (host, port, database)
+    client = _content_shards.get(key)
+    if client is None:
+        client = _content_shards[key] = ContentShardClient(host, port, database)
+    if not client.connected:
+        await client.connect_once()
+    return client
+
+
+async def disconnect_content_shard_clients() -> None:
+    """Close every content shard client at shutdown."""
+    clients = list(_content_shards.values())
+    _content_shards.clear()
+    for client in clients:
+        if client.connected:
+            await client.disconnect()
 
 
 def describe_cache_clear() -> None:

@@ -123,7 +123,7 @@ describe("DiscussionReviewPanel", () => {
 
   it("the origin control sends one origin, and the older chip every date", async () => {
     show();
-    await screen.findByText("No meeting or Slack decisions wait for review.", {}, WAIT);
+    await screen.findByText("No decisions of meetings or threads wait for review.", {}, WAIT);
     expect(sent().origin).toBeUndefined();
     await userEvent.click(screen.getByRole("button", { name: "Slack" }));
     await screen.findByText("No Slack decisions wait for review.", {}, WAIT);
@@ -329,7 +329,7 @@ describe("DiscussionReviewPanel", () => {
   it("the Marked wrong view lists marks with their marker, and says when none stands", async () => {
     answered({});
     show();
-    await screen.findByText("No meeting or Slack decisions wait for review.", {}, WAIT);
+    await screen.findByText("No decisions of meetings or threads wait for review.", {}, WAIT);
     const mark = { actor: "human:cy@acme.com", at: "2026-11-05T10:00:00Z" };
     answered({
       rows: [
@@ -362,9 +362,9 @@ describe("DiscussionReviewPanel", () => {
     vi.mocked(listReviewQueue).mockRejectedValueOnce(new ApiError({ status: 503, code: "UNAVAILABLE", message: "x" }));
     show();
     expect(await screen.findByText("Couldn't load the decisions that wait for review", {}, WAIT)).toBeInTheDocument();
-    expect(screen.queryByText("No meeting or Slack decisions wait for review.")).toBeNull();
+    expect(screen.queryByText("No decisions of meetings or threads wait for review.")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByText("No meeting or Slack decisions wait for review.", {}, WAIT);
+    await screen.findByText("No decisions of meetings or threads wait for review.", {}, WAIT);
   });
 });
 

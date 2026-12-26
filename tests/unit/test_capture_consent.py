@@ -209,7 +209,7 @@ def test_record_content_honours_a_namespace_opt_out(
 
     genai.set_identity(org="o", namespace="personal-alice", capture_level="off")
     span = _Span()
-    genai._Generation(span, "gpt-4o-mini").record_content(
+    genai._Attempt(span, "gpt-4o-mini").record_content(
         system="SYS", user="what did alice earn", output="REPLY"
     )
     assert "langfuse.observation.input" not in span.attrs
@@ -222,7 +222,7 @@ def test_record_content_honours_a_namespace_opt_out(
 
     genai.set_identity(org="o", namespace="personal-bob", capture_level="all")
     span2 = _Span()
-    genai._Generation(span2, "gpt-4o-mini").record_content(
+    genai._Attempt(span2, "gpt-4o-mini").record_content(
         system="SYS", user="bob's question", output="REPLY"
     )
     assert "langfuse.observation.input" in span2.attrs
@@ -380,7 +380,7 @@ def test_record_content_honours_the_tier(monkeypatch: pytest.MonkeyPatch) -> Non
     # A query-only leg records.
     with genai.llm_stage("hyde"):
         span = _Span()
-        genai._Generation(span, "m").record_content(
+        genai._Attempt(span, "m").record_content(
             system="S", user="Question: what did I say about pay", output="O"
         )
     assert "langfuse.observation.input" in span.attrs
@@ -388,7 +388,7 @@ def test_record_content_honours_the_tier(monkeypatch: pytest.MonkeyPatch) -> Non
     # A leg carrying retrieved memories does not.
     with genai.llm_stage("inline_rerank"):
         span2 = _Span()
-        genai._Generation(span2, "m").record_content(
+        genai._Attempt(span2, "m").record_content(
             system="S", user="Query: pay\n\nSnippets:\n[0] salary is 100k", output="[]"
         )
     assert "langfuse.observation.input" not in span2.attrs

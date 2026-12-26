@@ -33,6 +33,7 @@ from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
+from server.memory.app.decision_sample import Review
 from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
 from server.memory.store.records import DecisionRecord
 
@@ -206,9 +207,9 @@ def test_a_document_reads_the_same_origin_cut_to_its_origin_keys(
     metadata: dict[str, Any],
 ) -> None:
     cut = {k: metadata[k] for k in ds.ORIGIN_KEYS if k in metadata}
-    assert origin_of(cut) == origin_of(metadata)
+    assert origin_of(cut, widened=True) == origin_of(metadata, widened=True)
     row = {k: str(metadata.get(k, "")) for k in ds.ORIGIN_KEYS}
-    assert app._origin(row) == origin_of(metadata)
+    assert app._origin(row) == origin_of(metadata, widened=True)
 
 
 # --- the sources drawn ----------------------------------------------------------------------
@@ -791,26 +792,17 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return [r for r in page if r["item_id"] > after][:limit]
 
     async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
-        return [
-            {
-                "origin": "meeting",
-                "item_namespace": "policies",
-                "precision_drawn": 3,
-                "documents_drawn": 1,
-                "linked_drawn": 2,
-                "uris": ["doc://a", "doc://gone"],
-            },
-            {
-                "origin": "meeting",
-                "item_namespace": "policies-mirror",
-                "precision_drawn": 0,
-                "documents_drawn": 2,
-                "linked_drawn": 0,
-                "uris": ["doc://p1#src", "doc://p2#src"],
-            },
+        # Three sampled decisions, set a1 with two linked documents, one of them gone, and
+        # the mirror's two documents, each drawn alone.
+        decisions = [
+            _item(f"p{n}", "doc://a", kind="precision") | {"memory_id": f"m{n}"} for n in (1, 2, 3)
         ]
+        linked = [
+            _item("l2", "doc://gone") | {"set_id": "a1"},
+            _item("l3", "doc://b") | {"set_id": "a1"},
+        ]
+        items = [*decisions, *page, *linked]
 
-    async def marks(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
         def mark(row_kind: str, item: str, who: str, state: str = "", s: int = 0) -> dict:
             return {
                 "row_kind": row_kind,
@@ -826,6 +818,7 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         # Two hold set a1 (items a1, l2) to label it and a third to adjudicate it; both
         # labellers labelled a1 alone, and the third adjudicated it.
         return [
+            *({"row_kind": "item", **r} for r in items),
             *(mark("claim", i, w, "held", n) for n, w in enumerate("xy") for i in ("a1", "l2")),
             *(mark("claim", i, "z", "adjudicating", 2) for i in ("a1", "l2")),
             mark("label", "a1", "x"),
@@ -855,13 +848,22 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             DecisionRecord(k, "{}", at, False, k, mined) for k in keys if k not in seen["unread"]
         ]
 
+    async def reviews(org: str, refs: list[tuple[str, str]]) -> dict:
+        seen["reviewed"] = refs
+        outcomes = {"m1": "correct", "m2": "wrong"}
+        return {(ns, m): Review(outcomes.get(m, "pending")) for ns, m in refs}
+
+    async def stored_report(org: str, namespace: str, task_id: str) -> None:
+        return None
+
     monkeypatch.setattr(app.store, "items_page", items_page)
     monkeypatch.setattr(app.store, "progress", progress)
-    monkeypatch.setattr(app.store, "marks", marks)
+    monkeypatch.setattr(app.store, "stored_report", stored_report)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
     monkeypatch.setattr(app.documents, "admitted_at", admitted_at)
     monkeypatch.setattr(app, "known_documents", known_documents)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     return seen
 
 
@@ -873,11 +875,15 @@ async def test_get_reads_the_rule_and_each_origins_progress(task_store: dict[str
     assert out.drawn_at == datetime(2027, 4, 1, tzinfo=UTC)
     meeting, chat = out.origins["meeting"], out.origins["chat"]
     assert (meeting.precision_drawn, meeting.documents_drawn, meeting.linked_drawn) == (3, 3, 2)
+    # One sampled decision confirmed, one marked wrong: a review stands on two.
+    assert meeting.precision_reviewed == 2
+    assert task_store["reviewed"] == [("policies", "m1"), ("policies", "m2"), ("policies", "m3")]
     assert (meeting.left, meeting.short) == (1, 1)
     assert (meeting.claimed, meeting.labelled_twice, meeting.adjudicated) == (2, 1, 1)
     assert (chat.precision_drawn, chat.short) == (0, 6)
     assert (chat.claimed, chat.labelled_twice, chat.adjudicated) == (0, 0, 0)
     assert out.items == [] and "page" not in task_store
+    assert (out.figures, out.below_gate, out.reported_at) == ({}, [], None), "no report yet"
 
 
 async def test_get_lists_the_items_the_callers_read_admits(task_store: dict[str, Any]) -> None:
@@ -978,8 +984,8 @@ async def test_progress_reads_a_withheld_copy_as_left(
     reads: list[list[str]] = []
 
     async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
-        row = {"origin": "chat", "item_namespace": "policies", "uris": ["doc://a", WITHHELD_COPY]}
-        return [{**row, "precision_drawn": 0, "documents_drawn": 2, "linked_drawn": 0}]
+        items = (_item("a1", "doc://a"), _item("a2", WITHHELD_COPY))
+        return [{"row_kind": "item", **r, "origin": "chat"} for r in items]
 
     async def revision_heads(org: str, namespace: str, part: list[str]) -> dict:
         reads.append(part)
@@ -1015,8 +1021,8 @@ async def test_progress_reads_heads_a_form_field_of_addresses_at_a_time(
     reads: list[list[str]] = []
 
     async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
-        row = {"origin": "document", "item_namespace": "policies", "uris": uris}
-        return [{**row, "precision_drawn": 0, "documents_drawn": 3000, "linked_drawn": 0}]
+        items = (_item(f"i{n:05}", uri) for n, uri in enumerate(uris))
+        return [{"row_kind": "item", **r, "origin": "document"} for r in items]
 
     async def revision_heads(org: str, namespace: str, part: list[str]) -> dict:
         reads.append(part)

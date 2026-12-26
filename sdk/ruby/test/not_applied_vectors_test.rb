@@ -41,7 +41,9 @@ class NotAppliedVectorsTest < LoomTest
     name = vector["name"]
     known!(vector, VECTOR_KEYS, "vector #{name.inspect}")
     audience = Loom::NotApplied.audience?(vector.fetch("headers"))
-    missing = Loom::NotApplied.missing(vector.fetch("applied"), vector.fetch("payload"), vector.fetch("answer"),
+    # A null row is the op's row in the generated table, as a call checks it.
+    applied = vector.fetch("applied") || Loom::Generated::APPLIED_FIELDS.fetch(vector.fetch("op"), {})
+    missing = Loom::NotApplied.missing(applied, vector.fetch("payload"), vector.fetch("answer"),
                                        audience_header: audience).map { |field| field.delete_prefix("entries[].") }
     raises = vector.fetch("raises")
     return assert_empty(missing, name) if raises.nil?

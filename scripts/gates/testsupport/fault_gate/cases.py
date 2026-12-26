@@ -11,11 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    # schedule.py builds the content timeline from these cases.
-    from scripts.gates.testsupport.fault_gate.schedule import Phase
+from scripts.gates.testsupport.fault_gate.schedule import Phase, Step
 
 # What a case's fault may act on: Loom's processes, a fault proxy on Loom's side of a store
 # connection, a ClickHouse or Postgres container, the bucket, the stub upstream and its
@@ -189,5 +186,36 @@ def registry(cases: Iterable[Case]) -> dict[str, Case]:
     return taken
 
 
+def _directory(name: str, shows: str, targets: tuple[str, ...]) -> Case:
+    """A content directory case: one step that runs it in a child (directory_cases.py)."""
+    phase = Phase(name, 2, (Step("directory_case", args={"case": name}),))
+    return Case(name, "content-directory", shows, targets, phase, tables=("placement",))
+
+
 # The registered cases, which each owner adds with its mechanism.
-CASES: Mapping[str, Case] = registry(())
+CASES: Mapping[str, Case] = registry(
+    (
+        _directory(
+            "stale-directory-after-flip",
+            "a reader a generation behind the shard's placement row re-reads the directory;"
+            " two generations behind, it refuses",
+            ("postgres", "clickhouse"),
+        ),
+        _directory(
+            "directory-read-fails",
+            "a directory read cut mid-request refuses the read and answers nothing from a shard",
+            ("proxy",),
+        ),
+        _directory(
+            "two-cells-one-shard",
+            "two orgs placed from two cells with the same sequence values on one pooled shard"
+            " get distinct ids and read only their own",
+            ("postgres",),
+        ),
+        _directory(
+            "rewound-sequence",
+            "place refuses the ids a rewound sequence issues again",
+            ("postgres",),
+        ),
+    )
+)

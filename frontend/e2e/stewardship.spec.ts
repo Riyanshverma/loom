@@ -134,11 +134,13 @@ for (const width of [1400, 375]) {
     expect(reads).toBe(1);
     await expect(page.getByText(/^4 items tracked for review/)).toBeVisible();
     await expect(page.getByText("Backup owner: lead@example.com", { exact: true })).toBeVisible();
-    await expect(table.getByText("No steward", { exact: true })).toBeVisible();
+    const unassigned = table.getByRole("row").filter({ hasText: "No steward" });
+    await expect(unassigned.getByText("falls to lead@example.com", { exact: true })).toBeVisible();
     await expect(table.getByText("Steward has no writer grant", { exact: true })).toBeVisible();
     await expect(table.getByText("Item unavailable", { exact: true })).toBeVisible();
-    await expect(table.getByText("group ops", { exact: true })).toBeVisible();
-    await expect(table.getByText("falls to lead@example.com", { exact: true })).toHaveCount(2);
+    const team = table.getByRole("row").filter({ hasText: "on-call-rota" });
+    await expect(team.getByText("group ops", { exact: true })).toBeVisible();
+    await expect(team.getByText("Only lead@example.com sees this under Mine.", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Mine", exact: true })).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
     expect(await sideways(page)).toBeLessThanOrEqual(0);
@@ -152,6 +154,8 @@ for (const width of [1400, 375]) {
     const picker = dialog.getByRole("combobox", { name: "Review owner" });
     await picker.click();
     await expect(dialog.getByRole("option", { name: /reader@example/ })).toBeDisabled();
+    await expect(dialog.getByRole("option", { name: /group:ops/ })).toBeVisible();
+    expect(reads).toBe(1);
     await dialog.getByRole("option", { name: /writer@example/ }).click();
     await expect(picker).toHaveValue("writer@example.com");
     expect(await sideways(page)).toBeLessThanOrEqual(0);
@@ -716,3 +720,318 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
   expect(writer).toBe("-");
   expect(writes).toBe(0);
 });
+
+for (const width of [375, 1280]) {
+  test(`finding a group waits for grants after the register loads at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installApi(page);
+    let release!: () => void;
+    const delay = new Promise<void>((done) => {
+      release = done;
+    });
+    await page.route("**/v1/stewardship.list", (route) => route.fulfill({ json: LIST }));
+    await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: READ }));
+    await page.route("**/v1/grants.list", async (route) => {
+      await delay;
+      return route.fulfill({ json: { rows: [{ subject: "group:network", role: "writer", status: "active" }] } });
+    });
+    await page.goto("/admin/review_queue?tab=stewardship");
+    await page.getByRole("button", { name: "refund-window", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Owner & review date · refund-window" });
+    const picker = dialog.getByRole("combobox", { name: "Review owner" });
+    await expect(picker).toHaveValue("ana@example.com");
+    await picker.click();
+    await expect(dialog.getByRole("option", { name: /group:ops/ })).toBeVisible();
+    await picker.fill("group:network");
+    await expect(dialog.getByText("Loading groups…")).toBeVisible();
+    release();
+    await expect(dialog.getByRole("option", { name: /group:network/ })).toBeVisible();
+    await expect(dialog.getByText("Loading groups…")).toHaveCount(0);
+    await picker.press("ArrowDown");
+    await picker.press("Enter");
+    await expect(picker).toHaveValue("group:network");
+  });
+
+  test(`finding a group waits for the full owner list at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installApi(page);
+    let release!: () => void;
+    const delay = new Promise<void>((done) => {
+      release = done;
+    });
+    let filtered = false;
+    await page.route("**/v1/stewardship.list", async (route) => {
+      if (route.request().postDataJSON().mine) {
+        filtered = true;
+        return route.fulfill({ json: { ...LIST, items: [LIST.items[3]] } });
+      }
+      if (filtered) await delay;
+      return route.fulfill({ json: LIST });
+    });
+    await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: READ }));
+    await page.route("**/v1/grants.list", (route) =>
+      route.fulfill({ json: { rows: [{ subject: "ana@example.com", role: "writer", status: "active" }] } }),
+    );
+    await page.goto("/admin/review_queue?tab=stewardship");
+    await expect(page.getByRole("button", { name: "on-call-rota", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Mine", exact: true }).click();
+    await expect(page.getByRole("button", { name: "on-call-rota", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "refund-window", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Owner & review date · refund-window" });
+    const picker = dialog.getByRole("combobox", { name: "Review owner" });
+    await expect(picker).toHaveValue("ana@example.com");
+    await picker.click();
+    await expect(dialog.getByRole("option", { name: /ana@example/ })).toBeVisible();
+    await picker.fill("ops");
+    await expect(dialog.getByText(/No matching|No eligible/)).toHaveCount(0);
+    await expect(dialog.getByText("Loading groups…")).toBeVisible();
+    await picker.fill("group:ops");
+    await expect(dialog.getByText("Loading groups…")).toBeVisible();
+    release();
+    await expect(dialog.getByRole("option", { name: /group:ops/ })).toBeVisible();
+    await expect(dialog.getByText("Loading groups…")).toHaveCount(0);
+    await picker.press("ArrowDown");
+    await picker.press("Enter");
+    await expect(picker).toHaveValue("group:ops");
+  });
+
+  test(`changing the backup keeps the empty review list usable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installApi(page);
+    let release!: () => void;
+    const pending = new Promise<void>((done) => {
+      release = done;
+    });
+    let backup = "lead@example.com";
+    await page.route("**/v1/stewardship.list", async (route) => {
+      if (backup === "ana@example.com") await pending;
+      return route.fulfill({
+        json: { ...LIST, fallback_steward: backup, items: [], counts: { total: 0, by_state: {}, by_problem: {} } },
+      });
+    });
+    const item = { target_kind: "namespace", target_key: "", steward: backup, review_every_days: 0 };
+    await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: { found: true, item } }));
+    await page.route("**/v1/stewardship.assign", (route) => {
+      expect(route.request().postDataJSON()).toMatchObject({ steward: "ana@example.com" });
+      backup = "ana@example.com";
+      return route.fulfill({ json: { changed: true, item: { ...item, steward: backup } } });
+    });
+    await page.goto("/admin/review_queue?tab=stewardship");
+    await page.getByRole("button", { name: "Change", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Backup owner" });
+    const field = dialog.getByRole("combobox", { name: "Review owner" });
+    await expect(field).toHaveValue(backup);
+    await field.fill("ana@example.com");
+    await field.press("Tab");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Updating reviews…")).toBeAttached();
+    const add = page.getByRole("button", { name: "Add for review" });
+    await add.focus();
+    await expect(add).toBeFocused();
+    release();
+    await expect(page.getByText("Backup owner: ana@example.com", { exact: true })).toBeVisible();
+    await expect(add).toBeFocused();
+    await expect(page.getByRole("button", { name: "Filter by review owner" })).toHaveCount(0);
+  });
+
+  for (const filtered of [true, false]) {
+    test(`ending the last review keeps focus (owner filter ${filtered}) at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await installApi(page);
+      const only = LIST.items[1];
+      let ended = false;
+      await page.route("**/v1/stewardship.list", (route) =>
+        route.fulfill({
+          json: {
+            ...LIST,
+            items: ended ? [] : [only],
+            counts: { total: ended ? 0 : 1, by_state: ended ? {} : { never_reviewed: 1 }, by_problem: {} },
+          },
+        }),
+      );
+      await page.route("**/v1/stewardship.assign", (route) => {
+        expect(route.request().postDataJSON()).toMatchObject({ steward: "", review_every_days: 0 });
+        ended = true;
+        return route.fulfill({ json: { ok: true } });
+      });
+      await page.goto("/admin/review_queue?tab=stewardship");
+      const filter = page.getByRole("button", { name: "Filter by review owner" });
+      if (filtered) {
+        await filter.click();
+        await page.getByRole("menuitemradio", { name: "group ops", exact: true }).click();
+      }
+      await page.getByRole("button", { name: "Actions for on-call-rota" }).click();
+      await page.getByRole("menuitem", { name: "Stop tracking reviews" }).click();
+      await page.getByRole("button", { name: "Stop tracking reviews", exact: true }).click();
+      if (filtered) {
+        await expect(page.getByRole("button", { name: "Clear filters" })).toBeVisible();
+        await expect(filter).toBeFocused();
+        await filter.press("Enter");
+        await page.keyboard.press("Home");
+        await expect(page.getByRole("menuitemradio", { name: "All owners", exact: true })).toBeFocused();
+        await page.keyboard.press("Enter");
+      }
+      await expect(filter).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Review queue", level: 1 })).toBeFocused();
+    });
+  }
+
+  for (const focus of ["menu", "filters", "elsewhere"]) {
+    test(`an empty register replaces the filter bar with focus in ${focus} at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await installApi(page);
+      let release!: () => void;
+      const pending = new Promise<void>((done) => {
+        release = done;
+      });
+      let delayed = false;
+      await page.route("**/v1/stewardship.list", async (route) => {
+        if (!delayed) return route.fulfill({ json: LIST });
+        await pending;
+        return route.fulfill({ json: { ...LIST, items: [], counts: { total: 0, by_state: {}, by_problem: {} } } });
+      });
+      await page.goto("/admin/review_queue?tab=stewardship");
+      const problems = page.getByRole("button", { name: "Problems only", exact: true });
+      const filter = page.getByRole("button", { name: "Filter by review owner" });
+      const change = page.getByRole("button", { name: "Change", exact: true });
+      await problems.click();
+      await expect(filter).toHaveAccessibleDescription("All owners");
+      delayed = true;
+      await problems.press("Enter");
+      await expect(filter).toHaveAccessibleDescription("Updating reviews…");
+      if (focus === "menu") {
+        await filter.click();
+        await page.keyboard.press("End");
+        await expect(page.getByRole("menuitemradio", { name: "group ops", exact: true })).toBeFocused();
+      } else if (focus === "elsewhere") {
+        await change.focus();
+      }
+      release();
+      await expect(filter).toHaveCount(0);
+      await expect(
+        focus === "elsewhere" ? change : page.getByRole("heading", { name: "Review queue", level: 1 }),
+      ).toBeFocused();
+    });
+  }
+
+  test(`the linked row leaves keyboard focus in the open owner menu at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    await installApi(page);
+    let release!: () => void;
+    const pending = new Promise<void>((done) => {
+      release = done;
+    });
+    let delayed = false;
+    await page.route("**/v1/stewardship.list", async (route) => {
+      if (route.request().postDataJSON().problems_only) {
+        return route.fulfill({ json: { ...LIST, items: [LIST.items[0]] } });
+      }
+      if (delayed) await pending;
+      return route.fulfill({ json: LIST });
+    });
+    await page.goto(
+      "/admin/review_queue?tab=stewardship&target_kind=memory&target_key=on-call-rota&target_agent=support",
+    );
+    const linked = page.getByRole("button", { name: "on-call-rota", exact: true });
+    await expect(linked).toBeFocused();
+    const problems = page.getByRole("button", { name: "Problems only", exact: true });
+    await problems.click();
+    await expect(linked).toHaveCount(0);
+    delayed = true;
+    await problems.click();
+    const filter = page.getByRole("button", { name: "Filter by review owner" });
+    await expect(filter).toHaveAccessibleDescription("Updating reviews…");
+    await filter.click();
+    await page.keyboard.press("End");
+    const choice = page.getByRole("menuitemradio", { name: "No owner", exact: true });
+    await expect(choice).toBeFocused();
+    release();
+    await expect(linked).toBeVisible();
+    await expect(choice).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(filter).toHaveText("No owner");
+    await expect(filter).toHaveAccessibleDescription("Showing 1 item without an owner.");
+    await expect(linked).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test(`the review owner filter keeps keyboard focus through a delayed response at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    await installApi(page);
+    let release!: () => void;
+    const pending = new Promise<void>((done) => {
+      release = done;
+    });
+    await page.route("**/v1/stewardship.list", async (route) => {
+      if (!route.request().postDataJSON().problems_only) return route.fulfill({ json: LIST });
+      await pending;
+      return route.fulfill({ json: { ...LIST, items: [LIST.items[0]] } });
+    });
+    await page.goto("/admin/review_queue?tab=stewardship");
+    const filter = page.getByRole("button", { name: "Filter by review owner" });
+    const group = page.getByRole("menuitemradio", { name: "group ops", exact: true });
+    await page.getByRole("button", { name: "Problems only", exact: true }).click();
+    await expect(filter).toHaveAccessibleDescription("Updating reviews…");
+    await filter.click();
+    await page.keyboard.press("End");
+    await expect(group).toBeFocused();
+    release();
+    await expect(filter).toHaveAccessibleDescription("All owners");
+    await expect(group).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(page.getByRole("menuitemradio", { name: "ana@example.com" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(filter).toBeFocused();
+    await filter.press("Enter");
+    await expect(page.getByRole("menuitemradio", { name: "No owner" })).toBeVisible();
+    await expect(group).toHaveCount(0);
+  });
+
+  test(`the review owner filter keeps keyboard choices visible at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 750 });
+    await installApi(page);
+    const items = Array.from({ length: 50 }, (_, i) => ({
+      ...LIST.items[3],
+      target_key: `limit-${i}`,
+      steward: `owner${String(i).padStart(2, "0")}@example.test`,
+    }));
+    await page.route("**/v1/stewardship.list", (route) =>
+      route.fulfill({
+        json: {
+          ...LIST,
+          items,
+          counts: { total: items.length, by_state: { never_reviewed: items.length }, by_problem: {} },
+        },
+      }),
+    );
+    await page.goto("/admin/review_queue?tab=stewardship");
+    const trigger = page.getByRole("button", { name: "Filter by review owner" });
+    const active = async (name: string) => {
+      const option = page.getByRole("menuitemradio", { name, exact: true });
+      await expect(option).toBeFocused();
+      await expect(option).toBeInViewport({ ratio: 0.8 });
+    };
+    await trigger.click();
+    await page.keyboard.press("End");
+    await active("owner49@example.test");
+    await page.keyboard.press("Home");
+    await active("All owners");
+    for (let i = 0; i < 28; i++) {
+      await page.keyboard.press("ArrowDown");
+      await active(`owner${String(i).padStart(2, "0")}@example.test`);
+    }
+    await page.keyboard.press("Enter");
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAccessibleDescription(/1 item assigned to owner27@example.test/);
+    await expect(page.getByRole("button", { name: "limit-27", exact: true })).toBeVisible();
+    await trigger.press("Enter");
+    await page.keyboard.press("End");
+    await active("owner49@example.test");
+    await expect(page.getByRole("menuitemradio", { checked: true })).toHaveAccessibleName("owner27@example.test");
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAccessibleDescription(/1 item assigned to owner27@example.test/);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+  });
+}

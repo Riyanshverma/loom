@@ -715,10 +715,10 @@ async def test_a_link_carries_its_heads_label_columns_and_follows_their_change(
     """Every link and tombstone of an item copies its head's label set and removals; a
     head that takes other ones has its unchanged link written again with them."""
 
-    async def gated() -> bool:
+    async def carried() -> bool:
         return True
 
-    monkeypatch.setattr(labels, "derivation_gate", gated)
+    monkeypatch.setattr(labels, "derivation_fleet_state", carried)
     hub.board_item("acme", 7, repo=REPO, n=1, values={"PVTSSF_status": "Todo"})
     hub.board_item("acme", 7, repo=REPO, n=2, values={"PVTSSF_status": "Todo"})
     world.stored = {_issue(1), _issue(2)}
@@ -751,10 +751,10 @@ async def test_a_labelled_member_waits_until_every_build_copies_its_labels(
     retracts nothing: the board waits `pending`."""
     gate: list[bool | None] = [None]
 
-    async def gated() -> bool | None:
+    async def carried() -> bool | None:
         return gate[0]
 
-    monkeypatch.setattr(labels, "derivation_gate", gated)
+    monkeypatch.setattr(labels, "derivation_fleet_state", carried)
     hub.board_item("acme", 7, repo=REPO, n=1)
     hub.board_item("acme", 7, repo=REPO, n=2)
     world.stored = {_issue(1), _issue(2)}

@@ -269,7 +269,10 @@ These tables stay committed:
 - **`entity_canonical_map`, `user_state`, `namespace_visits`** (partitioned by `org`) and
   **`working_memory`** (by `org` and `namespace`): a shared flush still makes a part per
   partition, and one that spans more than `max_partitions_per_insert_block` partitions would
-  fail every insert waiting on it.
+  fail every insert waiting on it. So would one of the vector index tables
+  (`chunk_vectors`, `memory_vectors`, the [class graph tables](#the-class-graph-tables)),
+  partitioned by namespace and model: each of their committed inserts spans at most 100
+  partitions.
 - **`memory_ask_precedents`**: a precedent's answer quotes memory content, and it is written
   after the request returns, where no erasure waits for it. A batch wait would widen the
   window in which a precedent lands after an erasure removed its sources.
@@ -1054,20 +1057,21 @@ status ops read and write are in [vector index methods](vector-index-methods.md)
 
 ### Where there is a vector index, and why not elsewhere
 
-Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table for
-document vectors, and `memory_vectors`, the one for memory search documents
-([the memory vector index](#the-memory-vector-index)). This section describes
-`chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
-identity columns, its `created_at` and retention stamps, and a copy of its vector from
-`chunks`. A write inserts a chunk's row
+`chunk_vectors`, the index table for document vectors, declares a `vector_similarity`
+index, and so do `memory_vectors`, the one for memory search documents
+([the memory vector index](#the-memory-vector-index)), and each class's `<class>_hnsw`
+([the class graph tables](#the-class-graph-tables)). This section describes
+`chunk_vectors`; the others follow its layout. A row is a chunk's key, its identity
+columns, its `created_at` and retention stamps, and a copy of its vector from `chunks`.
+A write inserts a chunk's row
 there when the namespace's document vector search method is `hnsw`
 ([the index row is written first](#the-index-row-is-written-first)), and the index
 build copies the chunks that were there before.
 No namespace has that method unless a row of `chunk_vector_state` says so. A document
 search reads the table only for the keys of its nearest chunks
 ([a search through the index](#a-search-through-the-index)): every row a search returns
-is read from `chunks`. `memory_embeddings`, the code and the conversation tables have no
-vector index, for the four measured reasons that follow the layout.
+is read from `chunks`. `memory_embeddings`, the code and the conversation tables declare
+no vector index of their own, for the four measured reasons that follow the layout.
 
 **A table of its own.** A part of `chunks` holds many namespaces, so a namespace read
 there is a primary-key filter that removes rows of the part, and ClickHouse then scans
@@ -1530,7 +1534,7 @@ an earlier turn used, or that could not read the budget, leaves the row as it is
 the graphs do not fit, the row says `held`, the staging rows stay and no search reads
 them; once they fit, the build goes on from the phase it was held in. The check counts
 every ready graph of both index tables, one whose turn comes later in the pass among
-them, every graph a build keeps serving, and every index that has been ready and is
+them, every graph a build or a move keeps serving, and every index that has been ready and is
 catching up from a stale stamp: that one keeps its graph and says `ready` again without
 the checks. So of two indexes that fit only apart the first to reach its checks is
 `ready` and the other `held`. A `building` or `held` row, or one failed for the index
@@ -1648,10 +1652,16 @@ that finds nothing missing issues no insert.
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
 cache period and a write's time limit, and never less than the 35.25 s a search that
-read the method as `hnsw` may still read the index. Once an hour it drops the
-partitions of every namespace that holds index rows and no `method` row, and deletes a
-`build` row that has no `method` row beside it: what a build left that wrote after an
-erasure deleted the namespace's state.
+read the method as `hnsw` may still read the index. A move of a document namespace to
+a scan or to clusters keeps the graph serving until its recall check passes, and its
+partitions are dropped only from that `ready` row
+([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)); the memory index
+checks no move. Once an hour one read of the index table's namespaces finds those that
+hold index rows, each with whether it holds a `method` row. The pass drops the
+partitions of each that holds none, and deletes a `build` row that has no `method` row
+beside it: what a build left that wrote after an erasure deleted the namespace's state.
+It drops too the index partitions of every document namespace among them whose `build`
+row is an `ivf` build's own, 90 s old: no graph a search reads is there.
 
 **Turning the index off for the deployment.**
 `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0` is the switch, a live setting, and it turns
@@ -2173,6 +2183,59 @@ turns the memory index off alone by writing `brute_force` over its `method` rows
 ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 26): the build
 then drops each partition, as for a document namespace set to `brute_force`.
 
+### The memory chunk index
+
+`memory_chunk_vectors` is the index table of `memory_chunks`, with its staging table
+`memory_chunk_vectors_staging` (migration 458, `server/memory/domain/chunk_vector_index.py`,
+`server/memory/store/chunk_vector_index.py`). It shares the memory index's build, worker
+and state table; what differs is below. The chunk leg of a memory search reads it for a
+namespace whose memory method is `hnsw`
+([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
+
+**One partition per `(org, namespace, embedding_model)`.** A row is a chunk's identity
+(`agent`, `user_id`, `session_id`), its key `(session_id, chunk_index, content_sha256)`,
+its `created_at` and a copy of its vector. `memory_chunks` is a
+`ReplacingMergeTree(created_at)`, so `created_at` is a chunk row's version, and the
+4-tuple of the key and the version names one row: the table needs no `FINAL`. The sort
+key is the source's, which a build's walk reads in ranges.
+
+**Its state follows the memory index's.** The two indexes share `memory_vector_state`:
+the chunk index reads the namespace's bare `method` and `reset` rows, which
+`knowledge.vector_search_set`, an erasure and a provider rebuild write for both, and keeps
+its own `build/memory/chunks`, `purge/memory/chunks` and `purge_due/memory/chunks` rows
+(`IndexSpec.own_slots`). Its gate is migration 458: no chunk build begins or vouches
+while a process below it is live. The worker `memory_vector_index` runs the chunk
+index's turns and the memory index's in one pass and budget, each pass the other one
+first, so neither waits behind the other's builds for more than a pass. The chunk
+index's outcomes are named `chunks.<outcome>`.
+
+**The row predicate.** A row goes in for a `memory_chunks` row with no tombstone and a
+vector of the model and the width the namespace's chunk `build` row names. Every chunk
+insert goes through `refusals.insert_content_rows`, which sends the index rows of the
+batch before the batch, inside the same publication, in blocks of at most 100
+partitions; a failed index insert fails the write before any chunk goes in. A chunk with
+no vector gets none.
+
+**Dead rows and their bound.** An index row whose 4-tuple is not a live chunk row's is
+dead: a chunk written again at a later `created_at`, a chunk under a tombstone, a key the
+table no longer holds. A tombstone, a relabel and a restore write the chunk again at its
+own `created_at`, the later insert winning the tie, so a relabel or a restore takes a
+second index row of the same key. The audit counts both kinds, and the index is built
+again from an empty partition when its dead rows and the rows beyond the first of a key
+pass half its rows.
+
+**How content leaves.** `memory_chunks` keeps no retention window, and neither do the
+index tables. The user and namespace erasure sagas drop the partitions in the step
+`memory_chunk_vectors.drop`, after `memory_chunks.tombstone`. A user erasure drops them
+by the two-reset drop of `memory_vectors.drop`, in every namespace that holds a chunk row
+of the user in the index or a row of theirs in `memory`, since the chunks of no user
+under their memories and of a summary of them leave with theirs. A namespace erasure
+waits out the chunk build's fill and drops the namespace's partitions before
+`memory_vectors.drop`, which then deletes the state the two indexes keep: the wait reads
+the chunk index's `build` row. A redaction's chunk delete, a decision purge and a label
+erasure each request the chunk index's purge after their delete, as the memory index's
+are requested: a rebuild that begins before the delete would copy the rows again.
+
 ### The coded copy of document vectors
 
 `chunk_ivf` holds one narrow row for each version of a chunk that carries a vector (an
@@ -2569,16 +2632,15 @@ holds one. So no centroid keeps the vector of a row an erasure reaches; a user w
 documents the documents' own retention took as well leaves nothing for an erasure to
 find. The means are read a statement per batch of clusters holding at most 1,000,000
 rows by the generation's counts, whose sort key leads to those clusters' granules alone.
-Each re-centre is counted in
-`loom.vector_ivf.recentres`. A namespace erasure with no legal hold deletes the
-namespace's rows, every generation of its centroids and its `generation` and
-`maintenance` rows under the lease, then the clusters it read from its `recentre` row,
-and `vector_centroids.delete` deletes the centroids again. The clusters an earlier
-release's copy back-fill trained and no read serves, for a namespace whose method is
-not `ivf`, are not re-centred: for each namespace the user step touches, the step
-deletes their centroids, with no hold's filter, as a centroid belongs to no document,
-and then forgets them: the copy's row loses its generation, then a `generation` row is
-emptied but for the ids, so the copy is read as one cluster
+Each re-centre is counted in `loom.vector_ivf.recentres`. A namespace erasure with no
+legal hold deletes the namespace's rows, every generation of its centroids and its
+`generation` and `maintenance` rows under the lease, then the clusters it read from its
+`recentre` row, and `vector_centroids.delete` deletes the centroids again. The clusters
+an earlier release's copy back-fill trained and no read serves, for a namespace whose
+method is not `ivf`, are not re-centred: for each namespace the user step touches, the
+step deletes their centroids, with no hold's filter, as a centroid belongs to no
+document, and then forgets them: the copy's row loses its generation, then a
+`generation` row is emptied but for the ids, so the copy is read as one cluster
 (`vector_copy_state.trained_namespaces`, `forget_clusters`). A saga that stops between
 the two finds the same namespaces again, since their rows still name the generation.
 Under a legal hold, a namespace erasure re-centres every cluster from the rows the hold
@@ -2594,6 +2656,121 @@ cluster that still holds a row of the saga's scope written before it. It runs on
 namespace at a time under that namespace's clusters lease and takes no slot of
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`: the slots are counted from the builds' state rows
 within an index worker's pass, and a command writes none.
+
+### The class graph tables
+
+The classes `code`, `conversations`, `entities`, `tracker` and `other` each have one
+graph table, `<class>_hnsw`, its staging table `<class>_hnsw_staging` and a state table
+`<class>_vector_state`, created by migration 454 (`server/core/vectors/index/classes.py`).
+One graph table holds the copies of every base table of its class, and a class's worker
+`<class>_vector_index` builds them with the document index's build, state slots and
+checks (`server/memory/app/class_index_build.py`, `server/core/vectors/index/class_store.py`).
+
+| Base table (column)                       | Class           | Key                                             | Rows held                            | Scope           |
+| ----------------------------------------- | --------------- | ----------------------------------------------- | ------------------------------------ | --------------- |
+| `code_chunks` (`embedding`)               | `code`          | `path`, `chunk_id`                              | every live row of `loom.code_chunks` | `''`            |
+| `code_summaries` (`embedding`)            | `code`          | `scope_path`                                    | file cards with a summary            | `''`            |
+| `conversation_embeddings` (`embedding`)   | `conversations` | `thread_id`, `msg_id`                           | user and assistant turns             | `agent:<agent>` |
+| `session_summaries` (`summary_embedding`) | `conversations` | `agent`, `user_id`, `session_id`                | every live digest                    | `agent:<agent>` |
+| `entity_vectors` (`entity_embedding`)     | `entities`      | `agent`, `user_id`, `entity_text`, `memory_key` | every live edge                      | `''`            |
+| `qa_item_embeddings` (`embedding`)        | `tracker`       | `kind`, `number`                                | every live item                      | `''`            |
+| `categories` (`embedding`)                | `other`         | `name`                                          | every live category                  | `''`            |
+
+A label's own chunk table (`LOOM_CODE_VECTOR_TABLES`), `code_chunks_prefix`,
+`code_answers` (the answer cache), `entity_summaries` (read only for the entities a query
+names) and `query_nodes` stay on their scan (`classes.UNINDEXED` says why). An answer
+cached in one code namespace that quoted the memories of another is deleted with that
+other namespace, and a copy in the asking namespace's graph would stay behind it.
+
+**One partition per `(org, namespace, embedding_model, base, scope)`.** `base` names the
+base table, so a read of one base table searches graphs of its rows alone. A
+conversation's rows go to their agent's scope, `agent:<agent>`; every other row goes to
+the namespace-wide scope `''`. One build of a namespace fills every base table and scope
+of the class, under the namespace's `build` row. Its fill copies a batch of a base table
+in one `INSERT … SELECT`, which may span at most 100 partitions, so a batch of the
+conversation tables ends before the first key of its 101st agent's scope
+(`class_store.batch_end_sql`).
+
+**A key that sorts as its base row does.** A row carries `item_key`, the base row's key
+columns after `(org, namespace, embedding_model)`, each written as hexadecimal and joined
+by `.`: a `String` as the hex of its bytes, a `UInt64` as 16 hex digits, a `UUID` in the
+order ClickHouse sorts UUIDs in. So `item_key` sorts as the base table's sort key does:
+the build walks each base table by primary-key ranges and finds the range of the graph
+table that holds the same rows. A row also carries the base row's version (its
+`version`, or the milliseconds or seconds of its time column), its identity columns
+(`'-'` for those the base table lacks) and a copy of its vector, `Array(BFloat16)`.
+
+**The index row is written first.** A writer of a base table sends the index rows of
+its batch before the batch, once the namespace's method for the class is `hnsw` and its
+`build` row names a model and a width (`class_index.write_rows`,
+`tests/unit/test_class_index_insert_sites.py`); a failed index insert fails the write.
+The insert is committed and builds no graph, as the document index's is, in blocks of at
+most 100 partitions: a shared [batched insert](#batched-inserts) flush could join more
+partitions than one insert may span, and fail every insert waiting on it. A merge of a
+partition's parts builds the graph of the part it writes. A version row that copies a
+stored row (a saved-message mark, a turn handed to another agent's copy) and a tombstone
+send none: the next audit counts the copy that names a row no longer live.
+
+**A search proposes keys, and the base row decides.** A read of a scope whose method is
+`hnsw` asks the graph for candidates, as a document search does, and runs its own
+statement, with every filter and `FINAL`, over the base rows of those keys
+(`class_index.nearest`). A page shorter than asked, while the graph had more to give,
+asks for four times as many candidates, up to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`,
+while the share of the candidates the page kept says the ceiling's would fill it; else
+it scans. A read that narrows the scope with filters of its own (a path prefix, a kind,
+a wall, a set of sessions, a thread, a role, a writer list, a label), that spans scopes
+(every agent of a conversation, several namespaces of an entity boost), or that asks for
+more rows than the ceiling scans, as does a read of a graph that is not built, not
+loaded on every replica, or failed a read in the last 30 seconds.
+
+A read of one user's rows reads the graph: the session-digest leg (one agent's
+partition) and the entity boost (the namespace's) keep the asking user's rows alone,
+which is every row of a personal namespace. In a scope many users share, the first page
+keeps a small share of the candidates, so the read sends one candidate read and one
+keyed read before its scan. A read of named sessions alone (`conversation.search`)
+counts as the whole scope: it leaves out only turns appended under the thread id `''`
+or `-`.
+
+**The recall check stays within a partition.** The build samples staged rows and
+scores the graph's neighbours of each against an exact scan of the same base table and
+scope, in the staging table.
+
+**Dead rows and their bound.** A copy whose base row is no longer live at its version is
+dead, and a key held twice counts as dead once. The audit counts them; the index is
+built again when they pass a share of its rows, or once any has been there for a build
+ready for seven days.
+
+**How content leaves.** A namespace erasure drops every partition of the five graph
+tables, their staging tables and the state rows in the step `class_vectors.drop`. A user
+erasure drops the entity index of every namespace that holds an entity row or a memory
+row of the user (`class_vectors.drop_entities`, before `memory.retire`, since an entity
+row of another user can name a memory key of the user) and the conversation index of
+every namespace that holds a turn or a digest of the user
+(`class_vectors.drop_conversations`, after `conversations.tombstone`). A save writes no
+index row, so the copy of a turn written unowned and saved by the user names no user:
+`class_vectors.mark_conversations`, before `conversations.tombstone`, asks for the index
+of each namespace where a turn names the user, or where the user saved a message and the
+state holds a `method` or `build` row, to be dropped, and the drop step reads those
+requests. A session erasure drops the conversation index of the session's namespace when
+it holds a turn of the session (`class_vectors.drop_conversations`, after
+`conversations.tombstone`), and the namespace's conversation reads scan until the build
+has filled it again. A user or session erasure deletes the `build` row of each namespace
+whose index it drops with the partitions: the row's cursor and recall sample are keys of
+base rows, which encode key columns such as a user id or an entity's text, and the build
+begins again with no row. The code, tracker and other indexes copy no row of a person,
+and no row that the erasure of another namespace deletes. At the publication of an
+embedding rebuild the tables are emptied and declared for the new width.
+
+**Which namespaces get an index.** One whose `method` row in the class's state table
+says `hnsw`, which a namespace admin writes with `knowledge.vector_search_set` after a
+dry run priced the graph by the rows its build copies
+([upgrades](../operations/upgrades.md#class-graph-indexes)); a class default of `hnsw`
+builds no graph. An agent's conversations scope takes a scan alone, since one build
+fills every agent's partition of the namespace. The builds take build slots and count
+against the vector index memory budget beside the document and memory indexes, and a
+budget of `0` turns them off and drops every partition. No class build begins, and no
+set queues one, while a process below migration 454 is live
+([rolling upgrades rule 913](rolling-upgrades.md#the-rules)).
 
 ## Text indexes and lexical search
 
@@ -2665,16 +2842,18 @@ lexical-stats-rebuild` folds the namespace again, and a user erasure folds the u
 namespaces again. The roll-up has no user or session column, so a narrowed lookup counts the
 caller's own rows of `memory_embeddings` instead.
 
-`knowledge.search` ranks its lexical leg with three numbers for each namespace it reads:
-the count of live chunks, their mean length, and each query term's document frequency.
-The count and the mean are one aggregate over `loom.chunks.doc_len`, which reads no
-text. `doc_len` is a `MATERIALIZED` column: the number of `splitByNonAlpha` runs of the
-chunk's lower-cased context and text, the length the ranked statement scores with.
-ClickHouse computes it on every insert, whichever build sent the row, and a copy made
-with `SELECT *` (a moved document, a rebuilt vector column) computes it again. A part
-written before the column existed computes it on read, from the two text columns, until
-a merge writes it. The document frequencies are merged from the `chunk_term_freq`
-states.
+`knowledge.search` ranks its lexical leg with three numbers for each namespace it
+reads: the count of live chunks, their mean length, and each query term's document
+frequency. The count and the mean are one aggregate over `loom.chunks.doc_len`, which
+reads no text. `doc_len` is a `MATERIALIZED` column: the number of words of the
+chunk's lower-cased context and text ([the word split](#the-word-split)), the length
+the ranked statement scores with. ClickHouse computes it on every insert, whichever
+build sent the row, and a copy made with `SELECT *` (a moved document, a rebuilt
+vector column) computes it again. A part written before the column existed computes it
+on read, from the two text columns, until a merge writes it. A length stored before
+migration 460 counts a run of a script written without spaces as one word until
+`ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len` writes it again. The document
+frequencies are merged from the `chunk_term_freq` states.
 
 Each server process caches a namespace's count and mean length, and each term's
 document frequency in a namespace, for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds. The
@@ -2706,6 +2885,106 @@ of `decision.review_queue`, sets `ignore_data_skipping_indices = 'memory_key_ngr
 sort key already narrows it, and checking each key against each granule's ngram filter
 took seconds for 75,000 keys.
 
+### The word split
+
+Memory and knowledge keyword search split a text into words one way on the write side
+and on the query side (`server/core/bm25.py`). A word is a run of the characters
+`splitByNonAlpha` keeps, which splits at ASCII whitespace and punctuation other than
+`~`, except in a run that holds a character of a script written without spaces between
+words: Thai, Lao, Myanmar, Khmer, and Chinese and Japanese with the kana, CJK punctuation
+and fullwidth forms they are written with (`bm25.UNSPACED_BLOCKS`). ICU's word break
+iterator splits such a run into the words its dictionaries find, and a segment that
+holds no letter or digit is no word, so `使用ClickHouse存储数据。` is `使用`, `ClickHouse`,
+`存储` and `数据`. Korean puts spaces between words and is split as Latin text is: a
+particle stays joined to its noun (`서울에서`).
+
+- **Write side.** `bm25.words_sql(x)` splits by `splitByNonAlpha` and replaces each run
+  that matches the class with `tokens(run, 'icu', 'en')`, only in a row that is not
+  ASCII and holds a character of the class. It is the split of the four views that count
+  terms (`memory_term_freq_refresh`, `chunk_term_freq_mv`, `chunk_context_term_freq_mv`
+  and `chunk_terms_mv`), of `loom lexical-stats-rebuild` and of `chunks.unspaced_words`.
+  That `MATERIALIZED` column stores the words of a chunk whose context or text holds a
+  character of the class, and [] for any other chunk. The knowledge statements read a
+  chunk's words from it, or split the runs of a chunk it holds none for
+  (`lexical.WORDS`), and `chunks.doc_len` counts those words.
+- **Query side.** `bm25.query_tokens` splits with icu4py, a wheel that bundles ICU (MIT,
+  with ICU under the Unicode licence) for Linux on glibc and musl, macOS and Windows;
+  the server image and Loom Lite install it from the lock. It finds the words
+  ClickHouse's `icu` tokenizer finds: none differed over 296,000 words of Chinese,
+  Japanese, Korean, Thai, Lao, Khmer and Myanmar text on 26.8 and 26.12, nor over
+  942,000 words of Chinese, Japanese and Korean text in chDB 26.12 on Linux aarch64.
+  `tests/unit/test_word_split.py` holds the two splits to each other on clickhouse-local
+  and `tests/unit/test_chdb.py` in chDB; `tests/integration/test_unspaced_words.py` runs
+  on the oldest release too, and the Lite smoke (`scripts/gates/lite_smoke.py`) finds a
+  Chinese document by a word inside it on each platform Lite installs on.
+  `memory.search`'s lexical, hybrid and rrf arm scores the lemmas of a query's words in
+  ASCII letters, its words that hold a letter or digit outside ASCII, Korean and
+  Cyrillic as well as these scripts, and every word of a run of these scripts, a Latin
+  word written against one included, which the lemmas' word boundary does not find
+  (`lexical.non_ascii_words`): `使用ClickHouse存储` scores `使用`, `clickhouse` and `存储`. Its
+  lexical pool takes `recall.query_words` with such a run split into its words
+  (`bm25.joined_words`). `bm25_hybrid` and `knowledge.search` score `query_tokens`.
+- **Text indexes.** The indexes split by `splitByNonAlpha` and hold a whole run, so a
+  word found inside one is no index token. A statement tests such a word as a substring
+  (`bm25.holds_any_sql`, `arrayExists` over `position`, which takes any number of words
+  where `multiSearchAny` refuses more than 255): memory's lexical and `bm25_hybrid`
+  predicates and its lexical pool test it against `e.content_excerpt_lc`, and
+  knowledge's token guard against the two lower-case columns. A substring test prunes no
+  granule, so a knowledge text ranking with such a word reads the text columns of its
+  namespaces whole; a ranking from postings reads its terms' ranges as for any word.
+  Memory's lexical and `bm25_hybrid` predicates OR a key or cosine test that no index
+  serves in any case. For such a word the lexical pool's `ranked` and `level_nearest`
+  statements read the excerpts of every row of the namespace under FINAL; for a query of
+  Latin words the text indexes prune them. `match: "all"` and the date-ordered read of
+  `order: "recent"` keep a chunk for such a word only when its words hold it, as the
+  ranked leg does.
+- **Cost.** ICU runs only on rows that hold such a character: about 75 µs per KB of
+  Chinese text on the insert (96 MB in 7.3 s on two threads). The gate adds 0.1 s per
+  million ASCII rows of 290 bytes, and 0.9 s per million rows of European text with
+  accents. A read that split the text would pay about the same: over 77,000 chunks of
+  Chinese documentation, 100 MB of text, the mirror candidates stream would take 6.3 s of
+  CPU for any query, an English one included, and the text ranking 6.4 s for `的研究`, whose
+  particle `的` 72,000 of the chunks hold. Reading `unspaced_words`, the text ranking,
+  `match: "all"`, the date-ordered read and the mirror stream take 0.15 to 0.48 s for
+  `研究`, `的研究` and `搜索`, and the text ranking 0.28 s for `deploy`. Over a million memory
+  excerpts of 316 bytes on average, half of them Chinese, on 26.12, the lexical pool
+  reads every row for `研究`, which 1% of the rows hold inside a longer run: `ranked` reads
+  941 MiB in 1.2 s and 2.4 s of CPU, and `level_nearest` 1.6 GiB in 1.7 s and 3.1 s of
+  CPU. For `deploy`, a Latin word every granule holds there, the two read as many rows in
+  1.0 s and 1.5 s; a rarer Latin word reads the granules its index keeps. The column
+  takes about as many compressed bytes as the text it splits (46 MB beside the text's 47
+  MB), the uncompressed words a statement reads are about three times the text, and an
+  insert of such text takes about 10% longer. On the query side icu4py adds 14 ms to the
+  import, 11 MB of memory and about 0.09 ms to a 320-character Chinese query; its wheel
+  installs 43 MB, 33 MB of it ICU's data.
+- **Rows split before.** Migration 460 changes the four views' select and the
+  expression of `doc_len`, and adds `unspaced_words`, which is metadata only.
+  ClickHouse splits every row inserted after it, whichever build sent it; a document
+  frequency folded, a posting written and a `doc_len` stored before it keep whole runs
+  until the operator rebuilds them ([rolling upgrades](rolling-upgrades.md), rule 925;
+  [upgrades](../operations/upgrades.md#keyword-search-in-chinese-japanese-and-thai)). A
+  part written before it computes `unspaced_words` on read, and so splits its chunks of
+  these scripts at each read that names them, until a merge or `MATERIALIZE COLUMN`
+  stores the column.
+
+The session plane (`conversation.search`, `loom.session_term_freq`, the `conversations`
+and `memory_evidence` indexes) keeps whole runs on both sides (`bm25.run_tokens`).
+
+A Latin word written against such a run with no space (`使用ClickHouse`) is a word of the
+frequencies and the postings, but a statement that looks a Latin word up in the text
+indexes, which hold the whole run, misses it when the query writes the word on its own.
+The knowledge text ranking's token guard does, and so do the terms of `match: "all"`,
+which filter every leg whatever the ranking, the text term of `order: "recent"`, and
+memory's lexical and `bm25_hybrid` predicates and its lexical pool, whose substring test
+carries only the words of these scripts. So `knowledge.search` with `query: "ClickHouse"`
+and `match: "all"` keeps no chunk `使用ClickHouse存储数据`, and `memory.search` in lexical mode
+does not return an excerpt `使用ClickHouse存储` for `ClickHouse`. The ranked leg of a
+namespace whose postings are complete finds it, with `match: "any"`. A query that writes
+the word against such text as well finds the row: a statement that ORs the query's words
+finds it by a word of the script, and `match: "all"` looks each word of that run up among
+the chunk's words, the Latin one too (`search_match.joined_tokens`), so `使用ClickHouse存储`
+keeps the chunk `使用ClickHouse存储数据。` and drops `使用Redis存储`.
+
 ### Rank, then read rows
 
 The ranked lexical leg of `knowledge.search` sends a ranking statement and a row read,
@@ -2714,29 +2993,33 @@ and a third statement only when a tie group runs past the ranked rows. A namespa
 text. Both rankings score with one BM25 expression, the same idfs and the same mean
 length, so a chunk's score has the same bits under either.
 
-**The text ranking** reads the two lower-case text columns, the key columns and the columns
-the request filters on. It splits a chunk's context and text once into `words`, keeps
-the chunks in which a query token has a positive count (`hasAny(words, tokens)`),
-scores them with BM25 and returns the first `2 × top_k` keys by score, then key: the
-key `(namespace, source_uri, chunk_idx, doc_version)`, the score and the score's 64
-bits. `chunks` is a plain MergeTree, so one key can hold several rows: `LIMIT 1 BY` the
-key, after the order, keeps the best-scored row of each, and a key takes one place.
-With a `LIMIT BY` between the order and the limit ClickHouse sorts every candidate and
-not the first `2 × top_k`, so the statement's memory grows with the candidates of the
-query's words, by one key and one score for each.
-It names no vector and no `content`. A candidate is decided on the words the score
-counts, so no candidate scores 0. Beside that test a token guard lets the text indexes
-skip the parts and granules that hold no query token: `hasAnyTokens` over each of the two
-columns, joined by `OR`, with the query's tokens as the indexes split them
-(`lexical.index_tokens`). Neither index alone can rule a granule out of an `OR` over two
-columns; the plan's `<Combined skip indexes>` step joins their answers and skips the
-granules both rule out. The indexes' tokenizer splits at every ASCII byte that is not a
-letter or a digit, so it also splits at `~`, at the control bytes and at DEL, where the
-`splitByNonAlpha` function the score uses does not: `head~1` is guarded by `head` and
-`1`. A chunk whose words hold a token holds each of its pieces as an index token, so the
-guard keeps every candidate. A query token made only of those bytes has no piece, and the
-statement then carries no guard. The statement that orders a tie group carries the same
-guard.
+**The text ranking** reads the two lower-case text columns, `unspaced_words`, the key
+columns and the columns the request filters on. It takes a chunk's words once as `words`
+(`lexical.WORDS`), keeps the chunks in which a query token has a positive count
+(`hasAny(words, tokens)`), scores them with BM25 and returns the first `2 × top_k` keys
+by score, then key: the key `(namespace, source_uri, chunk_idx, doc_version)`, the score
+and the score's 64 bits. `chunks` is a plain MergeTree, so one key can hold several
+rows: `LIMIT 1 BY` the key, after the order, keeps the best-scored row of each, and a
+key takes one place. With a `LIMIT BY` between the order and the limit ClickHouse sorts
+every candidate and not the first `2 × top_k`, so the statement's memory grows with the
+candidates of the query's words, by one key and one score for each. It names no vector
+and no `content`. A candidate is decided on the words the score counts, so no candidate
+scores 0. Beside that test a token guard lets the text indexes skip the parts and
+granules that hold no query token: `hasAnyTokens` over each of the two columns, joined
+by `OR`, with the query's tokens as the indexes split them (`lexical.index_tokens`).
+Neither index alone can rule a granule out of an `OR` over two columns; the plan's
+`<Combined skip indexes>` step joins their answers and skips the granules both rule out.
+The indexes' tokenizer splits at every ASCII byte that is not a letter or a digit, so it
+also splits at `~`, at the control bytes and at DEL, where the `splitByNonAlpha`
+function the score uses does not: `head~1` is guarded by `head` and `1`. A chunk whose
+words hold a token holds each of its pieces as an index token, so the guard keeps every
+candidate but one: a Latin word written against a run of a script written without spaces
+(`使用ClickHouse`), which is a word while the indexes hold the whole run ([the word
+split](#the-word-split)). A query token made only of those bytes has no piece, and the
+statement then carries no guard. A word found inside a run of a script written without
+spaces is no index token: the guard ORs a substring test of those words over the two
+columns ([the word split](#the-word-split)). The statement that orders a tie group
+carries the same guard.
 
 **The row read** fetches the hit's columns and `cosineDistance(embedding, query)` at
 exact keys, at most 64 a statement, under the same filters as the ranking. It returns
@@ -2926,12 +3209,13 @@ copies, by the distance of every pooled hit (`source_ranking.rank`).
   page's keys, as above.
 - The page rule is the one above, with that count in place of the score bits. In
   case 3 one statement keeps the chunks that hold exactly the group's count and orders
-  them by the bare distance, with `LIMIT` the places the group fills. Its short list
-  is 10 rows for each row of the leg's page, whatever part of the page the group
-  fills, at least the codes-first read's own floor and at most 1,000 rows for each
-  place the group fills, which is ClickHouse's largest multiplier: on 5,000 chunks of
-  one key with vectors of 3,072 dimensions around five centres, a multiplier of 3
-  kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
+  them by the bare distance, with `LIMIT` the places the group fills and 10 spare rows
+  for a key whose copy row is stored twice. Its short list is 10 rows for each row of
+  the leg's page, whatever part of the page the group fills, at least the codes-first
+  read's own floor and the statement's `LIMIT`, and at most 1,000 rows for each place
+  the group fills, a cap of Loom's own set at ClickHouse's largest multiplier: on 5,000
+  chunks of one key with vectors of 3,072 dimensions around five centres, a multiplier
+  of 3 kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
   (`tests/integration/test_keys_leg_ch.py`).
 
 A search sends one ranking and at most one group statement for the leg, whatever the
@@ -2954,16 +3238,16 @@ ranks a namespace from it once the namespace's postings are complete
 ([above](#rank-then-read-rows)).
 
 **The rows.** A chunk with text and a vector, in a namespace that is not an access
-list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context
-and text, split and lower-cased as the ranking splits them
-(`splitByNonAlpha(lowerUTF8(…))`), and one _chunk row_ whose `term` is `''`. A term row
-carries the word's count in the chunk (`term_count`), the chunk's length in words of
-any length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
-`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row
-carries the chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a
-term row. It maps a posting's id back to the chunk's key, lets a user erasure find a
-user's postings without `chunks`, and says that the chunk's postings exist. The columns
-are not named `tf` and `dl`: the BM25 expression binds those names in its lambdas.
+list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context and
+text, split and lower-cased as the ranking splits them (`bm25.words_sql(lowerUTF8(…))`,
+[the word split](#the-word-split)), and one _chunk row_ whose `term` is `''`. A term row
+carries the word's count in the chunk (`term_count`), the chunk's length in words of any
+length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
+`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row carries the
+chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a term row. It maps
+a posting's id back to the chunk's key, lets a user erasure find a user's postings
+without `chunks`, and says that the chunk's postings exist. The columns are not named
+`tf` and `dl`: the BM25 expression binds those names in its lambdas.
 
 **The key** is `(org, namespace, term, version_id, chunk_idx)`: the rows of one term in
 one namespace are one range, in the order of the chunks they belong to. `version_id` is
@@ -3672,7 +3956,8 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   a time.
 - **Remaining `ALTER … UPDATE/DELETE` call sites** are listed in
   `tests/unit/test_clickhouse_mutation_inventory.py`, which fails on a new one until it is
-  classified there.
+  classified there: by its table, or, when the test cannot read the table (a caller
+  passes it in), by its function with the tables it reaches (`_UNREAD_MUTATIONS`).
 - **Lightweight `UPDATE`s** are listed in the same test, which tells a ClickHouse
   `UPDATE … SET` from a Postgres one by its placeholders and its module. The one there is
   the retention restamp's (`server/erasure/store/retention_restamp.py`), which rewrites
@@ -3940,7 +4225,8 @@ A step whose reads are told apart from the rest of its request runs them under
 tag and so keeps the operation and the request id first: `namespace.tune <id>
 code.domain_types` for the reads that draft entity types from code, and `facts.traverse
 <id> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
-names they reach.
+names they reach. A step that `after_write.schedule` runs beside its caller (not detached)
+carries its name after the caller's tag the same way, a request's or a background pass's.
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -4175,7 +4461,9 @@ and `insert_quorum_parallel = 0`, which ClickHouse refuses for async inserts (an
 serializes every insert into a table), so a read on one replica can still miss a row
 another replica acknowledged a moment ago. Guarantees built on it include the sign-in
 attempt recounts and the single signing-key retire (both ClickHouse-only), `task.create`'s
-idempotency key (a retry finds the task the first call stored), the single
+idempotency key (a retry finds the task the first call stored), the retirement of a
+deleted memory's vector by whichever of the deletion and the vector's insert lands last
+([lifecycle](memory-architecture.md#lifecycle)), the single
 `code.coverage.ready` event, the document bucket's walk and user erasure, a skill save's
 compare-and-set and per-namespace bounds ([skill packages](skills.md#a-save)), the archive
 gate of a skill fetch (an archive or a newer publish another replica acknowledged decides
@@ -4345,8 +4633,10 @@ record's marker and the copy's that say whether it copies a namespace or fails
 erasure for re-issue (`preview_lost`), its reads of the passages its preview showed in a
 listed document whose head holds none of the person's selected turns, or that has no
 head, and of the document's stored copies, which decide whether the rewrite records it
-`erased` or `already_removed` (`_copies_holding`), its judgement of the
-decisions mined from a document's versions (`_judged_decisions` in
+`erased` or `already_removed` (`_copies_holding`), its read of the documents it listed
+as held and of their wait rows (`speaker_saga._held`), both at sequential consistency,
+which decides what `speaker.purge_versions` and the census leave to a hold's release,
+its judgement of the decisions mined from a document's versions (`_judged_decisions` in
 `server/erasure/app/speaker_saga.py`, which its steps, the release runner and
 `after_mined` share), its read of a namespace's selection and the labels its preview
 showed, read once a namespace and kept for the steps and the census that read it next
@@ -4394,7 +4684,9 @@ every ClickHouse statement built in its block
 (`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
-the source retirement listing, a document source's reads of its stored copies, every read
+the source retirement listing, the reads that decide which namespaces' vector indexes a
+user or session erasure drops and the listing of the partitions it drops, a document
+source's reads of its stored copies, every read
 of an admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
 tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the

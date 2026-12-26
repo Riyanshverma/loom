@@ -81,9 +81,11 @@ def _read(base: str, token: str, ns: str, user: str | None) -> dict[str, Any]:
 
 async def _build(ns: str) -> None:
     """One worker pass over the test's namespace only, with a fresh scan: the worker
-    keeps a namespace's last scan for minutes, longer than a test waits. The pass
-    runs in this process, so the fake model is pinned here: a provider key in this
-    process's environment would otherwise send the facts to a real model."""
+    keeps a namespace's last scan for minutes, longer than a test waits. It scans the
+    facts in ClickHouse, where one can land after its write answered, so read a profile
+    first: that read waits for every row the namespace committed. The pass runs in this
+    process, so the fake model is pinned here: a provider key in this process's
+    environment would otherwise send the facts to a real model."""
     from server.llm import client as llm_client
     from server.llm.fake import FakeLLMClient
     from server.memory.workers import structured_profile as sp
@@ -230,6 +232,7 @@ async def test_a_proposed_decision_stays_out_of_the_rendered_profile(
 
     # The fake model lists every fact that names a build tool, so a build that read
     # the proposed decision would print "Pants".
+    assert _read(base, admin, ns, "u1")["status"] == "pending"
     await _build(ns)
     render = {"org": ORG, "namespace": ns, "agent": "bot", "user_id": "u1", "format": "markdown"}
     rendered = _ok(_post(base, admin, "profile.render", render))["rendered"]
@@ -273,6 +276,7 @@ async def test_a_token_pinned_to_a_user_reads_only_that_users_profile(
     )
     _remember(base, admin, ns, "alice", "alice_tz", "My timezone is Europe/Paris.")
     _remember(base, admin, ns, "bob", "bob_tz", "My timezone is Europe/Rome.")
+    assert _read(base, admin, ns, "bob")["status"] == "pending"
     await _build(ns)
 
     alice = mint_token(
@@ -312,8 +316,10 @@ async def test_erasing_a_user_removes_their_profile(
     body = {"org": ORG, "namespace": ns, "json_schema": SCHEMA}
     _ok(_post(base, admin, "profile_schema.set", body))
     _remember(base, admin, ns, "carol", "carol_tz", "My timezone is Europe/Madrid.")
+    assert _read(base, admin, ns, "carol")["status"] == "pending"
     await _build(ns)
-    assert _read(base, admin, ns, "carol")["status"] == "ready"
+    built = _read(base, admin, ns, "carol")
+    assert built["status"] == "ready" and built["built_at"] is not None
 
     org_admin = mint_test_token(org=ORG, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     async with Agent(org=ORG, namespace=ns, agent="ops", base_url=base, api_key=org_admin) as a:

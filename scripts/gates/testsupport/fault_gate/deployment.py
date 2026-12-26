@@ -1097,6 +1097,10 @@ class ContentDeployment(PostgresDeployment):
         self._judged: set[str] = set()
         self._read_at = 0
 
+    def base_env(self) -> dict[str, str]:
+        # The cell's own number: a cell issues no content id under 0.
+        return {**super().base_env(), "LOOM_CELL_NUMBER": "1"}
+
     def shard_container(self, shard: str) -> str:
         return f"loom-fault-{self.run_id}-shard-{shard}"
 

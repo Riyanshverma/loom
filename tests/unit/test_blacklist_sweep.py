@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from types import SimpleNamespace
@@ -9,8 +10,13 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.ch import sequential_reads_active
+from server.core.lease_writes import FenceUnavailableError
 from server.memory.app import blacklist_sweep as bs
+from server.memory.store import pg_memory
+from server.memory.store.lifecycle import CONTENDED_TRIES
+from server.memory.store.pg_memory import AdmissionContendedError
 
 
 def test_sweep_where_mirrors_the_in_process_matcher() -> None:
@@ -49,9 +55,8 @@ async def test_sweep_tombstones_matches_through_the_cascade_and_records_drops(mo
     )
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
     ):
-        assert strong, "the text judged again is the current one"
         # One call per namespace: a restored namespace keeps the memory ids.
         calls.setdefault("ids", []).extend((namespace, mid) for mid in ids)
         calls["override"] = update(row) if update else {}
@@ -110,7 +115,7 @@ async def test_a_match_the_caller_cannot_read_goes_unannounced(monkeypatch) -> N
     tombstoned: list[tuple[str, str]] = []
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
     ):
         tombstoned.extend((namespace, mid) for mid in ids)
         return [{"memory_id": mid, "version": 7} for mid in ids]
@@ -157,7 +162,7 @@ async def test_matches_the_caller_cannot_read_neither_truncate_nor_crowd_out_its
     tombstoned: list[str] = []
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
     ):
         tombstoned.extend(ids)
         return [{"memory_id": mid, "version": 7} for mid in ids]
@@ -217,9 +222,7 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
     async def no_record(*_a: Any, **_kw: Any) -> list[str]:
         raise GovernanceOutboxUnavailable()
 
-    async def cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
-    ):
+    async def cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None):
         if namespace == "a~derived":
             raise RuntimeError("the store is down")
         return [{"memory_id": mid, "version": 7} for mid in ids]
@@ -250,7 +253,7 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
             return await super().query_all(sql, params)
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
     ):
         heads = [SimpleNamespace(memory_id=mid, value_text=texts[mid]) for mid in ids]
         return [{"memory_id": h.memory_id, "version": 7} for h in heads if not skip(h)]
@@ -277,7 +280,7 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
 
 async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
     ):
         return [{"memory_id": mid} for mid in ids]
 
@@ -345,7 +348,7 @@ async def test_the_sweep_records_its_pattern_within_the_body_bound(
     from server.settings import settings
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
     ):
         return [{"memory_id": mid, "version": 7} for mid in ids]
 
@@ -551,3 +554,199 @@ async def test_a_parked_head_in_a_capped_shadow_is_judged_by_its_entries(monkeyp
         ({("a~derived", "m-read")}, True),
         ({("a~derived", "m-unread")}, False),
     ]
+
+
+class _Heads:
+    """The rows of a store and the cascade over them: each call reads its rows' heads and
+    judges them, and lands on all it kept or, when one moved since, on none. `moves` names
+    how often a row's head moves under a call; `then` changes the row as it moves. Holds
+    what the sweep announced and recorded, and the ids of every call."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, texts: dict[str, str]) -> None:
+        self.heads = {mid: SimpleNamespace(memory_id=mid, value_text=t) for mid, t in texts.items()}
+        self.moves: dict[str, int] = {}
+        self.then: dict[str, dict[str, Any]] = {}
+        self.busy: set[str] = set()
+        self.calls: list[list[str]] = []
+        self.announced: list[str] = []
+        self.drops: list[tuple[str, int]] = []
+        monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", self.cascade)
+        monkeypatch.setattr("server.memory.app.webhooks.announce", self.announce)
+        monkeypatch.setattr(
+            "server.memory.app.drops.record_drop",
+            lambda _org, ns, *_a, n=1, **_k: self.drops.append((ns, n)),
+        )
+
+    async def cascade(
+        self, org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
+    ):
+        self.calls.append(list(ids))
+        if self.busy & set(ids):
+            raise FenceUnavailableError("the key's fence is held")
+        kept = [mid for mid in ids if mid in self.heads and not skip(self.heads[mid])]
+        moved = [mid for mid in kept if self.moves.get(mid, 0) > 0]
+        for mid in moved:
+            self.moves[mid] -= 1
+            vars(self.heads[mid]).update(self.then.get(mid, {}))
+        if moved:
+            raise AdmissionContendedError("the memory changed while it was read")
+        for mid in kept:
+            del self.heads[mid]
+        return [{"memory_id": mid, "version": 7} for mid in kept]
+
+    async def announce(self, changes: Any) -> None:
+        self.announced += [change["memory_id"] for _, change in changes]
+
+
+def _matched(*ids: str, ns: str = "a", served: int = 1) -> list[dict[str, Any]]:
+    return [{"memory_id": mid, "namespace": ns, "served": served} for mid in ids]
+
+
+async def test_a_moved_row_is_judged_again_and_the_rest_of_its_part_lands(monkeypatch) -> None:
+    """Fails when one head that moved between the read and the insert refuses the rows read
+    beside it, or when a row rewritten clean meanwhile is deleted, counted, announced or
+    recorded."""
+    store = _Heads(monkeypatch, {f"m{i}": "a secret" for i in range(7)})
+    store.moves = {"m2": 1, "m5": 1}
+    store.then = {"m2": {"value_text": "nothing to hide"}}
+    res = await _sweep(_matched(*store.heads))
+    assert res == bs.SweepResult("p", 7, 6, False)
+    assert set(store.heads) == {"m2"}
+    assert sorted(store.announced) == ["m0", "m1", "m3", "m4", "m5", "m6"]
+    assert store.drops == [("a", 6)]
+
+
+async def test_a_sweep_deletes_a_namespaces_rows_in_parts_recorded_together(monkeypatch) -> None:
+    """Fails when one insert holds the fences of every key of a large sweep, or when each
+    part of a namespace writes a drop row of its own."""
+    monkeypatch.setattr(bs, "PART_ROWS", 2)
+    store = _Heads(monkeypatch, {f"m{i}": "a secret" for i in range(5)})
+    res = await _sweep(_matched(*store.heads))
+    assert store.calls == [["m0", "m1"], ["m2", "m3"], ["m4"]]
+    assert (res.tombstoned, res.error) == (5, "") and store.drops == [("a", 5)]
+
+
+@pytest.mark.parametrize("authority", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_row_that_keeps_moving_is_answered_in_error_after_the_others_landed(
+    monkeypatch, authority: bool
+) -> None:
+    """Fails when a sweep tries one contended row without a bound, or stops at it: the parts
+    after it, the matches the caller cannot read and, under Postgres, the parked heads would
+    stay."""
+    monkeypatch.setattr(bs, "PART_ROWS", 2)
+    store = _Heads(monkeypatch, dict.fromkeys(("m0", "m1", "m2", "h1", "p1"), "a secret"))
+    store.moves = {"m0": 10**6}
+    if authority:
+        _parked_page(monkeypatch, pg_memory.ParkedHead("a", 1, "p1", "a secret"))
+    res = await _sweep([*_matched("m0", "m1", "m2"), *_matched("h1", ns="a~derived", served=0)])
+    assert set(store.heads) == ({"m0"} if authority else {"m0", "p1"})
+    assert store.calls.count(["m0"]) == CONTENDED_TRIES
+    landed = ["m1", "m2", "p1"] if authority else ["m1", "m2"]
+    assert store.announced == landed and sum(n for _, n in store.drops) == len(landed)
+    assert (res.matched, res.tombstoned) == (3 + authority, len(landed))
+    assert res.error.startswith("ADMISSION_CONTENDED")
+
+
+def _parked_page(monkeypatch: pytest.MonkeyPatch, *parked: Any) -> None:
+    """The Postgres authority, with ClickHouse level with it and `parked` its parked heads."""
+    from server.core import pg
+    from server.memory.app.search import pg_validation
+
+    async def level(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def page(*_a: Any, **_k: Any) -> list[Any]:
+        return list(parked)
+
+    async def reads_all(*_a: Any, **_k: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("a",))
+
+    async def deletes_all(*_a: Any, **_k: Any) -> Any:
+        return lambda _head: False
+
+    @contextlib.asynccontextmanager
+    async def recorded(*_a: Any, **_k: Any) -> Any:
+        yield
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", level)
+    monkeypatch.setattr(pg_memory, "parked_heads", page)
+    monkeypatch.setattr(bs.label_scope, "scope", reads_all)
+    monkeypatch.setattr(bs.protection_gate, "skipper", deletes_all)
+    monkeypatch.setattr(bs.governance_journal, "removal", recorded)
+
+
+async def test_a_sweep_whose_every_row_keeps_moving_answers_503(monkeypatch) -> None:
+    store = _Heads(monkeypatch, {"m1": "a secret"})
+    store.moves = {"m1": 10**6}
+    with pytest.raises(AdmissionContendedError):
+        await _sweep(_matched("m1"))
+    assert store.announced == store.drops == [] and set(store.heads) == {"m1"}
+
+
+async def test_a_contended_match_the_caller_cannot_read_is_not_answered(monkeypatch) -> None:
+    """Fails when the refusal of a match the caller cannot read reaches its answer, or when
+    one that was deleted changes a refusal the caller is owed: either says that such matches
+    exist."""
+    hidden = _matched("h1", "h2", ns="a~derived", served=0)
+    store = _Heads(monkeypatch, dict.fromkeys(("m1", "h1", "h2"), "a secret"))
+    store.moves = {"h1": 10**6}
+    assert await _sweep([*_matched("m1"), *hidden]) == bs.SweepResult("p", 1, 1, False)
+    assert set(store.heads) == {"h1"}
+    assert store.announced == ["m1"] and store.drops == [("a", 1)]
+    # None the caller reads landed: 503 with a hidden match deleted as without one.
+    store = _Heads(monkeypatch, dict.fromkeys(("m1", "h2"), "a secret"))
+    store.moves = {"m1": 10**6}
+    with pytest.raises(AdmissionContendedError):
+        await _sweep([*_matched("m1"), *_matched("h2", ns="a~derived", served=0)])
+    assert set(store.heads) == {"m1"}
+
+
+async def test_a_row_unprotected_between_two_tries_is_not_counted_as_protected(monkeypatch) -> None:
+    """Fails when a row a refused try found protected, and the next one deleted, is answered
+    as both, or counted once for each try."""
+
+    counted: list[int] = []
+
+    async def skipper(*_a: Any, counted: bool = True, **_k: Any) -> Any:
+        def leaves(head: Any) -> bool:
+            held = bool(getattr(head, "pinned", False))
+            if held and counted:
+                bs.protection_gate.count_skipped("delete")
+            return held
+
+        return leaves
+
+    monkeypatch.setattr(bs.protection_gate, "skipper", skipper)
+    monkeypatch.setattr(bs.protection_gate, "count_skipped", lambda _action, n=1: counted.append(n))
+    store = _Heads(monkeypatch, {"m1": "a secret", "m2": "a secret", "m3": "a secret"})
+    store.heads["m1"].pinned = store.heads["m3"].pinned = True
+    unpin = store.heads["m1"]
+    store.moves = {"m2": 1}
+    # What moved m2 was a write of its own; m1 was unpinned in the same moment.
+    store.then = {"m2": {"value_text": "a secret still"}}
+    cascade = store.cascade
+
+    async def unpinned_after(*args: Any, **kw: Any) -> Any:
+        try:
+            return await cascade(*args, **kw)
+        except AdmissionContendedError:
+            unpin.pinned = False
+            raise
+
+    monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", unpinned_after)
+    res = await _sweep(_matched("m1", "m2", "m3"))
+    assert (res.matched, res.tombstoned, res.protected) == (3, 2, 1)
+    assert sum(counted) == 1  # the metric too: a try that landed nothing counts nothing
+
+
+async def test_a_busy_fence_stops_the_sweep_without_a_split(monkeypatch) -> None:
+    """Fails when a fence that stays held is tried again for each half of the part: every try
+    waits up to the write limit. What landed before it is answered and recorded."""
+    monkeypatch.setattr(bs, "PART_ROWS", 2)
+    store = _Heads(monkeypatch, {f"m{i}": "a secret" for i in range(6)})
+    store.busy = {"m3"}
+    res = await _sweep(_matched(*store.heads))
+    assert store.calls == [["m0", "m1"], ["m2", "m3"]]
+    assert (res.matched, res.tombstoned) == (6, 2) and res.error
+    assert store.announced == ["m0", "m1"] and store.drops == [("a", 2)]

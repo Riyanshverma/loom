@@ -1,7 +1,7 @@
 """Direct grants that belong to a token, not a person.
 
-A restricted namespace is readable only by a token that names it AND whose own
-subject holds a direct grant. A token from the token mint
+A restricted namespace is readable only by a token that names it, or a person's own
+sign-in, AND whose own subject holds a direct grant. A token from the token mint
 (``me_service_accounts.create``) runs under a generated ``sa:`` subject: it can
 name the namespace but holds no grant of its own, so without one every read of
 the restricted repository it was minted for would be refused. This module

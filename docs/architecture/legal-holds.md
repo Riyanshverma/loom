@@ -350,9 +350,10 @@ records that no active hold covers any more:
 5. Under the Postgres authority, before the leg cancels a record or marks one removed
    whose document is not live, it asks, in the read a list delete uses, whether the
    record's address has a head above the row it read, or a head and no row. With one,
-   the namespace's release fails with 409 (`HeadMoved`) as a failed statement does,
-   those records stay `deferred`, and the namespace is walked again next round
-   ([storage authority](storage-authority.md#knowledge-documents)).
+   the namespace's release fails with 409 (`HeadUnpublished`, or `HeadMoved` for a
+   head a write committed since that read) as a failed statement does, those records
+   stay `deferred`, and the namespace is walked again next round ([storage
+   authority](storage-authority.md#knowledge-documents)).
 
 A namespace's 1,000 records take two bulk deletes of 500, about two seconds on a
 250,000-document namespace, so a release that lets 200,000 documents go runs in about 200
@@ -438,7 +439,11 @@ admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` w
 `fields` the call names; a `knowledge.get` that names `fields` answers them only when it
 names them. A writer whose delete is refused learns that a namespace admin preserves the
 document, and nothing about the matter. A caller whose request is narrowed to an audience
-learns the same and no more, an admin included.
+learns the same and no more, an admin included. A hold's answers name a document by its
+address and, where the request reads every [field class](sharing.md#field-classes) of the
+hold's namespace, by its title; elsewhere a titled document's `title` reads `masked`, in
+the targets and in the document list, and every count, state and address is answered as
+to any admin.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform

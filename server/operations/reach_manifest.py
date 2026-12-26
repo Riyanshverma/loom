@@ -388,6 +388,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "content.screen": ("sdk_method",),
+    "content.screen_terms.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "content.screen_terms.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "context.fetch": (
         "sdk_method",
         "sdk_example",
@@ -1657,6 +1666,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "mentor.guide": ("sdk_method",),
+    "namespace.apply_ontology": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "namespace.audit": (
         "sdk_method",
         "plugin_hook",
@@ -1741,12 +1755,21 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "namespace.list_ontology_starters": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.mark_seen": (
         "sdk_method",
         "dashboard",
     ),
     "namespace.ontology_verbs": (
         "sdk_method",
+        "dashboard",
+    ),
+    "namespace.plan_ontology": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.register": (

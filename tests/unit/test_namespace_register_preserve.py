@@ -40,6 +40,7 @@ STORED: dict[str, Any] = {
     "captured_conflict_confidence": 0.99,
     "user_corrections": False,
     "facet_person_grouping": "deny",
+    "decision_categories": ["billing", "data platform"],
 }
 FRESH: dict[str, Any] = {
     "description": "",
@@ -62,6 +63,7 @@ FRESH: dict[str, Any] = {
     "captured_conflict_policy": "manual_review",
     "captured_conflict_confidence": 0.98,
     "facet_person_grouping": "allow",
+    "decision_categories": [],
 }
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 

@@ -535,12 +535,12 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.decision_label": person_decision(
         "over HTTP or an SDK, where a writer of the namespace claims sampled items of its "
         "decision sample and labels them with their own credential",
-        "the CLI's `loom call` with this operation, the namespace and the action",
+        "`loom suites decisions label --namespace <namespace> --list` (the SDK CLI)",
     ),
     "knowledge.suites.decision_sample": operator_read(
-        "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
-        "sample of the namespace",
-        "the CLI's `loom call` with this operation, the namespace and the action",
+        "over HTTP or an SDK, where a namespace admin draws, reads, reports on and closes a "
+        "decision sample of the namespace",
+        "`loom suites decisions sample --namespace <namespace> --status` (the SDK CLI)",
     ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
@@ -678,6 +678,14 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
         "the CLI's `loom call` with this operation",
+    ),
+    "content.screen_terms.set": person_decision(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms set --file` (the SDK CLI)",
+    ),
+    "content.screen_terms.list": operator_read(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms list` (the SDK CLI)",
     ),
     "admin.users": (
         f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "
@@ -972,15 +980,20 @@ _OP_FIELD_INSTEAD = {
 }
 
 
+def person_field_instead(name: str, field: str) -> str | None:
+    """What to do instead of giving `field`, which only a person may give, to `name`;
+    None for a field no text here names."""
+    return _OP_FIELD_INSTEAD.get((name, field)) or _PERSON_FIELD_INSTEAD.get(field)
+
+
 def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
     """The refusal of a call to `name` that gives `fields`, which only a person may give:
     the op stays on MCP without them."""
-    instead = _OP_FIELD_INSTEAD.get((name, fields[0])) or _PERSON_FIELD_INSTEAD[fields[0]]
     return {
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": instead,
+        "instead": person_field_instead(name, fields[0]),
     }
 
 

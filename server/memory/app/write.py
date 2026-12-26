@@ -77,7 +77,7 @@ from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.conflicts import pinned_key_text
 from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL, public_entities
-from server.memory.domain.expire_reasons import carried_reason
+from server.memory.domain.expire_reasons import carried_reason, is_sweep_tombstone
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.labels import LabelSet, Pair
@@ -95,7 +95,14 @@ from server.memory.store import (
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
-from server.memory.store.rows import Identity, MemoryRow, next_version, served_now, version_over
+from server.memory.store.rows import (
+    Identity,
+    MemoryRow,
+    json_column,
+    next_version,
+    served_now,
+    version_over,
+)
 from server.observability import degradations
 from server.settings import settings
 
@@ -515,8 +522,8 @@ class _KeyReads(NamedTuple):
 
     # The scheduled write-config prefetch.
     cfg_task: Any
-    # The key's head under the name the row lands in, of whichever label set wrote it, or
-    # under Postgres its deleted head too: what the row's version and commit are held to.
+    # The key's head under the name the row lands in, of whichever label set wrote it, a
+    # deleted one too: what the row's version and commit are held to.
     head: Any
     # The pinned row that holds the key and scope under any identity.
     holder: PinnedHolder | None
@@ -538,9 +545,10 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     named. The stored label adds the served version's label to the write's own
     (`labels.stored_label`), refused `label_too_wide` where that widens it past the limit
     (`labels.held_to_width`), and selects the name the row lands in; the head under that
-    name, whatever the label scope admits, and under Postgres its deleted head too, is
-    what the row's version and commit are held to. A write that pins asks for no pinned
-    row, but for an agent's, which may stand beside no protected one.
+    name, whatever the label scope admits, a deleted one too, is what the row's version
+    and commit are held to. One a blacklist sweep deleted has the pattern check that
+    follows read the patterns again (`blacklist_guard.read_again`). A write that pins asks
+    for no pinned row, but for an agent's, which may stand beside no protected one.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). The namespace's write config rides the same round trip.
@@ -553,15 +561,15 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     )
     identity = _writer(input)
     with traced("ch.query.existing_memory"):
-        # The guard sees the latest version under either name; under Postgres a deleted
-        # head comes in the same read, and the write goes above it.
+        # The guard sees the latest version under either name; a deleted head comes in the
+        # same read, and the write goes above it.
         found: list[Any] = await gather_or_cancel(
             _mr.live_heads_of_key(
                 identity,
                 input.memory_key,
                 scope=request_scope(),
                 strong=True,
-                include_tombstoned=pg.enabled(),
+                include_tombstoned=True,
             ),
             _key_holder(input, input.tags, ch),
         )
@@ -575,6 +583,8 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
         labels.held_to_width(stored, replaced)
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
+    if head is not None and is_sweep_tombstone(head):
+        blacklist_guard.read_again()
     return _KeyReads(_cfg_task, head, holder, pair, stored)
 
 
@@ -861,9 +871,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "memory_key": input.memory_key,
         "memory_type": input.memory_type,
         "value": serialized_value,
-        # CH JSON type rejects primitives; populate value_json only for
-        # dict-shaped values, primitives stay in `value`.
-        "value_json": (serialized_value if isinstance(input.value, dict) else "{}"),
+        "value_json": json_column(input.value, serialized_value),
         "confidence": input.confidence,
         "source_trace": source_trace,
         "actor": writer_actor,
@@ -1008,13 +1016,11 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
     reads the namespace's rules once: what its guard or its review step reads, its commit
     check takes (`review_policy.known`).
 
-    Under the Postgres authority a write whose key's head changed before its commit
-    starts over (HeadMoved), reusing its vectors, at most LOOM_PG_ADMISSION_ROUNDS
-    times."""
-    if not pg.enabled():
-        with review_policy.known():
-            return await _memory_set_once(input)
-    embedder = ReusedVectors(get_embedder())
+    A write whose key's head changed before its commit starts over (HeadMoved), reusing its
+    vectors, at most LOOM_PG_ADMISSION_ROUNDS times: under the Postgres authority for any
+    change, on ClickHouse for a blacklist sweep's deletion, which the patterns the write
+    was checked against may predate."""
+    embedder = ReusedVectors(get_embedder)
     spent = blacklist_guard.regex_work_spent()
     for _ in range(settings.pg_admission_rounds):
         blacklist_guard.rewind_regex_work(spent)

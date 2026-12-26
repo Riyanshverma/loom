@@ -172,8 +172,11 @@ describe("FindingConfirm", () => {
     decided = true;
     let release = () => {};
     held = new Promise((resolve) => (release = resolve));
+    const reads = sent("/v1/knowledge.get").length;
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Confirm" }));
-    await vi.waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
+    await vi.waitFor(() => expect(sent("/v1/knowledge.get")).toHaveLength(reads + 1));
+    // The row shown stays while the read after the confirm runs.
+    expect(screen.getByRole("listitem")).toHaveTextContent("Lead");
     const twoSteps = screen.getByRole("radio", { name: "2 steps" });
     await user.click(twoSteps);
     release();

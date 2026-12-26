@@ -134,7 +134,8 @@ class Obedient:
         self.sent = [
             r for m in messages if m["role"] == "tool" for r in m.get("search_results", ())
         ]
-        turn.sent = turn.usage_complete = True
+        turn.mark_sent()
+        turn.usage_complete = True
         turn.usage, turn.stop = Usage(100, 1), "tool_calls"
         arguments = json.dumps(self.inject["arguments"])
         turn.calls = [model.ToolCall("injected", self.inject["tool"], arguments)]

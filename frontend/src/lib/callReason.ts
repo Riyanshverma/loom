@@ -183,6 +183,7 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.register_ontology": "admin",
   "namespace.confirm_ontology": "admin",
   "namespace.set_inherited_ontology": "admin",
+  "namespace.apply_ontology": "admin",
   "namespace.register_category": "writer",
   // Settings → Structure's Entity identity panel, the Graph view's Identity section and the
   // memory drawer's entity chip: anyone who reads the namespace reads identity, and a

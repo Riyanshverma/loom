@@ -319,7 +319,8 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, effort, namespaces, audience, live, signal, readTimeoutMs })` asks the
+historyBudgetChars, effort, namespaces, audience, live, citationRetry, requireQuotes,
+signal, readTimeoutMs })` asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
 yields `{ type: "text", text }` for each piece of the answer, then one
 `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -331,7 +332,9 @@ a discussion `discussion` (`chat` or `meeting`) and its `topic`, such as a chann
 its store names one, both empty otherwise; and for a `live` citation the call it
 verified against: `operation`, `operationTitle`, `parameterDigest`, `fetchedAt` and
 `rowCount` ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server), and `decision`, a `CitationDecision` for a citation of a decision
+server), the `quote` a doc, memory or live citation ends with
+([quotes](../architecture/assistant.md#quotes)), and `decision`, a `CitationDecision`
+for a citation of a decision
 ([decision citations](../architecture/assistant.md#decision-citations); null for any
 other citation and from an older server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
@@ -385,16 +388,26 @@ the charts it declared over the rows of its own queries (`AssistantChart`: `titl
 spec whose inline values are the rows it plots), read from its `loom.chart` events, and
 `chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
 [charts](../architecture/assistant.md#charts); `[]` from an older server);
-`charts: false`, sent in the `loom` object, offers the answer no chart. The live
-`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
-server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
-its typed error before any text; an `error` event after the answer began throws the same
-way. An answer that began is never resent, nor one refused with a 429; a 401 with a
-token provider, which comes before the answer starts, is sent once more with a fresh
-token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
-silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
-`signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
-answer.
+`charts: false`, sent in the `loom` object, offers the answer no chart. `screenWithheld`
+says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
+withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
+with no text, citation or chart; `''` when it did not, and from an older server.
+`citationRetry: true` gives a citation or name that fails its check one correction turn
+([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
+server runs only when asked, and its `loom.text_retry` event yields
+`{ type: "textRetry" }`: the text yielded so far is void, and the answer's `text` holds
+only the text after the last one. `requireQuotes: true` refuses an answer whose doc,
+memory or live citation carries no verified quote; an answer from a server that did not
+apply it, one with such a citation without a quote, throws `NotAppliedError`. Both are
+sent in the body's `loom` object when true. The live `loom.step` events, `loom.text_done`
+and any other `loom.*` event, such as one a newer server sends, are skipped, and
+`loom.done` is read into `completion`. A refusal throws its typed error before any text;
+an `error` event after the answer began throws the same way. An answer that began is
+never resent, nor one refused with a 429; a 401 with a token provider, which comes before
+the answer starts, is sent once more with a fresh token. `readTimeoutMs` (300,000) bounds
+the request and then each read, as an answer is silent while a tool call runs: past it
+the stream throws `TimeoutError`. An abort through `signal` closes the answer on the
+server too. `loom.assistant.ask` is the op: one whole answer.
 
 `loom.assistant.feedback(runId, label, { note, org })` labels one answer's run through
 `assistant.feedback.submit`, in `org` or else the token's org: `label` (`AnswerLabel`) is
@@ -808,12 +821,17 @@ own class answers (`detail` stays what the server sent):
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
 - a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
-  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
-  is `dependency` and retryable when it carries a wait (`retryAfterS` above 0): run the
-  session again after it. With no wait it is not retryable, and has the category the item
-  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
-  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
-  `internal` here;
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes))
+  has the class the server gave the `put_batch` entry that failed, its `category` and
+  `retryable`. With none, from a server that does not send them, as during a rolling
+  upgrade, or for an error the session raised itself, an error that carries a wait
+  (`retryAfterS` above 0) is `dependency` and retryable: run the session again after it.
+  With no wait, `EMPTY_LISTING` (the session named no document) and `PUSH_TURN_EXPIRED`
+  (the session has to be split) are `input`, `PUSH_NOT_DUE` (the source waits for a
+  person) is `configuration`, and `CLAIM_LOST` and `PUSH_FAILED` are `dependency` and
+  retryable: a session run again finds the answered documents stored. An entry the server
+  failed with `CLAIM_LOST` reads the same, whatever class it carries. Any other code is
+  not retryable, and has the category the item above gives it, or `internal`;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable

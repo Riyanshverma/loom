@@ -46,7 +46,7 @@ from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_working_memory import WorkingMemoryAppendInput
 from server.memory.app import labels, run_reads, write
 from server.memory.domain import okf_bundle as okf
-from server.memory.domain.labels import Claims, Pair, principal_of
+from server.memory.domain.labels import Claims, Pair, Refusal, principal_of
 from server.memory.domain.run_reads import (
     PARENT,
     PARENT_CHAIN_MAX,
@@ -589,6 +589,16 @@ async def test_a_label_holds_as_many_namespaces_as_the_setting_allows(
         await _label()
     assert (e.value.extra["cause"], e.value.extra["limit"]) == ("width", 3)
     assert e.value.extra["namespaces"] == ["r1", "r2", "r3", "r4"]
+
+
+@pytest.mark.parametrize("reason", ["derivation_required", "derivation_pending"])
+def test_a_derivation_refusal_is_never_answered_as_a_label_too_wide(reason: Any) -> None:
+    """Fails when a path that answers the rules' refusals by `_refused` alone (a copy's)
+    would answer a derivation refusal 422 `label_too_wide`, with a width message."""
+    with pytest.raises(AssertionError):
+        labels._refused(Refusal(reason, ("r1",)), 3)
+    wide = labels._refused(Refusal("label_too_wide", ("r1", "r2"), cause="width"), 1)
+    assert isinstance(wide, LabelTooWideError) and wide.extra["limit"] == 1
 
 
 async def test_a_refusal_names_at_most_as_many_namespaces_as_a_label_may(world: World) -> None:

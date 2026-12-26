@@ -194,6 +194,12 @@ class RequestWork:
     # wrote under the bot rule from the ledger.
     writer_rule: str = ""
     writer_kind: str = ""
+    # The outbound screen the request ran (`note_screen`): its verdict (`pass`, `redact`,
+    # `block` or `unavailable`), its spans as `<kind>:<count>` comma-joined, and the
+    # revision of the term list it ran under; '' when none ran. Never the text or a term.
+    screen_verdict: str = ""
+    screen_spans: str = ""
+    screen_revision: str = ""
     # The reply budget the call ran under, in characters, None for none; and its cut as
     # `<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when it left out
     # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
@@ -810,6 +816,14 @@ def note_writer(rule: str, kind: str) -> None:
         bag.writer_rule, bag.writer_kind = rule, kind
 
 
+def note_screen(verdict: str, spans: str, revision: str) -> None:
+    """Note the outbound screen the call ran, for its ledger row: its verdict, its span
+    kinds with their counts and its term list's revision; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.screen_verdict, bag.screen_spans, bag.screen_revision = verdict, spans, revision
+
+
 def note_idempotent_replay(outcome: str) -> None:
     """Note how the call's idempotency key answered it, for its ledger row."""
     bag = _current.get()
@@ -1360,6 +1374,7 @@ __all__ = [
     "note_pg_wait",
     "note_row_namespace",
     "note_schema_skipped",
+    "note_screen",
     "note_served_hits",
     "note_share_held",
     "note_share_wait",

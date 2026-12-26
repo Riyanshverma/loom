@@ -22,8 +22,8 @@ explicit.
 `refuses_retirement` and `refuses_cross_key_retirement` are the predicates every
 automatic retirement re-reads its row with. `refuses_retirement` also keeps a
 definition's namespace-wide row, and `refuses_cross_key_retirement` any row judged alone
-(`memory_types.judged_alone`): a definition, requirement, hypothesis or experiment, whose
-key is its identity.
+(`memory_types.judged_alone`): a definition, requirement, hypothesis, experiment or proven
+query, whose key is its identity.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """loom.answer_feedback as the store writes it: every column a row builder sets is in the
-table, no builder sets the stamps the column defaults give, each required column is set,
-the sort key replaces one labeler's label per run, and the run's answer row is read as a
-sequential decision read."""
+table, each builder sets every column its kind holds, the answer and label rows leave the
+stamps to the column defaults, each required column is set, the sort key replaces one
+labeler's label per run, and the run's answer row is read as a sequential decision read."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.assistant.app import answer_judge
 from server.assistant.domain.feedback import AnswerRecord, CitedItem, FinishedAnswer
 from server.assistant.store import feedback as feedback_store
 from server.core import ch
@@ -80,6 +81,63 @@ def test_each_row_sets_only_columns_of_the_table_and_never_the_stamps() -> None:
         assert feedback_store.REQUIRED <= set(row)
         assert not {"ts", "version"} & set(row)
     assert {"ts", "version"} <= COLUMNS
+
+
+# The columns a kind never holds: every version of its row keeps their default.
+_NOT_HELD = {
+    "answer": {"criteria"},
+    "label": {"criteria"},
+    "judge": {"note", "citations", "audience", "closed_at"},
+}
+
+
+def _judge_row() -> dict[str, object]:
+    item = answer_judge.QueuedAnswer(
+        org="acme",
+        namespace="support",
+        namespaces_read=("support", "policies"),
+        carried=frozenset(),
+        run_id=ANSWER.run_id,
+        answered_at=datetime(2026, 3, 1),
+        answer_sha256="a" * 64,
+        user_id="ada@example.com",
+        question="",
+        answer="",
+        evidence=(),
+    )
+    return answer_judge._judge_row(
+        item,
+        "correct",
+        {"grounded": "pass"},
+        stored={"ts": datetime(2026, 3, 1), "retention_days": 90},
+        judge="f" * 16,
+    )
+
+
+def test_each_row_sets_every_column_its_kind_holds() -> None:
+    """Fails when a builder leaves out a column its kind holds: the table keeps the newest
+    version of a row whole, so a column left out would take its default over the value an
+    earlier version stored. A judge row sets `ts`, the answer row's, so it is erased with
+    the answer."""
+    answer, label = _rows()
+    assert set(answer) == COLUMNS - {"ts", "version"} - _NOT_HELD["answer"]
+    assert set(label) == COLUMNS - {"ts", "version"} - _NOT_HELD["label"]
+    assert set(_judge_row()) == COLUMNS - {"version"} - _NOT_HELD["judge"]
+
+
+async def test_a_close_copies_every_column_of_the_label_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close writes `closed_row` of the row `label_of` returned: the label read selects
+    every column and hands the row on whole, so the copy keeps the label's `ts` and
+    replaces it at the next version."""
+    stored = {**dict.fromkeys(COLUMNS, ""), "kind": "label", "version": 7}
+    RecordingCH().on("FROM loom.answer_feedback", [stored]).install(monkeypatch)
+    assert feedback_store._LABEL_OF_SQL.lstrip().startswith("SELECT *\n")
+    row = await feedback_store.label_of("acme", ANSWER.run_id, "bo@example.com", retention=90)
+    assert row == stored
+    closed = feedback_store.closed_row(row)
+    assert set(closed) == COLUMNS and closed["version"] == 8
 
 
 def test_the_table_replaces_one_label_per_labeler_and_run_and_expires_by_the_row() -> None:

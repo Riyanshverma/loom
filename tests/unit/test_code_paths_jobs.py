@@ -13,10 +13,10 @@ import asyncio
 import contextlib
 import hashlib
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -108,62 +108,110 @@ def test_every_write_goes_under_the_lease_and_no_read_does(
     assert leases == 3  # a lease of its own for each write
 
 
-def _handed_client(tree: ast.Module) -> set[tuple[str, str]]:
-    """(module, function) of each function a store module passes its client to: a call
-    that names `self._ch` as an argument calls a function it imports."""
+def _callee(func: ast.expr, tree: ast.Module, module: str) -> tuple[str, str]:
+    """(module, function) a call in `module` names: a function the module imports, a
+    function of a module it imports (`class_index.write_rows`) or one of its own."""
     imported = {
-        alias.asname or alias.name: node.module
+        alias.asname or alias.name: f"{node.module}.{alias.name}"
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom) and node.module
         for alias in node.names
     }
-    handed: set[tuple[str, str]] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        args = [*node.args, *(keyword.value for keyword in node.keywords)]
-        if "self._ch" in {ast.unparse(arg) for arg in args}:
-            name = node.func.id if isinstance(node.func, ast.Name) else ast.unparse(node.func)
-            assert name in imported, f"the store passes its client to {name}"
-            handed.add((imported[name], name))
-    return handed
+    if isinstance(func, ast.Name):
+        target = imported.get(func.id, f"{module}.{func.id}")
+    else:
+        owner = func.value if isinstance(func, ast.Attribute) else None
+        assert isinstance(owner, ast.Name) and owner.id in imported, (
+            f"{module} passes its client to {ast.unparse(func)}"
+        )
+        target = f"{imported[owner.id]}.{func.attr}"
+    path, name = target.rsplit(".", 1)
+    return path, name
 
 
-def _client_calls(module: str, function: str) -> set[str]:
-    """The methods `function` of `module` calls on the client it takes first."""
-    path = ROOT / (module.replace(".", "/") + ".py")
-    tree = ast.parse(path.read_text())
-    (node,) = [
+def _handed_to(call: ast.Call, is_client: Callable[[ast.expr], bool]) -> list[int | str]:
+    """The positions and the keywords at which a call passes the client. A client after a
+    splat has no position the test can name, so the call fails the test."""
+    positions = [i for i, arg in enumerate(call.args) if is_client(arg)]
+    before = call.args[: max(positions, default=0)]
+    assert not any(isinstance(arg, ast.Starred) for arg in before), ast.unparse(call)
+    return positions + [
+        keyword.arg for keyword in call.keywords if keyword.arg and is_client(keyword.value)
+    ]
+
+
+def _handed_client(tree: ast.Module, module: str) -> set[tuple[str, str, int | str]]:
+    """(module, function, argument) of each function a store module passes its client to,
+    the argument its position or keyword."""
+    return {
+        (*_callee(node.func, tree, module), argument)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        for argument in _handed_to(node, lambda arg: ast.unparse(arg) == "self._ch")
+    }
+
+
+def _client_calls(module: str, function: str, argument: int | str) -> set[str]:
+    """The methods `function` of `module` calls on the client it takes as `argument` (a
+    position or a keyword), under its own name or one it assigns it to (`client = ch or
+    _default_client()`), and the ones each function it passes the client on to calls."""
+    tree = ast.parse((ROOT / (module.replace(".", "/") + ".py")).read_text())
+    defs = [
         n
         for n in tree.body
         if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
     ]
-    client = node.args.args[0].arg
-    calls = [
+    assert len(defs) == 1, f"{module} defines no function {function}"
+    args = defs[0].args
+    positional = [*args.posonlyargs, *args.args]
+    names = {positional[argument].arg if isinstance(argument, int) else argument}
+    assert names <= {a.arg for a in [*positional, *args.kwonlyargs]}, (module, function)
+
+    def is_client(expr: ast.expr) -> bool:
+        if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or):
+            expr = expr.values[0]  # `ch or _default_client()`
+        return isinstance(expr, ast.Name) and expr.id in names
+
+    nodes = list(ast.walk(defs[0]))
+    aliases = [
         n
-        for n in ast.walk(node)
-        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == client
+        for n in nodes
+        if isinstance(n, ast.Assign)
+        and len(n.targets) == 1
+        and isinstance(n.targets[0], ast.Name)
+        and is_client(n.value)
     ]
-    uses = [n for n in ast.walk(node) if isinstance(n, ast.Name) and n.id == client]
-    # a use that is not a method call passes the client on, which this test cannot follow
-    assert len(uses) == len(calls), f"{module}.{function} passes its client on"
-    return {n.attr for n in calls}
+    names |= {cast(ast.Name, n.targets[0]).id for n in aliases}
+    calls = [n for n in nodes if isinstance(n, ast.Attribute) and is_client(n.value)]
+    called = {n.attr for n in calls}
+    passed = [(n, a) for n in nodes if isinstance(n, ast.Call) for a in _handed_to(n, is_client)]
+    for call, handed in passed:
+        called |= _client_calls(*_callee(call.func, tree, module), handed)
+    loads = [n for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+    uses = [n for n in loads if n.id in names]
+    # any other use passes the client on in a way this test cannot follow
+    assert len(uses) == len(aliases) + len(calls) + len(passed), (
+        f"{module}.{function} passes its client on"
+    )
+    return called
 
 
 def test_the_leased_client_serves_every_client_method_the_code_store_calls() -> None:
     """The leased client serves the methods it names and no other: a store method that
     called another one would fail rather than write past the lease. Every client method
     the code store calls is one it serves, and so is every one the functions it passes
-    its client to call on it."""
+    its client to call on it, and the functions they pass it on to."""
     called: set[str] = set()
-    handed: set[tuple[str, str]] = set()
+    handed: set[tuple[str, str, int | str]] = set()
     for path in (ROOT / "server/code/store").rglob("*.py"):
         text = path.read_text()
+        module = path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
         called |= set(re.findall(r"\._ch\.(\w+)", text))
-        handed |= _handed_client(ast.parse(text))
-    assert {"next_version", "query_all_sliced"} <= {name for _, name in handed}
-    for module, function in handed:
-        called |= _client_calls(module, function)
+        handed |= _handed_client(ast.parse(text), module)
+    names = {name for _, name, _ in handed}
+    assert {"next_version", "query_all_sliced", "write_rows", "nearest"} <= names
+    for module, function, argument in handed:
+        called |= _client_calls(module, function, argument)
     served = {"query_one", "query_all", "insert", "execute"}
     assert called and called <= served, called - served
     leased = pg_paths_jobs._LeasedWrites(object(), contextlib.nullcontext)

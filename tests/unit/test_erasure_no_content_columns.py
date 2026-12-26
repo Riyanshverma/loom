@@ -71,6 +71,10 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.policy_decisions": {"detail": "rule ids and error codes, no memory text"},
     "loom.qa_link_candidates": {"bm25_body": "titles of the public tracker record"},
     "loom.revoked_tokens": {"reason": "why a token was revoked"},
+    "loom.stored_advice": {
+        "body": "context.pack's advice as JSON: counts, shares, flags and the server's own "
+        "codes and texts (`namespace_health._compute`, `mentor._compute`)"
+    },
     "loom.security_canaries": {
         "detail": "a status code and a bounded refusal code (`security_canary.detail`), or a "
         "fixed word for why a check did not run, naming a canary namespace found taken"

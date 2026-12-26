@@ -162,8 +162,8 @@ def disputes_nothing(row: Any) -> bool:
 
 def reads_no_peer(row: Any) -> bool:
     """Whether the conflict check of a row about to be written is clear without reading a
-    peer: the row is judged alone (a definition, requirement, hypothesis or experiment), or
-    past its end (`row_ended`)."""
+    peer: the row is judged alone (a definition, requirement, hypothesis, experiment or
+    proven query), or past its end (`row_ended`)."""
     return judged_alone(row) or row_ended(row)
 
 

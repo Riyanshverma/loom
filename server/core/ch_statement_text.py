@@ -16,29 +16,35 @@ _DIGEST_HEAD_CHARS = 200
 _DIGEST_WS = re.compile(r"\s+")
 # Quoted strings, then numbers (a vector literal is thousands of them): the
 # shape of a statement is what remains once its literals are masked.
-_DIGEST_LITERALS = re.compile(r"'(?:[^'\\]|\\.)*'|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
+_STRING = r"'(?:[^'\\]|\\.)*'"
+_DIGEST_LITERALS = re.compile(_STRING + r"|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
+# A `--` comment, or a quoted string kept as it is, so a `--` inside one starts no
+# comment. An apostrophe in a comment would otherwise open a literal that runs into the
+# rest of the statement, and two statements that differ there would share a shape.
+_COMMENTS = re.compile(f"({_STRING})" + r"|--[^\n]*")
 
 
 def _flat(sql: str) -> str:
     return _DIGEST_WS.sub(" ", str(sql or "")).strip()
 
 
-def _shape(flat: str) -> str:
-    return "sql:" + hashlib.sha1(_DIGEST_LITERALS.sub("?", flat).encode("utf-8")).hexdigest()[:12]
+def masked_statement(sql: str) -> str:
+    """The statement without its `--` comments, whitespace collapsed, with string and
+    numeric literals masked: the text its shape hashes."""
+    bare = _COMMENTS.sub(lambda m: m.group(1) or "", str(sql or ""))
+    return _DIGEST_LITERALS.sub("?", _flat(bare))
 
 
 def statement_shape(sql: str) -> str:
-    """`sql:<shape12>`: a 12-hex sha1 of the statement with string and
-    numeric literals masked, so it holds none of them. Two searches with
-    different query vectors share a shape; two statements that differ in
-    their SELECT list or joins do not."""
-    return _shape(_flat(sql))
+    """`sql:<shape12>`: a 12-hex sha1 of `masked_statement(sql)`, so it holds no
+    literal. Two searches with different query vectors share a shape; two
+    statements that differ in their SELECT list or joins do not."""
+    return "sql:" + hashlib.sha1(masked_statement(sql).encode("utf-8")).hexdigest()[:12]
 
 
 def statement_digest(sql: str) -> str:
     """`statement_shape(sql)` then the first 200 characters, whitespace collapsed."""
-    flat = _flat(sql)
-    return f"{_shape(flat)} {flat[:_DIGEST_HEAD_CHARS]}"
+    return f"{statement_shape(sql)} {_flat(sql)[:_DIGEST_HEAD_CHARS]}"
 
 
 def capture_statement(sql: str, path: str) -> None:
@@ -53,4 +59,4 @@ def capture_statement(sql: str, path: str) -> None:
         log.debug("statement capture skipped: %s", exc)
 
 
-__all__ = ["capture_statement", "statement_digest", "statement_shape"]
+__all__ = ["capture_statement", "masked_statement", "statement_digest", "statement_shape"]

@@ -1,6 +1,7 @@
-"""`loom review`: list the meeting and Slack decisions that wait for a person, read a
-decision with the quote it was mined from, its confirmation and its review history, and
-confirm, edit or mark it wrong, or withdraw your confirmation or mark.
+"""`loom review`: list the decisions of meetings and chat, email and issue threads that
+wait for a person, read a decision with the quote it was mined from, its confirmation and
+its review history, and confirm, edit or mark it wrong, or withdraw your confirmation or
+mark.
 
   loom review list --namespace eng --mine
   loom review list --namespace eng --origin meeting --all-dates
@@ -21,7 +22,7 @@ memory_id, the confirmation state, the origin, the item's title and date, the sp
 with where in the recording, and the open check flags; an empty field prints `-`, and so
 do a sensitive decision's check flags. The second, indented, holds the outcome, or for a
 sensitive decision the `show` command that reads it. `--mine` keeps the meetings and
-Slack conversations you took part in; `--window-days D` (default 30) bounds the item's
+threads you took part in; `--window-days D` (default 30) bounds the item's
 date and `--all-dates` lists every date; `--source-uri` keeps one meeting or
 conversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark
 stands instead, newest mark first, at every date. The content_sha256 a confirm names is
@@ -43,12 +44,12 @@ a review is closed to you, why. `--json` prints the server's answer.
 Without --apply nothing is sent: the command prints the operation's arguments. At a
 terminal you may leave the hash out: the command reads the decision, prints it with its
 full content_sha256 and asks before it sends that hash. Off a terminal a hash is
-required. A confirm of a meeting or Slack decision says the conversation decided it, as
-written; it does not say you agree. A confirm of a document or recorded decision says it
-is right, as written. `withdraw` undoes your own confirmation; the text stays as it is.
-Writers of the namespace confirm any decision; a person whose verified email is on the
-meeting's attendee list, or among the people of the Slack conversation, confirms with
-read access.
+required. A confirm of a meeting's or a thread's decision says the conversation decided
+it, as written; it does not say you agree. A confirm of a document or recorded decision
+says it is right, as written. `withdraw` undoes your own confirmation; the text stays as
+it is. Writers of the namespace confirm any decision; a person whose verified email is on
+the meeting's attendee list, or among the people of the thread, confirms with read
+access.
 
 `correct` writes the outcome, reasoning or alternatives you give (--alternative once per
 alternative) as the decision's new text and confirms it; its category and scenario stay.
@@ -110,6 +111,8 @@ UNREAD_FIELD = "(could not be read)"
 ORIGIN_WORDS: Mapping[str, str] = {
     "meeting": "From a meeting transcript",
     "chat": "From Slack",
+    "email": "From an email thread",
+    "issue": "From an issue thread",
     "document": "From a document",
     "recorded": "Recorded",
 }
@@ -141,14 +144,18 @@ HISTORY_UNREAD = "The review history could not be read."
 _UNREAD_NOTES = ("decision_trust: review_records_unread", "decision_trust: review_records_over_cap")
 # What `list` prints for an empty page, by --origin; with --mine, for the caller's items.
 EMPTY: Mapping[str, str] = {
-    "": "No meeting or Slack decisions wait for review.",
+    "": "No decisions of meetings or threads wait for review.",
     "meeting": "No meeting decisions wait for review.",
     "chat": "No Slack decisions wait for review.",
+    "email": "No email decisions wait for review.",
+    "issue": "No issue decisions wait for review.",
 }
 EMPTY_MINE: Mapping[str, str] = {
     "": "Nothing from conversations you were in.",
     "meeting": "Nothing from meetings you attended.",
     "chat": "Nothing from Slack conversations you were in.",
+    "email": "Nothing from email threads you were in.",
+    "issue": "Nothing from issue threads you were in.",
 }
 NONE_MARKED = "No decision is marked wrong."
 # A sensitive decision's second line: the list leaves its text out, and `show` reads it.
@@ -166,8 +173,8 @@ _EMPTY_FIELD = "-"
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "review",
-        help="list the meeting and chat decisions that wait for a person, read one with its"
-        " quote, and confirm, edit or mark it wrong, or withdraw your confirmation or mark",
+        help="list the decisions of meetings and threads that wait for a person, read one with"
+        " its quote, and confirm, edit or mark it wrong, or withdraw your confirmation or mark",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -248,12 +255,14 @@ def add_parser(sub: Any) -> None:
 def _add_list(actions: Any) -> None:
     ls = actions.add_parser(
         "list",
-        help="list the meeting and Slack decisions that wait for a person, newest first",
+        help="list the decisions of meetings and threads that wait for a person, newest first",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ls.add_argument("--namespace", help="the namespace (default: the token's)")
-    ls.add_argument("--origin", choices=("meeting", "chat"), help="only meetings or only Slack")
+    ls.add_argument(
+        "--origin", choices=("meeting", "chat", "email", "issue"), help="only one kind of item"
+    )
     ls.add_argument("--source", default="", metavar="NAME", help="only one source's items")
     ls.add_argument(
         "--source-uri", default="", metavar="URI", help="only one meeting or conversation"

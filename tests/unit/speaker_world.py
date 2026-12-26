@@ -983,9 +983,10 @@ class World:
                 w.kept_changes.append(("scrub", key, {r: list(v) for r, v in scrub.items()}))
             return w.stamp_left
 
-        async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> None:
+        async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> int:
             if ids:
                 w.kept_changes.append(("proposals", key, list(ids)))
+            return 0
 
         async def clear_people(org: str, key: MemoryKey, person_keys: Any) -> int:
             w.kept_changes.append(("clear", key, sorted(person_keys)))
@@ -1136,6 +1137,8 @@ class World:
         async def record_waits(*a: Any, **kw: Any) -> None:
             w.calls.append("waits")
             w.waits.append({"namespace": a[1], "scope_type": a[3], "docs": a[4], **kw})
+            # A row for every address given, as the store keeps one.
+            w.rows(list(a[4]), kw.get("suppression_entry", ""))
             for uri, keys in (kw.get("decision_keys") or {}).items():
                 [row] = w.rows([uri], kw["suppression_entry"])
                 row["decision_keys"] = sorted({*row["decision_keys"], *keys})

@@ -1,0 +1,204 @@
+{
+  "statements": [
+    {
+      "speaker": "Ben Okafor",
+      "text": "Someone should look at the flaky export job."
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "Maybe Dana will pick up the cache work next sprint."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "We could move the queue to the new cluster."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "It would be nice if the dashboard loaded faster."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "Should we drop the old endpoint?"
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "Will Ana take the migration?"
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "I might have time for the runbook later."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "Hopefully the vendor fixes the bug before Friday."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "The release will go out when the tests pass."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "It will be done by the end of the month."
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "We will see how the load test goes."
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "They will sort out the billing export."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "The team will decide next week."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "I will not take the cutover this time."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "Ana will never agree to a second database."
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "If I get the access, I will look at the logs."
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "Unless the budget changes, nobody owns the rewrite."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "Perhaps Priya will write the design note."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "Probably Ben will want to review it first."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "I'd try to get the patch in, but no promises."
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "Could Dana own the incident review?"
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "Who owns the ingestion service now?"
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "The rollout plan looks good to me."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "Thanks everyone, that was a useful discussion."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "Let's revisit the retry budget in two weeks."
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "The cleanup is not assigned to Priya."
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "Anyone could pick this up if they have spare cycles."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "Somebody will need to update the docs eventually."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "I hope to get to the alert tuning soon."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "It is likely Ben will be out next week."
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "Whether Ana will lead the project is still open."
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "We agreed the cache needs a size limit."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "The new limit applies from Monday."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "Last quarter Priya owned the billing export."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "The service owns its own schema."
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "Dana will no longer own the rollout."
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "This will break the old clients."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "Our team will grow next year."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "You will need admin access for that."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "He will probably say no."
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "She will likely ask for numbers first."
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "Everyone will get the new laptops in March."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "The migration is assigned to whoever is on call."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "I should write that down somewhere."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "Trying to get Quinn to own the alerts was hard."
+    },
+    {
+      "speaker": "Ben Okafor",
+      "text": "Maybe I'll take a look after lunch."
+    },
+    {
+      "speaker": "Ana Ruiz",
+      "text": "If the vendor ships the fix, Priya will own the upgrade."
+    },
+    {
+      "speaker": "Quinn Ito",
+      "text": "Our customers will notice the latency."
+    },
+    {
+      "speaker": "Dana Smith",
+      "text": "I'll take the alerts, unless Ben wants them."
+    },
+    {
+      "speaker": "Priya Rao",
+      "text": "Do you think Ben will own the follow-up?"
+    }
+  ]
+}

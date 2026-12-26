@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom.file_catalog import FileCatalog, catalog_request, from_files
 from loom.file_selection import (
     FileSelection,
     definition_request,
@@ -29,6 +30,7 @@ from loom.file_selection import (
     preview_request,
     shortlist,
 )
+from loom.file_sources import SourceCatalog
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
@@ -139,13 +141,46 @@ class CodeClient:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.search", body)
 
-    async def file_selection(self, query: str, *, namespace: str) -> FileSelection:
+    async def file_catalog(
+        self,
+        *,
+        namespace: str,
+        path_prefix: str = "",
+        extension: str = "",
+        include_links: bool = False,
+    ) -> FileCatalog | None:
+        """Fetch declaration owners once for repeated questions about a small repository.
+
+        Restrict suggestions to one directory (for example, src/) or extension (.go).
+        With `include_links`, ask for observed calls and base types between files.
+        Returns None for an incomplete or stale listing. Use file_selection for a
+        single question or whenever the catalog has no clear suggestion.
+        """
+        org = self._agent.org
+        request = catalog_request(org, namespace, path_prefix, extension)
+        if include_links:
+            request["include_links"] = True
+        reply = await self._agent.transport.post("/v1/code.files", request)
+        return from_files(
+            org,
+            namespace,
+            reply,
+            path_prefix=path_prefix,
+            extension=extension,
+            include_links=include_links,
+        )
+
+    async def file_selection(
+        self, query: str, *, namespace: str, sources: SourceCatalog | None = None
+    ) -> FileSelection:
         """Locate an implementation in one code namespace, without text generation.
 
         An identifier can resolve directly to an indexed definition. For a miss,
         ambiguity or a question, inspect the returned search preview before
         selecting files. For quick triage, shortlist suggests files where the
         query and rank agree. A suggestion can miss other relevant files.
+        Pass sources from the same checkout and reader to check for a pair of
+        files when the question describes two stages. The source stays local.
         Keep both replies for their trace IDs. A definition
         is an index location, not verification of the current working tree.
         """
@@ -166,7 +201,10 @@ class CodeClient:
         preview = await self._agent.transport.post(
             "/v1/code.search", {**scope, **preview_request(query)}
         )
-        return FileSelection(None, definition, preview, shortlist(query, namespace, preview))
+        paths = shortlist(query, namespace, preview)
+        if not paths and sources is not None:
+            paths = sources._preview_pair(query, scope["org"], namespace, preview)
+        return FileSelection(None, definition, preview, paths)
 
     async def pointer_block(
         self,
@@ -306,6 +344,8 @@ class CodeClient:
         stem: str = "",
         path_prefix: str = "",
         limit: int = 50,
+        include_declarations: bool = False,
+        include_links: bool = False,
     ) -> dict[str, Any]:
         """Indexed files by NAME: an rg-style glob, a
         basename stem (exact or leading prefix: `05138_with_fill` finds
@@ -314,13 +354,21 @@ class CodeClient:
         indexed_commit, reference (a test's indexed expected-output file or
         None)}], exact stem matches first, `total` before
         `limit`. grep matches content, not paths; this answers "does test
-        NNNNN exist, and where"."""
+        NNNNN exist, and where".
+        With `include_declarations`, each file can carry a `declarations` list of
+        indexed callables and types. A truncated, oversized or unverified listing
+        omits the field on every file. Add `include_links` to request cross-file
+        calls and inheritance alongside declarations."""
         body: dict[str, Any] = {
             "glob": glob,
             "stem": stem,
             "path_prefix": path_prefix,
             "limit": limit,
         }
+        if include_declarations:
+            body["include_declarations"] = True
+        if include_links:
+            body["include_links"] = True
         return await self._agent.transport.post("/v1/code.files", body)
 
     async def enclosing(

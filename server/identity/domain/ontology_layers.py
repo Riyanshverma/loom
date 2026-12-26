@@ -173,19 +173,20 @@ class Terms:
     def memory_fact_defs(self) -> list[RelationDef]:
         """The relations memory facts read (`relation_map.build`), and the pending ones,
         whose spellings a write keeps free (`relation_map.spelling_claims`), as the index
-        serves them (`relations.inherited`): the namespace's own but its derived rules,
-        whose names compute links at read, and a seed relation's row only while memory
-        facts use it and it applies, or as a pending copy."""
-        return [
-            relations.inherited(t.relation)
-            for t in self.by_key.values()
-            if t.row is not None
-            and t.relation is not None
-            and not t.relation.derived
-            and (
-                t.origin == "namespace" or t.status == "pending" or t.memory_facts and not t.hidden
-            )
-        ]
+        serves them (`memory_fact_def`)."""
+        return [d for t in self.by_key.values() if (d := memory_fact_def(t)) is not None]
+
+
+def memory_fact_def(t: Term) -> RelationDef | None:
+    """The term's relation as `Terms.memory_fact_defs` lists it, as the index serves it
+    (`relations.inherited`): the namespace's own but its derived rules, whose names compute
+    links at read, and a seed relation's row only while memory facts use it and it applies,
+    or as a pending copy. None for any other term."""
+    if t.row is None or t.relation is None or t.relation.derived:
+        return None
+    if t.origin == "namespace" or t.status == "pending" or (t.memory_facts and not t.hidden):
+        return relations.inherited(t.relation)
+    return None
 
 
 def _seed_term(seed: RelationDef) -> Term:
@@ -404,11 +405,13 @@ class Refused(NamedTuple):
 
 def register_status(stored: str | None, sent: ServedStatus | None) -> str | Refused:
     """The status a register of a seed relation's name stores, from the stored row's
-    status (None for no row) and the status sent (None when left out). A register never
-    changes whether the relation applies or whether memory facts use it: a new row follows
-    the seed's default, a stored one keeps its status, and a status sent that differs from
-    the one the list serves asks for a hide or a show (`inherited_term`). A pending copy
-    the register accepts follows."""
+    status (None for no row) and the status sent (None when left out). A stored row keeps
+    its status, and a status sent that differs from the one the list serves asks for a hide
+    or a show (`inherited_term`). The one status a register changes is a pending copy's,
+    which it accepts: the row then follows the seed and applies. A new row follows the
+    seed's default, or, sent `pending`, is a pending copy: while it is stored the seed
+    relation does not apply in the namespace, so a link under one of its names is refused,
+    until a register accepts the copy or a follow drops it."""
     if stored is None:
         if sent in (None, "accepted"):
             return "follows"

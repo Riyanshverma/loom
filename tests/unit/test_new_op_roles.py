@@ -49,7 +49,7 @@ from server.transport.mcp_op import (
     operator_read,
     person_decision,
 )
-from tests.integration._payloads import unsent
+from tests.integration._payloads import answer_but_ids
 
 ROOT = Path(__file__).resolve().parents[2]
 CENSUS = ROOT / "tests" / "unit" / "new_op_roles.json"
@@ -568,14 +568,23 @@ def test_a_new_op_needs_its_leakage_case_unless_it_only_writes() -> None:
 
 
 def test_an_answer_that_shows_the_row_differs_from_the_missing_row_answer() -> None:
-    """The id-addressed comparison of `tests/integration/test_new_op_roles.py` drops only
-    the fields the caller sent, so a leak shows."""
-    sent = {"erasure_id": "e-real"}
-    missing = httpx.Response(200, json={"found": False, "erasure_id": "e-random", "status": None})
-    echoed = httpx.Response(200, json={"found": False, "erasure_id": "e-real", "status": None})
-    leaked = httpx.Response(200, json={"found": True, "erasure_id": "e-real", "status": "failed"})
-    assert unsent(echoed, sent) == unsent(missing, sent)
-    assert unsent(leaked, sent) != unsent(missing, sent)
+    """The id-addressed comparison of `tests/integration/test_new_op_roles.py` leaves out
+    only the ids the caller sent, as a field or inside a message, so a leak shows."""
+    sent, random = {"erasure_id": "e-real"}, {"erasure_id": "e-random"}
+
+    def shown(status: int, body: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
+        return answer_but_ids(httpx.Response(status, json=body), ids)
+
+    missing = shown(200, {"found": False, "erasure_id": "e-random", "status": None}, random)
+    echoed = {"found": False, "erasure_id": "e-real", "status": None}
+    leaked = {"found": True, "erasure_id": "e-real", "status": "failed"}
+    assert shown(200, echoed, sent) == missing
+    assert shown(200, leaked, sent) != missing
+
+    unknown = shown(404, {"detail": {"message": "no run e-random"}}, random)
+    assert shown(404, {"detail": {"message": "no run e-real"}}, sent) == unknown
+    named = {"detail": {"message": "no run e-real in ns-a"}}
+    assert shown(404, named, sent) != unknown
 
 
 @pytest.mark.parametrize("row", _registered(), ids=_ids(_registered()))

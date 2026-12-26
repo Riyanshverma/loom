@@ -848,6 +848,104 @@ async def test_keep_canonical_refuses_a_duplicate_locked_since_it_was_read(
     assert e.value.status_code == 423
 
 
+def _moved(
+    monkeypatch: pytest.MonkeyPatch, side: str = DUP, *, times: int = 1, **rewritten: Any
+) -> list[str]:
+    """The real delete by id over a `side` of the pair that changes, `times` over, between
+    the head it reads and its insert: the heads read hold `rewritten` from then on. Returns
+    the ids deleted."""
+    from server.memory.store import lifecycle
+
+    pair, deleted = _pair(), []
+    real = lifecycle.tombstone_by_id
+    _fake_store(monkeypatch, pair)
+    moves = 0
+
+    async def cascade(
+        _org: str, ids: list[str], *, skip: Any = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        nonlocal moves
+        head = pair[ids[0]]
+        if skip(head):
+            return []
+        if moves < times:
+            moves += 1
+            pair[side] = head.model_copy(update={"version": head.version + 2, **rewritten})
+            raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+        deleted.append(ids[0])
+        return [memory_change(head, head.version + 2)]
+
+    monkeypatch.setattr("server.memory.store.tombstone_by_id", real)
+    monkeypatch.setattr(lifecycle, "tombstone_cascade_by_ids", cascade)
+    return deleted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rewritten", "answer"),
+    [
+        ({"status": "active", "duplicate_of": "", "value": "another text"}, 404),
+        ({"lock_mode": "no_delete"}, 423),
+        ({"tags": ["touched"]}, 200),
+    ],
+    ids=["rewritten", "locked", "touched"],
+)
+async def test_keep_canonical_judges_a_duplicate_that_moved_before_its_delete_again(
+    monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], answer: int
+) -> None:
+    """Fails when a duplicate rewritten or locked between the read and the delete is
+    answered `duplicate_tombstoned` and announced, or when one that only moved is not
+    deleted."""
+    from server.memory.app import webhooks
+    from server.memory.app.dedup import handle_memory_dedup_resolve
+
+    deleted = _moved(monkeypatch, **rewritten)
+    announced: list[Any] = []
+
+    async def announce(changes: list[Any]) -> None:
+        announced.extend(changes)
+
+    monkeypatch.setattr(webhooks, "announce", announce)
+    if answer == 200:
+        out = await handle_memory_dedup_resolve(_resolve_input("keep_canonical"))
+        assert out.duplicate_tombstoned and deleted == [DUP] and len(announced) == 1
+        return
+    with pytest.raises(HTTPException) as e:
+        await handle_memory_dedup_resolve(_resolve_input("keep_canonical"))
+    assert e.value.status_code == answer and deleted == announced == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rewritten", "times", "gone"),
+    [
+        ({"value": "another text", "content_sha256": "b" * 64}, 1, False),
+        ({"tags": ["touched"]}, 1, True),
+        ({"tags": ["touched"]}, 10**6, False),
+    ],
+    ids=["rewritten", "touched", "touched_at_every_try"],
+)
+async def test_keep_duplicate_deletes_only_the_text_the_pair_was_read_with(
+    monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], times: int, gone: bool
+) -> None:
+    """Fails when a canonical rewritten while the call runs loses its new text, or when one
+    that stays is answered as deleted, or as a 503: with the flag cleared, the request sent
+    again finds no pair."""
+    from server.memory.app import webhooks
+    from server.memory.app.dedup import handle_memory_dedup_resolve
+
+    deleted = _moved(monkeypatch, CANON, times=times, **rewritten)
+    announced: list[Any] = []
+
+    async def announce(changes: list[Any]) -> None:
+        announced.extend(changes)
+
+    monkeypatch.setattr(webhooks, "announce", announce)
+    out = await handle_memory_dedup_resolve(_resolve_input("keep_duplicate"))
+    assert out.canonical_tombstoned is gone
+    assert deleted == ([CANON] if gone else []) and len(announced) == gone
+
+
 @pytest.mark.asyncio
 async def test_keep_duplicate_refuses_a_canonical_locked_since_it_was_read(
     monkeypatch: pytest.MonkeyPatch,

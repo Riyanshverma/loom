@@ -1215,6 +1215,14 @@ _LEFT_BEHIND = (
         "WHERE org IN {orgs:Array(String)})",
         "retention_days > 0",
     ),
+    # The org's outbound screen terms and detector actions, which its admins set again:
+    # counted together, as what its outbound screen leaves behind.
+    (
+        "outbound_screen",
+        "(SELECT org, '' AS namespace, removed FROM loom.content_screen_terms FINAL "
+        "WHERE org IN {orgs:Array(String)})",
+        "removed = 0",
+    ),
     # The addresses a user erasure keeps out of the org's directory, hashed under the org's
     # name; the identity source's turns load its other rows again.
     (

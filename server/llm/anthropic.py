@@ -16,7 +16,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, ClassVar, Final, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
 import httpx
 
@@ -29,6 +29,9 @@ from server.llm._retry import retrying
 from server.llm.billing import Billed, Usage
 from server.llm.client import LLMResult
 from server.llm.json_text import strip_code_fence
+
+if TYPE_CHECKING:
+    from server.observability.genai import ProviderCall
 
 log = logging.getLogger(__name__)
 
@@ -129,6 +132,7 @@ def _usage(data: dict[str, Any], asked_one_hour: bool) -> Usage:
         cache_read=max(0, int(usage.get("cache_read_input_tokens", 0) or 0)),
         cache_write_5m=cache_write_5m,
         cache_write_1h=cache_write_1h,
+        reasoning=_thinking_tokens(data),
     )
 
 
@@ -298,28 +302,23 @@ class AnthropicLLMClient:
         # customer is the caller's to fix, not a provider failure.
         who = await customer.require()
         from server.observability.cost_accumulator import named_price
-        from server.observability.genai import generation_span
+        from server.observability.genai import provider_call
         from server.observability.provider_health import recording
 
-        billed = Billed(named_price(self.provider, self.model))
         system, schema, json_mode = _json_request(system, response_format)
-        # Span covers the WHOLE retry loop, so its duration is the latency the
-        # caller paid; timing a single attempt would under-report it.
-        with generation_span(provider=self.provider, model=self.model) as gen:
-            try:
-                # Retries exhausted or non-retryable: health reports a
-                # configured-but-failing provider. Cancellation is not recorded.
-                with (
-                    unavailable_after_retries(self.provider, self.model),
-                    recording("anthropic:messages"),
-                ):
-                    data = await self._send(
-                        system, user, max_tokens, temperature, schema, who, gen, billed
-                    )
-            finally:
-                # Also when the call fails after a billed reply (a starved reply whose
-                # re-send was refused or ran out of retries): its span carries that spend.
-                billed.record(gen)
+        # The `llm.<stage>` span covers the WHOLE retry loop, so its duration is
+        # the latency the caller paid; each request sent is a span of its own under it.
+        with provider_call(provider=self.provider, model=self.model) as gen:
+            billed = Billed(named_price(self.provider, self.model), gen)
+            # Retries exhausted or non-retryable: health reports a
+            # configured-but-failing provider. Cancellation is not recorded.
+            with (
+                unavailable_after_retries(self.provider, self.model),
+                recording("anthropic:messages"),
+            ):
+                data = await self._send(
+                    system, user, max_tokens, temperature, schema, who, gen, billed
+                )
             text = "".join(
                 str(block.get("text", ""))
                 for block in (data.get("content") or [])
@@ -352,12 +351,13 @@ class AnthropicLLMClient:
         temperature: float | None,
         schema: dict[str, Any] | None,
         who: customer.Customer,
-        gen: Any,
+        gen: ProviderCall,
         billed: Billed,
     ) -> dict[str, Any]:
         """The body of the call's last reply, each reply it reads, retries included, added
         to `billed`. A refusal and a starved reply are re-sent by the rules in
-        server/llm/traits.py."""
+        server/llm/traits.py. Each request goes through `gen.send`, which gives it its own
+        span."""
         from server.settings import settings
 
         client = _http_client()
@@ -367,8 +367,7 @@ class AnthropicLLMClient:
         key = await gateway.bearer(self._api_key, root)  # an outage is the provider's
         async for attempt in retrying(self.provider):
             with attempt:
-                gen.note_attempt()
-                r = await _post(client, self.model, key, payload, who)
+                r = await gen.send(_post(client, self.model, key, payload, who))
                 # Each answer but the last may be re-sent (a refusal rebuilt, a
                 # thinking-starved reply with room): at most traits.MAX_RESENDS per attempt,
                 # of any kind.
@@ -387,14 +386,14 @@ class AnthropicLLMClient:
                         payload = _payload(
                             self.model, system, user, max_tokens, temperature, schema
                         )
-                    r = await _post(client, self.model, key, payload, who)
+                    r = await gen.send(_post(client, self.model, key, payload, who))
                 return self._read(r, payload, billed)
         raise RuntimeError("LLM retry loop exited without result")
 
     def _read(self, r: httpx.Response, payload: dict[str, Any], billed: Billed) -> dict[str, Any]:
         """The body of an answer that is no HTTP error to `payload`. Every reply read is
-        billed and teaches the model's reserve, so it is added to `billed` and noted
-        (`_note`) here."""
+        billed and teaches the model's reserve, so it is added to `billed`, which records it
+        on its request's span, and noted (`_note`) here."""
         _raise_for_status(r, "anthropic:messages")
         data: dict[str, Any] = r.json()
         billed.add(_usage(data, _asked_one_hour(payload)))

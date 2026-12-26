@@ -516,6 +516,12 @@ class AdmissionContendedError(LoomServerError):
         super().__init__(message, retry_after_s=1)
 
 
+class SourceDeletedError(AdmissionContendedError):
+    """503 — on ClickHouse, a copy of a memory deleted since the copy read it (a status mark,
+    a touch, an unpin). Nothing was written; one that reads its heads again finds none
+    there."""
+
+
 class ContendedBeforeCommitError(AdmissionContendedError):
     """503 — a write that stored no version: a `memory.set` that gave up before its
     commit, at its rounds or its verdict deadline, a `memory.set` or `memory.bulk_set`
@@ -3372,18 +3378,23 @@ async def heads_by_keys(
 
 
 async def served_key_heads(
-    org: str, ids: Sequence[KeyInNamespace], *, label: LabelScope, scope: ReadFilters
+    org: str,
+    ids: Sequence[KeyInNamespace],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+    include_tombstoned: bool,
+    include_expired: bool = True,
 ) -> dict[KeyInNamespace, dict[str, Any]]:
-    """The head a read by key judges of each of `ids`, an exact `(agent, user_id,
-    session_id, memory_key)`: of its heads in the namespaces `label` reads (the targets and
-    the shadows it reads, `label_scope.pg_namespaces`) inside `scope`, a deleted one too,
-    the first in `WILDCARD_KEY_ORDER`, as `head_by_key` picks among them. A key with none
-    is absent."""
+    """The first head of each exact key in the readable namespaces and shadows
+    inside `scope`, in `WILDCARD_KEY_ORDER`. History includes deleted heads.
+    Filter deletion and expiry before choosing the head, as `head_by_key` does."""
     ids = [i for i in ids if not pg.unstorable(i)]
     if not ids:
         return {}
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
     where = "c.org = $1 AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (
         "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
         "FROM loom.memory_current c "
@@ -3403,12 +3414,12 @@ async def label_heads_by_identity_keys(
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces` and label
     columns alone, opening no sealed content; with `include_tombstoned` a deleted head
-    too, with its `tombstoned_at`. A key with none is absent."""
+    too, with its `tombstoned_at` and expiry flag. A key with none is absent."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
     tail = (
-        ", row->>'tombstoned_at' AS tombstoned_at " + _EXACT_KEYS
+        f", row->>'tombstoned_at' AS tombstoned_at, {_EXPIRED} AS expired " + _EXACT_KEYS
         if include_tombstoned
         else f" {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL"
     )
@@ -3418,6 +3429,20 @@ async def label_heads_by_identity_keys(
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}
+
+
+async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:
+    """`reads.live_ids_by_identity_keys` from the authority: the memory id of the live head
+    of each exact key, expired ones included; a key with none is absent."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.memory_id::text AS mid {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): str(r["mid"]) for r in rows}
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
@@ -4944,24 +4969,30 @@ async def unpublished_keepers(
 
 
 async def live_keys(
-    org: str, namespaces: Sequence[str], keys: Sequence[str], *, deleted: bool = False
+    org: str,
+    namespaces: Sequence[str],
+    keys: Sequence[str],
+    *,
+    deleted: bool = False,
+    label: LabelScope | None = None,
 ) -> set[str]:
     """Which of `keys` have a live head in any of `namespaces`, in any identity; with
     `deleted`, a head of any kind, a deleted one too. Each key is one probe that ends at
     its first such head, so a key every identity of the namespaces holds reads one of
-    them."""
+    them. A report supplies its label scope so an unreadable head cannot keep a sample."""
     wanted = [k for k in keys if not pg.unstorable(k)]  # no head holds one Postgres cannot store
     if not wanted or pg.unstorable((org, *namespaces)):
         return set()
     live = "" if deleted else " AND c.row->>'tombstoned_at' IS NULL"
+    args: list[Any] = [org, list(namespaces), wanted]
+    if label is not None:
+        live += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args), alias="c")
     rows = await pg.fetch(
         "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
         "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
         "AND c.namespace = ANY($2::text[]) "
         f"AND c.memory_key = w.memory_key{live})",
-        org,
-        list(namespaces),
-        wanted,
+        *args,
     )
     return {str(r["memory_key"]) for r in rows}
 

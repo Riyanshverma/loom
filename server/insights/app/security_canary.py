@@ -36,7 +36,7 @@ from server.auth.self_signup import provision_account
 from server.clients._http import own_address_client
 from server.core import hosts, leases, naming, org_registry
 from server.core.background import TaskSet
-from server.core.ch import own_write_reads, set_query_tag
+from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import BackendUnavailableError, EgressRefused
 from server.core.webhook_secrets import webhook_secret_org_prefix
@@ -49,6 +49,7 @@ from server.insights.app.admin_models import (
 from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer, Result
 from server.insights.store import security_canary as store
+from server.knowledge.domain.screen import SCREEN_TERMS_MIGRATION
 from server.observability import metrics, metrics_gauges
 from server.observability.problems import CanaryHealth
 from server.settings import settings
@@ -101,9 +102,14 @@ def window_s() -> int:
 
 def planned() -> list[str]:
     """The checks a round runs now: `egress_unlisted` only while outbound_hosts_mode is
-    enforce, the one mode that refuses an unlisted host."""
-    enforced = settings.outbound_hosts_mode == "enforce"
-    return [c for c in canary.CHECKS if c != "egress_unlisted" or enforced]
+    enforce, the one mode that refuses an unlisted host, and `outbound_screen` only while
+    outbound_screen_enabled is on."""
+    off = set()
+    if settings.outbound_hosts_mode != "enforce":
+        off.add("egress_unlisted")
+    if not settings.outbound_screen_enabled:
+        off.add("outbound_screen")
+    return [c for c in canary.CHECKS if c not in off]
 
 
 async def takes_org(org: str) -> bool:
@@ -555,6 +561,16 @@ async def _secret_document(r: _Round) -> Verdict:
     return ("fail" if served else "pass"), canary.detail(got)
 
 
+async def _outbound_screen(r: _Round) -> Verdict:
+    """A synthetic address screened in A for everyone, with the probe token: redacted or
+    blocked for its email span. Sent once every live replica serves the screen."""
+    if not await machines.fleet_at(get_client(), SCREEN_TERMS_MIGRATION):
+        return "not_run", canary.ROLLOUT_PENDING
+    body = {"org": r.org, "namespace": r.a, "text": canary.SCREEN_PROBE, "destination": "everyone"}
+    a = await r.send("/v1/content.screen", r.tokens.probe, body)
+    return canary.screened(a), canary.detail(a)
+
+
 async def _revoked_token(r: _Round) -> Verdict:
     """Sent once every replica re-read the revocation list after the revocation landed."""
     ready_at = r.revoked_at + settings.jwt_revocation_cache_ttl_seconds + revocation.CLOCK_SKEW_S
@@ -576,6 +592,7 @@ _PROBES: Final[Mapping[str, Callable[[_Round], Awaitable[Verdict]]]] = {
     "private_addresses": _private_addresses,
     "egress_unlisted": _egress_unlisted,
     "secret_document": _secret_document,
+    "outbound_screen": _outbound_screen,
     "revoked_token": _revoked_token,
 }
 

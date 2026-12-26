@@ -27,6 +27,8 @@ from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import bases_of
 from server.core.versions import next_version
 from server.knowledge.domain.sources import STATE_KEY_PREFIX
 
@@ -41,6 +43,11 @@ def _frozen_sync_rows() -> str:
 def _frozen_sync_params() -> dict[str, str]:
     return {"sync": STATE_KEY_PREFIX} if pg.enabled() else {}
 
+
+# The base tables the code graph indexes, by table name: a batch for one of them sends
+# its index rows first (`class_index.write_rows`). A label's own chunk table stays on
+# its scan, and so do the prefix twins and the answer cache (`classes.UNINDEXED`).
+_INDEXED = {f"loom.{spec.table}": spec.table for spec in bases_of("code")}
 
 # The check every write below makes first while a pass holds an entry's lease
 # (`entry_lock.fenced`): once the lease is lost, the pass writes no more rows or state.
@@ -69,6 +76,8 @@ class CodeRepoBase:
 
     async def _fenced_insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         with _fenced():
+            if (base := _INDEXED.get(table)) is not None:
+                await class_index.write_rows(base, rows, ch=self._ch)
             await self._ch.insert(table, rows)
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:

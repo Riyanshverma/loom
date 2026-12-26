@@ -93,6 +93,12 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # spend the budget of the ops filed under default (the run's own begin and close
     # among them), and a report storm stops at its own limit.
     "run.progress": "run.progress",
+    # An ontology file's plan and apply parse a document of up to 2 MiB (about 0.6 s of
+    # libyaml holding the interpreter at the bound) and check every term it names: their
+    # own bucket, so a CI run and an admin's review never spend the namespace's other
+    # budgets, and a parse storm stops at its own limit.
+    "namespace.plan_ontology": "ontology.file",
+    "namespace.apply_ontology": "ontology.file",
 }
 
 # Exact-key memory reads: one primary-key lookup each, and the shape an agent that uses loom
@@ -242,6 +248,10 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # three times that, stays under the 250 a second one replica served, and 500 a second
     # ran out of its ClickHouse connections (docs/architecture/run-coordination.md).
     "run.progress": Limit(capacity=100, rate=50),
+    # A review is a plan, a re-plan and an apply (2 to 4 tokens), so two admins and a CI
+    # run fit the burst; one parse every 5 s sustained keeps a 2 MiB file's parse to about
+    # an eighth of a replica's second per namespace.
+    "ontology.file": Limit(capacity=12, rate=1 / 5),
     "default": Limit(capacity=50, rate=10),
 }
 

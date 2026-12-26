@@ -4,6 +4,7 @@ import * as deployment from "../../api/deployment";
 import type { DeploymentStatus } from "../../api/deployment";
 import type { Transfer } from "../../api/instance";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { Deployment } from "./Deployment";
 
@@ -163,6 +164,28 @@ describe("Deployment", () => {
     });
     render(<Deployment />);
     expect(await screen.findByText("Not completed: run it again to resume")).toBeInTheDocument();
+  });
+
+  // Fails if a server that does not serve the read draws the error state in place of the line.
+  it("says stores and moves are not available on a server that does not serve the read, with no error", async () => {
+    // A replica of the previous build answers an op it does not serve with a bare 404.
+    vi.mocked(deployment.getDeploymentStatus).mockRejectedValue(new ApiError({ status: 404, message: "Not Found" }));
+    render(<Deployment />);
+    expect(await screen.findByText("Stores and moves are not available on this deployment yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  // Fails if a failure other than an absent op draws the line in place of the error state.
+  it("shows the error state with Retry for any other failure, and reads again", async () => {
+    vi.mocked(deployment.getDeploymentStatus).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    vi.mocked(deployment.getDeploymentStatus).mockResolvedValueOnce(STATUS);
+    render(<Deployment />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the deployment's status");
+    expect(screen.queryByText("Stores and moves are not available on this deployment yet.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(deployment.getDeploymentStatus).toHaveBeenCalledTimes(2);
   });
 
   it("reads nothing for a token that does not wield platform_admin", async () => {

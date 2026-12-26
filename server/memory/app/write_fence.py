@@ -9,8 +9,9 @@ delete's tombstone, the rows below the newest one move just above it, and every 
 keeps its order without any moving down; their embedding rows follow. A write whose
 version is above the tombstone's by more than the spread below stays above them, and a
 write the key had moved past before the delete (a later version came and went) is not
-brought back. A blacklist sweep's tombstone is not a delete: a write it caught stays
-under it.
+brought back. A blacklist sweep's tombstone is not a delete, and neither lift passes it: a
+write that did not read it starts over before its insert (`store.write_fence`), so its
+value is checked against the patterns again.
 
 memory.delete_version names a version, so a write after it stays whichever lands first.
 A plain write takes no key lock, so a delete_version can tombstone the key after the
@@ -260,7 +261,9 @@ async def lift_after_insert(
     tombstones, each aimed at a version older than the rows, and copies of the live row
     they replace (`read`, by memory key; `_kind`), are written again just above the
     newest (their embedding rows too), and the rows given carry the new versions.
-    (memory_key, old version) → new, for each row written again."""
+    (memory_key, old version) → new, for each row written again. A key left
+    deleted has the embedding rows given, or those written again, retired: the deletion can
+    have read the key's vectors before they were in."""
     import server.memory.store as memory_repo
 
     committed = await _committed_above(org, namespace, memory_rows, ch)
@@ -269,6 +272,7 @@ async def lift_after_insert(
         return lifted
     by_key, replaced = _by_key(memory_rows, read)
     hashes = await _copy_hashes(org, namespace, by_key, replaced, committed, ch)
+    deleted: set[Key] = set()
     for key, rows in by_key.items():
         lowest = min(int(r["version"]) for r in rows)
         # The batch's own rows are in by now: the key's other versions decide.
@@ -279,6 +283,10 @@ async def lift_after_insert(
             for v, d, t, sha, _w in above
         ):
             _lift(rows, embedding_rows, above[0][0], lifted)
+        elif above and not above[0][3]:
+            deleted.add(key)
+    if left := [vec for vec in embedding_rows if _key(vec) in deleted]:
+        await memory_repo.retire_copies_under_unembedded_heads(left, ch=ch, sequential=True)
     if not lifted:
         return lifted
     moved = set(lifted.values())
@@ -291,4 +299,8 @@ async def lift_after_insert(
     ]
     if lifted_vectors:
         await memory_repo.insert_embedding_rows(lifted_vectors, ch=ch)
+        # A deletion of the lifted row can have read the key's vectors before these.
+        await memory_repo.retire_copies_under_unembedded_heads(
+            lifted_vectors, ch=ch, sequential=True
+        )
     return lifted

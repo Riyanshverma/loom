@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import reach
 from server.core.diagnostics import private_work
@@ -45,6 +45,7 @@ from server.memory.app.loom_search.fanout import (
     SERVED_LIVE_LEGS,
     SERVED_LOOKED,
     SERVED_MEMORY_HITS,
+    SERVED_PASS_TYPE_CHECK,
     SERVED_PAST,
     SERVED_PRIVATE_HITS,
     SERVED_TEAM_BLOCK,
@@ -144,8 +145,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(plan, payload, cov)
-        memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
-        private_hits = payload.pop(SERVED_PRIVATE_HITS, [])
+        memory = _MemoryServed.take(payload)
         team_block = payload.pop(SERVED_TEAM_BLOCK, None)
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         pasts = payload.pop(SERVED_PAST, [])
@@ -169,16 +169,41 @@ async def handle_search(input: SearchInput) -> SearchOutput:
                 "facet_counts": counted,
             }
         )
-        out._memory_hits = memory_hits
+        memory.keep(out)
         out._live_legs = live_legs
         out._repo_namespace = plan.repo_namespace
         out._named = plan.named
         out._memory_home = memory_home(plan)
         out._recent = recent
-        out._private_hits = private_hits
         return _with_team_part(
             out, input, await _where(plan, cov, looked, out), team_block, looked["memory"].home
         )
+
+
+class _MemoryServed(NamedTuple):
+    """What the memory section hands its answer beside the section, taken off the payload
+    (`take`): the search models of its rows, those of the caller's private notes, and
+    the type check of the memory search's own pass, which a cut parks with the rows it
+    leaves out."""
+
+    hits: list[Any]
+    private_hits: list[Any]
+    pass_check: TypeCheck | None
+
+    @classmethod
+    def take(cls, payload: dict[str, Any]) -> _MemoryServed:
+        """Taken off `payload`; none from a stand-in fan-out."""
+        return cls(
+            payload.pop(SERVED_MEMORY_HITS, []),
+            payload.pop(SERVED_PRIVATE_HITS, []),
+            payload.pop(SERVED_PASS_TYPE_CHECK, None),
+        )
+
+    def keep(self, out: SearchOutput) -> None:
+        """Kept on `out`, never on the wire."""
+        out._memory_hits = self.hits
+        out._private_hits = self.private_hits
+        out._memory_type_check = self.pass_check
 
 
 def _refuse_another_type(input: SearchInput, found: ParkedPage) -> None:

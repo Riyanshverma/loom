@@ -2,11 +2,11 @@
 """Parent types through `namespace.register_ontology` and `namespace.list_ontology`: a
 non-empty parent type waits for every live replica to store the column, is stored and
 kept by a write that leaves it out, joins the term's digest, and is refused on another
-kind, unknown, looping, nested past three levels or pending under an accepted type; a
-type that live types name as their parent type is not retired or made pending, nor
-restored past three levels or as pending above an accepted type; the list serves each
-type's parent type and warns of a chain cut anyway; and a link's entity end fits an
-endpoint list naming a type above it."""
+kind, unknown, looping, nested past three levels or pending under an accepted type, and
+on a retire only unknown at every status or looping; a type that live types name as
+their parent type is not retired or made pending, nor restored past three levels or as
+pending above an accepted type; the list serves each type's parent type and warns of a
+chain cut anyway; and a link's entity end fits an endpoint list naming a type above it."""
 
 from __future__ import annotations
 
@@ -181,7 +181,11 @@ async def test_an_unknown_looping_too_deep_or_pending_parent_type_is_refused(
     )
     await _type("draft", status="pending")
     pending = await _refused(name="ticket", parent_type="draft")
-    assert pending.extra == {"reason": "parent_type_pending", "field": "parent_type"}
+    assert pending.extra == {
+        "reason": "parent_type_pending",
+        "field": "parent_type",
+        "parent": "draft",
+    }
     assert pending.message == (
         "Not registered: ticket's parent type draft is pending; accept draft first."
     )
@@ -197,6 +201,36 @@ async def test_an_unknown_looping_too_deep_or_pending_parent_type_is_refused(
         "draft",
         "ticket",
     }
+
+
+async def test_a_retire_that_sets_a_parent_type_refuses_an_unknown_name_or_a_loop(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a retire stores a parent type the namespace holds no entity type of, or
+    one that loops, or when it refuses a parent type that is retired too, as an exported
+    subtree names one: the restore that makes the type live checks the rest. A retire that
+    keeps the stored parent type checks nothing, as a chain cut since never blocks it."""
+    await _type("service")
+    await _type("microservice", parent_type="service")
+    await _type("legacy", status="tombstoned")
+    clock[0] += timedelta(seconds=5)
+    unknown = await _refused(name="microservice", parent_type="missing", status="tombstoned")
+    assert unknown.extra == {"reason": "parent_type_unknown", "field": "parent_type"}
+    # No restore can help: any entity type of the name would do.
+    assert unknown.message == (
+        "Not registered: no entity type missing in eng to be microservice's parent type; "
+        "register missing first, or choose another parent type."
+    )
+    loop = await _refused(name="service", parent_type="microservice", status="tombstoned")
+    assert loop.extra["reason"] == "parent_type_cycle"
+    retired = await _type("microservice", status="tombstoned")
+    assert retired.entry is not None and retired.entry.parent_type == "service"
+    clock[0] += timedelta(seconds=5)
+    moved = await _type("microservice", parent_type="legacy", status="tombstoned")
+    assert moved.entry is not None and moved.entry.parent_type == "legacy"
+    clock[0] += timedelta(seconds=5)
+    restore = await _refused(name="microservice", status="accepted")
+    assert restore.extra == {"reason": "parent_type_unknown", "field": "parent_type"}
 
 
 async def test_a_save_the_name_and_parent_checks_both_refuse_is_told_of_the_name(

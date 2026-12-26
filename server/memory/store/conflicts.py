@@ -501,9 +501,7 @@ async def settle(
         guard_sha256=expected_sha256,
         ch=ch,
         namespace=namespace,
-        strong=True,
         beside={memory_id: keep for memory_id in activate},
-        exact=True,
         whole=True,
     )
     return tombstoned or None
@@ -515,18 +513,22 @@ async def mark_active_by_ids(
     *,
     namespace: str,
     ch: _CHClient | None = None,
-) -> None:
-    """Flip status='active' for the listed rows of `namespace`. Empty short-circuits."""
+) -> int:
+    """Flip status='active' for the listed rows of `namespace`, and how many were written: a
+    row deleted since it was listed is left. Empty short-circuits."""
     if not memory_ids:
-        return
+        return 0
     import server.memory.store as memory_repo
 
-    await memory_repo.write_versions_by_ids(
-        org,
-        memory_ids,
-        lambda _row: {"status": "active"},
-        ch=ch,
-        namespace=namespace,
+    return await memory_repo.past_deletions(
+        lambda: memory_repo.write_versions_by_ids(
+            org,
+            memory_ids,
+            lambda _row: {"status": "active"},
+            ch=ch,
+            namespace=namespace,
+            strong=True,  # a pass after a refused one reads the deletion that refused it
+        )
     )
 
 

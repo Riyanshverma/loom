@@ -72,6 +72,9 @@ def stub_writes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_prior(*a, **kw):
         return None
 
+    async def no_heads(*a, **kw):
+        return {}
+
     async def retire_versions(org, ns, versions, **kw):
         captured["retired"].append(list(versions))
 
@@ -82,6 +85,8 @@ def stub_writes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(knowledge_repo, "delete_versions", delete_versions)
     monkeypatch.setattr(documents_repo, "insert_one", fake_doc_insert)
     monkeypatch.setattr(documents_repo, "get_one", no_prior)
+    # No head stands above the row a read answers.
+    monkeypatch.setattr(documents_repo, "head_versions", no_heads)
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", fake_count)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake_chunks)
     monkeypatch.setattr(h, "get_embedder", lambda: _FakeEmbedder())

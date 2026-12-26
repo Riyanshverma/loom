@@ -54,7 +54,7 @@ def test_prompt_and_completion_land_as_structured_input(
     """
     _cfg(monkeypatch)
     span = _FakeSpan()
-    genai._Generation(span, "gpt-4o-mini").record_content(
+    genai._Attempt(span, "gpt-4o-mini").record_content(
         system="SYSTEM TEXT", user="USER TEXT", output="MODEL REPLY"
     )
     parsed = json.loads(span.attrs["langfuse.observation.input"])
@@ -72,7 +72,7 @@ def test_content_is_truncated_with_an_explicit_marker(
     """
     _cfg(monkeypatch, langfuse_generation_io_max_chars=50)
     span = _FakeSpan()
-    genai._Generation(span, "m").record_content(system="s" * 500, user="u" * 500, output="o" * 500)
+    genai._Attempt(span, "m").record_content(system="s" * 500, user="u" * 500, output="o" * 500)
     parsed = json.loads(span.attrs["langfuse.observation.input"])
     assert "truncated 450 chars" in parsed["system"]
     assert len(parsed["system"]) < 120
@@ -87,7 +87,7 @@ def test_content_capture_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) ->
     """
     _cfg(monkeypatch, langfuse_capture_io_level="off")
     span = _FakeSpan()
-    genai._Generation(span, "m").record_content(
+    genai._Attempt(span, "m").record_content(
         system="secret system", user="what did alice earn", output="reply"
     )
     assert "langfuse.observation.input" not in span.attrs
@@ -98,7 +98,7 @@ def test_content_capture_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) ->
 def test_zero_max_chars_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _cfg(monkeypatch, langfuse_generation_io_max_chars=0)
     span = _FakeSpan()
-    genai._Generation(span, "m").record_content(system="s", user="u", output="o")
+    genai._Attempt(span, "m").record_content(system="s", user="u", output="o")
     assert "langfuse.observation.input" not in span.attrs
 
 
@@ -138,7 +138,7 @@ def test_prompt_version_is_an_int_and_never_sent_alone(
     monkeypatch.setattr(genai, "_prompt_lockfile", lambda: lock)
     monkeypatch.setattr(genai, "_prompt_identity", lambda system: ("deadbeefcafe", "loom-test", 4))
     span = _FakeSpan()
-    genai._Generation(span, "m").record_content(system="anything", user="u", output="o")
+    genai._Attempt(span, "m").record_content(system="anything", user="u", output="o")
     assert span.attrs["langfuse.prompt.name"] == "loom-test"
     version = span.attrs["langfuse.prompt.version"]
     assert isinstance(version, int) and not isinstance(version, bool), (
@@ -161,9 +161,7 @@ def test_unregistered_prompt_gets_no_link_but_keeps_the_sha(
     _cfg(monkeypatch)
     monkeypatch.setattr(genai, "_prompt_lockfile", lambda: {})
     span = _FakeSpan()
-    genai._Generation(span, "m").record_content(
-        system="a prompt nobody pushed", user="u", output="o"
-    )
+    genai._Attempt(span, "m").record_content(system="a prompt nobody pushed", user="u", output="o")
     assert "langfuse.prompt.name" not in span.attrs
     assert "langfuse.prompt.version" not in span.attrs
     assert len(span.attrs["loom.prompt.sha"]) == 12

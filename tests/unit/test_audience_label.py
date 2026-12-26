@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 
@@ -181,6 +182,34 @@ async def test_a_hundred_namespaces_cost_one_lookup_per_input(stub: _Reach) -> N
         "labelled_names": 1,
     }
     assert stub.asked == [frozenset(names)] * 2
+
+
+async def test_one_lookup_derives_the_configured_code_entries_once(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each namespace's classification reads the configured code entries, whose
+    derivation parses the configuration and reads every clone directory: a lookup of three
+    namespaces through the wired directory derives them once, not once a namespace."""
+    from server.auth import directory
+    from server.code.domain.index import repos
+    from server.identity.app.directory import IdentityDirectory
+
+    wired = IdentityDirectory()
+    monkeypatch.setattr(directory, "_directory", wired)
+    monkeypatch.setattr(stub, "config_classification", wired.config_classification)
+    derived: list[int] = []
+    parse = repos._configured_from_env
+
+    def configured_from_env(config: Any, errors: dict[str, str]) -> Any:
+        derived.append(1)
+        return parse(config, errors)
+
+    monkeypatch.setattr(repos, "_configured_from_env", configured_from_env)
+
+    labels = await al.audience_labels(ORG, ["team-a", "team-b", "team-c"])
+
+    assert set(labels.values()) == {DEFAULT_LABEL}
+    assert len(derived) == 1
 
 
 async def test_every_input_of_a_label_is_read_from_its_cache_alone(

@@ -75,14 +75,16 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
  * ontology draft, from memories or from code, has a tick box too, and Accept and Reject,
  * each the draft's own namespace.register_ontology write (an admin's), one draft or the
  * ticked ones at a time. An accept is sent at once; a reject is held while its Undo toast
- * shows (`heldRejects`), and sent when the toast leaves, before the card is read again, when
- * the card goes away, or as the page goes. Either write is refused once the namespace stores
- * an entry of the drafted name: the draft then shows who changed it and when, and "Refresh
- * drafts", in place of its buttons. Any other draft is copied, and its "How to apply"
- * says who applies it. The assistant applies nothing. The controls write to the namespace
- * the drafts were read in and follow the person's role there, not in the header's. The
- * outcomes are this card's state: a read again starts without them, and they are not stored
- * with the conversation.
+ * shows (`heldRejects`), and sent when the toast leaves, before the card is read again, or
+ * when the card goes away. Either write is refused once the namespace stores an entry of the
+ * drafted name: the draft then shows who changed it and when, and "Refresh drafts", in place
+ * of its buttons. The rejects still held as the page goes are sent as one
+ * namespace.apply_ontology per namespace (`heldRejects`): it keeps the entry of a name
+ * stored since the drafts were read, where the reject's register is refused. Any other
+ * draft is copied, and its "How to apply" says who applies it. The assistant applies
+ * nothing. The controls write to the namespace the drafts were read in and follow the
+ * person's role there, not in the header's. The outcomes are this card's state: a read
+ * again starts without them, and they are not stored with the conversation.
  */
 export function TuneBody({
   tune,

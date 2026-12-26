@@ -288,7 +288,6 @@ async def test_a_busy_state_lease_answers_retryable_before_any_state_read_or_wri
         read.append(key)
 
     monkeypatch.setattr(app.store, "read_state", read_state)
-    world.hold()
     world.free = False
     _registration(monkeypatch, found=True, declares=["accounts"])
     with pytest.raises(OverloadedError) as busy:

@@ -901,6 +901,9 @@ class _Src:
     async def reads_loom(self) -> bool:
         return False
 
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
+
     async def similar_item(self, org, ns, number):
         return self.item
 
@@ -933,7 +936,7 @@ class _Src:
         return self.populated
 
     async def similar_vector_local(
-        self, org, ns, *, vector, dim, kinds, before, exclude, limit=50, repo=None
+        self, org, ns, *, vector, dim, kinds, before, exclude, limit=50, repo=None, model=""
     ):
         self.calls.append(
             (

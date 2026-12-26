@@ -326,8 +326,8 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
                    expires_at, valid_to,
                    -- `reviewed_only` narrowing (`_attested_where`)
                    verified,
-                   -- `entity_type` narrowing (`_key_match_where`), then the namespace
-                   -- condition's label columns while it reads them
+                   -- `entity_type` narrowing (`_key_match_where`), then the label
+                   -- columns of the namespace condition while it reads them
                    entities/*label_columns*/,
                    arrayMap(t -> stem(t, 'en'),
                             {KEY_PARTS}) AS key_stems,

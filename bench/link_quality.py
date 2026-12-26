@@ -18,8 +18,9 @@ The fixture folder holds:
 * `corpus.jsonl`: one item a line, `{owner, kind, title, body, author}`, where `owner`
   is the item's address and `kind` the source kind its sync records;
 * `gold.jsonl`: one labelled link a line, `{owner, relation, target, expected_by}`,
-  where `expected_by` names the ids of the extractors expected to find it. The labels
-  are complete: a link an extractor asserts that no line holds is a false positive.
+  where `expected_by` names the ids of the extractors expected to find it, each one with
+  an output of that relation. The labels are complete: a link an extractor asserts that
+  no line holds is a false positive.
 
 `--write-doc` writes docs/benchmarks/link-quality.md, and `--check-doc` writes nothing
 and exits 1 when that page differs from what this checkout renders. The unit suite runs
@@ -44,13 +45,17 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from pydantic import ValidationError as ModelError
+from pydantic import ValidationError
 
 from server.knowledge.app.source_profile import compiled_extractors
-from server.knowledge.domain import extraction, source_fields
+from server.knowledge.domain import extraction, reference_rules, source_fields
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.item_links import DeriveInput, ItemRef
-from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
+from server.knowledge.domain.source_profile import (
+    SourceProfile,
+    StoredProfile,
+    extractor_specs,
+)
 from server.tracker.domain.test_signal import wilson_interval
 
 ROOT: Final = Path(__file__).resolve().parents[1]
@@ -123,35 +128,60 @@ class Row:
 def load(fixture: Path) -> tuple[SourceProfile, list[CorpusItem], frozenset[GoldLink]]:
     """The fixture's profile, corpus and labels. FixtureError for a file that is not
     there or not JSON, a row of the wrong shape, an address that is not one, an
-    extractor, item or label listed twice, a label whose owner is no corpus item, and a
-    label that names an extractor the profile does not run."""
+    extractor, item or label listed twice, a label whose owner is no corpus item, a label
+    that names an extractor the profile does not run, and a label no extractor it names
+    could assert: a link from an item to itself, or a relation the extractor has no
+    output of."""
     try:
         profile = SourceProfile.model_validate(_json(fixture / "profile.json"))
-    except ModelError as e:
+    except ValidationError as e:
         raise FixtureError(f"profile.json: {e.errors()[0]['msg']}") from e
-    ids = [e.id for e in profile.extractors]
-    _once(ids, "profile.json: extractor {} is listed twice")
+    _once([e.id for e in profile.extractors], "profile.json: extractor {} is listed twice")
     corpus = [
         CorpusItem(_address(r["owner"], at), r["kind"], r["title"], r["body"], r["author"])
         for at, r in _rows(fixture / "corpus.jsonl", ("owner", "kind", "title", "body", "author"))
     ]
     owners = [it.owner for it in corpus]
     _once(owners, "corpus.jsonl: item {} is listed twice")
-    return profile, corpus, _gold(fixture / "gold.jsonl", frozenset(ids), frozenset(owners))
+    return profile, corpus, _gold(fixture / "gold.jsonl", _relations(profile), frozenset(owners))
 
 
-def _gold(path: Path, ids: frozenset[str], owners: frozenset[str]) -> frozenset[GoldLink]:
+def _relations(profile: SourceProfile) -> dict[str, frozenset[str]]:
+    """Per extractor id of the profile, the relations its link and mention outputs
+    assert, from the specs `compiled_extractors` compiles; none for a default this build
+    does not ship, which `extract` refuses."""
+    asserted = {
+        spec.rule.id: frozenset(
+            o.relation if o.type == "link" else extraction.MENTION_RELATION
+            for o in spec.rule.output
+            if o.type != "key"
+        )
+        for spec in extractor_specs(profile.extractors, reference_rules.default_rules())
+    }
+    return {e.id: asserted.get(e.id, frozenset()) for e in profile.extractors}
+
+
+def _gold(
+    path: Path, relations: Mapping[str, frozenset[str]], owners: frozenset[str]
+) -> frozenset[GoldLink]:
+    """The labels of `path`, where `relations` maps each extractor id of the profile to
+    the relations it asserts. A label an extractor it names could never assert is
+    refused, so a fixture error never shows as a recall miss."""
     gold: dict[Triple, GoldLink] = {}
     for at, row in _rows(path, ("owner", "relation", "target")):
         expected = row.get("expected_by")
         if not isinstance(expected, list) or not all(
-            isinstance(e, str) and e in ids for e in expected
+            isinstance(e, str) and e in relations for e in expected
         ):
             raise FixtureError(f"{at}: expected_by is not a list of the profile's extractor ids")
         owner, target = _address(row["owner"], at), _address(row["target"], at)
         link = GoldLink(owner, row["relation"], target, frozenset(expected))
         if owner not in owners:
             raise FixtureError(f"{at}: owner {owner} is no corpus item")
+        if owner == target:
+            raise FixtureError(f"{at}: the link's owner is its target, which a sync never stores")
+        if unable := sorted(e for e in link.expected_by if link.relation not in relations[e]):
+            raise FixtureError(f"{at}: extractor {unable[0]} asserts no {link.relation} link")
         if link.triple in gold:
             raise FixtureError(f"{at}: the link is labelled twice")
         gold[link.triple] = link
@@ -174,13 +204,15 @@ def _json(path: Path) -> Any:
 
 def _rows(path: Path, keys: Sequence[str]) -> list[tuple[str, dict[str, Any]]]:
     """Each row of a JSONL file with where it is, `<file>:<line>`: an object that holds a
-    string under each of `keys`."""
+    string under each of `keys`. A blank line is skipped and still counted."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as e:
         raise FixtureError(f"{path.name}: {e.strerror or e}") from e
     out = []
     for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
         where = f"{path.name}:{n}"
         try:
             row = json.loads(line)

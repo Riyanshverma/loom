@@ -168,6 +168,10 @@ LEFT_BEHIND: Mapping[str, str] = {
     "governance_outbox": "the source's removal records, in its commit order, for restores of "
     "its own backups: a restore here holds none of the orgs from before the absorb",
     "sql_access": "grants to the source's SQL users, as in the ClickHouse copy",
+    "content_namespaces": "the ids and shards that place the orgs' names on the source's "
+    "content shards, which the copy does not read",
+    "content_orgs": "the orgs' ids on the source's content shards, which the copy does not read",
+    "content_shards": "the source's content shards, which the copy does not read",
 }
 # Derived here from the copied rows.
 REBUILT: Mapping[str, str] = {

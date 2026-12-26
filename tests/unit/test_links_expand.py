@@ -1315,14 +1315,16 @@ async def test_a_search_at_a_past_time_refuses_expand(
     assert read == []
 
 
-@pytest.mark.parametrize("model", [SearchInput, KnowledgeSearchInput])
-def test_a_build_without_expand_names_it_ignored(model: Any) -> None:
+@pytest.mark.parametrize("name", ["search.query", "knowledge.search"])
+def test_a_build_without_expand_names_it_ignored(name: str) -> None:
+    op = OPERATIONS_BY_NAME[name]
     fields: dict[str, Any] = {
-        name: (f.annotation, f) for name, f in model.model_fields.items() if name != "expand"
+        f: (info.annotation, info)
+        for f, info in op.input_model.model_fields.items()
+        if f != "expand"
     }
     before = create_model("Before", **fields)  # type: ignore[call-overload]
     args = {"org": ORG, "namespace": "pub", "query": "q", "expand": {"links": {}}}
-    op = next(o for o in OPERATIONS_BY_NAME.values() if o.input_model is model)
     older = dataclasses.replace(op, input_model=before)
 
     assert ignored_block(older, args)["ignored_args"] == ["expand"]

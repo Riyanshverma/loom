@@ -826,19 +826,19 @@ offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which holds the default answer set;
-**Governance**, which holds the attribution opt-out, the labelling of people's writes and
-the labels; and **Vector search**, which holds the **Document vector search** block (a
-repository's namespace has the same tabs, with nothing to set under Governance or Vector
-search). Anyone else reads one pane with no tab bar: General with every field locked and
-the reason, then the vector search method and its state. A field the server does not
-return, as from a server a release behind, is read-only with "This server does not serve
-this setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to
-its admins and to platform admins (anyone else sees it unavailable with the role it
-needs), on the same four tabs: General and Governance hold the same archive, person
-grouping, opt-out and label fields as a namespace's, saved through
-`collection.settings_set`, Answers holds the same default answer set, and Vector search
-has nothing to set yet. A server without `collection.settings_set` is said: "This server
-does not serve collection settings yet."
+**Governance**, which holds the attribution opt-out, the labelling of people's writes, the
+labels and the decision categories; and **Vector search**, which holds the **Document
+vector search** block (a repository's namespace has the same tabs, with nothing to set
+under Governance or Vector search). Anyone else reads one pane with no tab bar: General
+with every field locked and the reason, then the vector search method and its state. A
+field the server does not return, as from a server a release behind, is read-only with
+"This server does not serve this setting yet." A shared collection's menu offers
+**Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
+it unavailable with the role it needs), on the same four tabs: General and Governance hold
+the same archive, person grouping, opt-out, label and decision category fields as a
+namespace's, saved through `collection.settings_set`, Answers holds the same default
+answer set, and Vector search has nothing to set yet. A server without
+`collection.settings_set` is said: "This server does not serve collection settings yet."
 
 On both, Answers' **Default answer set** is the namespaces an answer there reads when its
 question names none, each reader seeing only the ones they can read. It lists, as tick
@@ -908,6 +908,12 @@ an admin of the namespace or collection sets, with **Save labels** and no dry ru
 declassifies (on a collection, **Group that declassifies**, a group with a grant on it; on
 a namespace, its admins) and **List labelled rows for review**. When the server could not
 read the label settings, the whole control is locked and says so.
+
+Governance's **Decision categories** lists, comma-separated, the categories decisions
+[mined from a conversation](knowledge.md#a-conversations-decisions) take; **Save
+changes** sends it. Empty, the row names the defaults it reads as, and **Use the
+defaults** empties a list. A change applies to decisions mined from then on. Anyone but an
+admin reads the list locked, and **Use the defaults** says that only an admin changes it.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
@@ -2931,10 +2937,17 @@ the tooltip says whether it was created or last changed then), linking to its pa
 source in a new tab when it has an https link, else to the document in the Library (in
 place for the header's namespace, otherwise loading the Library on the namespace it was read
 in), a help citation found in the build's
-docs linking its section on the docs site, and any citation not found reading "not
+docs linking its section on the docs site, a citation that quotes what it rests on showing
+its verified quote in quotation marks under its row
+([quotes](../architecture/assistant.md#quotes)), and any citation not found reading "not
 confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. An answer that wrapped up before a hard budget says
+such as a greeting or an abstention. When a citation or name fails its check, the answer
+writes its text once more
+([the correction turn](../architecture/assistant.md#the-correction-turn)): the text
+streamed so far is cleared, the steps stay, and the text that follows replaces it: the
+corrected text, or the first one again when the correction turn cannot finish. An answer
+that wrapped up before a hard budget says
 so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
 "I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
 before any sources, what it
@@ -3212,7 +3225,11 @@ with **Undo**, which has no clock: the rejects are held while it shows, and Undo
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
 close button, or pushed off by later notices), before the card is read again (the card
 says "Sending 1 reject…"), when the card closes, and as the page goes; a reject that fails
-gives its draft its buttons back and says why. Each ontology draft shows its drafted
+gives its draft its buttons back and says why. As the page goes, each namespace's held
+rejects are sent as one `namespace.apply_ontology`, which stores each draft rejected, keeps
+a name stored since the drafts were read as it is, and skips one it refuses; with no page
+to say so, a reject past the page's keepalive budget, or refused, comes back as a draft on
+the next read. Each ontology draft shows its drafted
 **Description** ("No description drafted" when empty). All of this is unavailable, with
 the reason, to a role below admin. **Draft from code**, a toggle drawn pressed while on,
 reads the card again with entity types drafted from the domain types in the namespace's
@@ -3470,16 +3487,16 @@ shows the same namespace.
   repository before its first index pass has no namespace row yet), deleted, or refused (a
   restricted namespace, or a repository, which an org admin's reach does not cover), the
   page above opens. Where a request is waiting, it says so. Otherwise it says Loom finds no
-  namespace by that name that the role reaches, that a restricted namespace needs a grant
-  and a token that names it, and that a repository needs a grant, from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. The
-  dashboard opens such a token's own space `*`, so its denied link's page says the token is
-  of no one org: it works across orgs over the API, and the dashboard opens one org at a
-  time. It names the next step: sign in, or use a token, of the org that holds the
-  namespace, or for a platform admin, open that org from Admin → Orgs (Open in dashboard).
-  When `namespace.get` cannot answer, the link opens and the server answers each read.
-  A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
-  way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
-  included, and opens it when found live.
+  namespace by that name that the role reaches, and that a restricted namespace or a
+  repository needs a grant, from one of its admins. A token of org `*` reaches no org this
+  way: whoami answers `reads_org: false`. The dashboard opens such a token's own space `*`,
+  so its denied link's page says the token is of no one org: it works across orgs over the
+  API, and the dashboard opens one org at a time. It names the next step: sign in, or use a
+  token, of the org that holds the namespace, or for a platform admin, open that org from
+  Admin → Orgs (Open in dashboard). When `namespace.get` cannot answer, the link opens and
+  the server answers each read. A URL without `?namespace=`, or a link that stays denied,
+  reads `namespace.get` the same way for a saved pick that no `namespace.list_mine` row
+  names, a claim the list leaves out included, and opens it when found live.
 - **A link whose `?namespace=` is a collection** opens that collection on the Documents page
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the
@@ -3490,7 +3507,7 @@ shows the same namespace.
   page then opens on none and says so. An account that reaches no namespace but reads a
   shared collection (as `collection.list` says, or by a grant of its own when that cannot
   be read) lands on the Documents page; a person's own collection alone does not count. A claim
-  `namespace.list_mine` leaves out (a soft-deleted namespace a sign-in names for its
+  `namespace.list_mine` leaves out (a soft-deleted namespace a claim names for its
   take-back, one a revoked grant caps) is neither landed on nor offered in the picker; the
   token's claims stand in for the list only when it could not be read.
 - **With no namespace selected**, the memory pages and Skills, Graph, the Review queue,
@@ -3562,7 +3579,7 @@ and Policies while the deployment checks history policies (`LOOM_POLICY_MODE` is
 
 | Group      | Page                    | URL                  | What it is for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------- | ----------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Rules      | **Guardrails**          | `/admin/guardrails`  | For an org admin: the org's and the namespace's extraction rules and the org's model-call switch, and with no namespace selected only the org's rules and the switch. The namespace's never-save patterns are on **Settings** › **Memory**, which the page links to.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Rules      | **Guardrails**          | `/admin/guardrails`  | For an org admin: the org's and the namespace's extraction rules, the org's model-call switch and its [outbound screen terms](memory/conflicts-and-refusal.md#outbound-screen) (read when the panel is opened: add one or a pasted list, search, remove, and each detector's action), and with no namespace selected all but the namespace's rules. The namespace's never-save patterns are on **Settings** › **Memory**, which the page links to.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Rules      | **Policies**            | `/admin/policies`    | History policy rules, a dry run of a hypothetical call, and the decision ledger. With policies off, the page says so and how an operator turns them on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Rules      | **Holds and erasures**  | `/admin/legal-holds` | Two tabs. **Legal holds**: the namespace's [legal holds](memory/retention-and-erasure.md#legal-holds), and for an org admin every namespace's, each with its matter and how many documents it covers; a hold's panel lists its targets and documents, edits its matter, removes a target and releases it, after a preview of what the change lets run. A held document or source shows a namespace admin a **Legal hold** badge that opens its hold, as its row menu's **Open legal hold** does. On a release that places holds, **New legal hold…**, the panel's **Add targets…** and a document's or a source's **Place legal hold…** place one; this release hides them. **Erasures** (`?tab=erasures`): erasures with each one's details and, by role, erases or exports one namespace or what is filed under one user id; with no namespace selected only the org-wide scope is offered.                                                                                                                                                                                                                                                                                                                                                                            |
 | Rules      | **Regression suites**   | `/admin/suites`      | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

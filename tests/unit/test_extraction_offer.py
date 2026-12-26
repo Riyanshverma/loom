@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
 
 from server.identity.app.vocabulary import extraction_offer
 from server.identity.domain import ontology_layers as layers
+from server.identity.domain import ontology_offer
 from server.identity.domain.ontology_offer import NO_OFFER, Offer, OfferedType, offer
 from server.memory.app import pipeline
 from server.memory.app.extract.prompts import (
@@ -181,9 +183,9 @@ async def test_an_offer_reads_a_long_text_or_a_large_vocabulary_in_a_thread(
 ) -> None:
     threaded: list[tuple[str, ...]] = []
 
-    async def to_thread(fn: Any, snap: layers.OntologySnapshot, *texts: str) -> Any:
+    async def to_thread(fn: Any, snap: layers.OntologySnapshot, *texts: str, **kw: Any) -> Any:
         threaded.append(texts)
-        return fn(snap, *texts)
+        return fn(snap, *texts, **kw)
 
     monkeypatch.setattr(asyncio, "to_thread", to_thread)
     fits, past = _snap(*_types(3)), _snap(*_types(25))
@@ -199,6 +201,96 @@ async def test_an_offer_reads_a_long_text_or_a_large_vocabulary_in_a_thread(
     # A large vocabulary's first offer builds its matchers.
     await extraction_offer(_snap(*_types(501)), "type_24")
     assert threaded == [(long,), halves, ("type_24",)]
+    # A types-only offer counts no verb toward the vocabulary it matches.
+    verbs = [_row(f"verb_{i:03}", "accepted") for i in range(600)]
+    wide = _snap(*_types(25), *verbs)
+    assert await extraction_offer(wide, "type_24", verbs=False) == offer(
+        wide, "type_24", verbs=False
+    )
+    assert threaded == [(long,), halves, ("type_24",)]
+    await extraction_offer(wide, "type_24")
+    assert threaded[-1] == ("type_24",) and len(threaded) == 4
+
+
+def test_a_types_only_offer_matches_no_verb_and_counts_none_toward_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[tuple[str, ...]] = []
+    build = ontology_offer._matcher
+
+    def recorded(names: Iterable[str], aliases: Any) -> Any:
+        built.append(tuple(names))
+        return build(built[-1], aliases)
+
+    monkeypatch.setattr(ontology_offer, "_matcher", recorded)
+    verbs = [_row(f"verb_{i:02}", "accepted") for i in range(25)]
+    past = _snap(*_types(25), *verbs)
+    got = offer(past, "verb_03 links type_24", verbs=False)
+    assert _names(got.types)[0] == "type_24" and got.verbs == () and got.per_input
+    # Only the type names were folded into a matcher: no verb matcher was built.
+    assert built == [tuple(f"type_{i:02}" for i in range(25))]
+    # The types fit: the offer is every type in name order, the same for every input.
+    fits = _snap(*_types(3), *verbs)
+    assert offer(fits, "verb_03", verbs=False) == Offer(fits.offerable.types, ())
+
+
+def test_concurrent_offers_of_one_snapshot_build_each_matcher_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when offers run in threads at once on a fresh snapshot each fold every
+    spelling into the same matcher."""
+    import threading
+    import time
+
+    builds: list[str] = []
+    built = ontology_offer._matcher
+
+    def slow(names: Any, aliases: Any) -> Any:
+        builds.append("built")
+        time.sleep(0.05)
+        return built(names, aliases)
+
+    monkeypatch.setattr(ontology_offer, "_matcher", slow)
+    able = _snap(*_types(25)).offerable
+    threads = [threading.Thread(target=lambda: able.type_matcher) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert builds == ["built"]
+
+
+def test_a_built_type_matcher_is_read_while_another_thread_builds_the_verb_matcher(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the build of one matcher holds up a read of the other: a types-only offer
+    inline on the event loop would block it while a pipeline offer's thread builds the verb
+    matcher."""
+    import threading
+
+    able = _snap(*_types(25), _row("owns", "accepted")).offerable
+    types = able.type_matcher
+    building, release = threading.Event(), threading.Event()
+    built = ontology_offer._matcher
+
+    def held(names: Any, aliases: Any) -> Any:
+        building.set()
+        release.wait(5)
+        return built(names, aliases)
+
+    monkeypatch.setattr(ontology_offer, "_matcher", held)
+    builder = threading.Thread(target=lambda: able.verb_matcher)
+    builder.start()
+    read: list[Any] = []
+    try:
+        assert building.wait(5)
+        reader = threading.Thread(target=lambda: read.append(able.type_matcher))
+        reader.start()
+        reader.join(1)
+        assert read == [types]
+    finally:
+        release.set()
+        builder.join()
 
 
 def test_past_the_cap_the_block_ends_the_user_prompt_and_the_system_prompt_is_shared() -> None:

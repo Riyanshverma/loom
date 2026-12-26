@@ -293,7 +293,13 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     org.ok(
         pinned,
         "knowledge.upsert",
-        {"namespace": case.p, "source_uri": "doc/added", "content": f"added {PHRASE}"},
+        # A write by such a token is a bot's, which declares what it was written from.
+        {
+            "namespace": case.p,
+            "source_uri": "doc/added",
+            "content": f"added {PHRASE}",
+            "labels": [],
+        },
     )
     out = org.ok(ana, "grants.create", _public(case.p, preview_sha256=preview["preview_sha256"]))
     assert out["granted"] is True and out["granted_at"]
@@ -307,8 +313,9 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     assert "public" in _subjects(org, ana, case)
     assert _served_to(org, ana, case) == {case.p}
     (audited,) = _audited(ch_client, org, case)
-    # The hash is held keyed, as the dry run's record holds it, never plain.
-    assert "preview_sha256" not in audited
+    # The hash is held keyed, as the dry run's record holds it, never plain: the argument
+    # is recorded as its length.
+    assert audited["preview_sha256"] == {"chars": 64}
     assert preview["preview_sha256"] not in json.dumps(audited)
     assert _recorded_hmacs(ch_client, org, case) == [audited["preview_hmac"]]
     assert audited["previewed"]["items_without_removals"] == opened

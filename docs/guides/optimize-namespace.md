@@ -86,16 +86,21 @@ The dashboard's namespace audit panel shows the same audit. `context.pack` carri
 warnings among `exact_key_store`, `double_encoded_values`, `unembedded_rows` and
 `coordination_as_memory`), so an agent sees it at session start. A pack whose other sections
 finish before the namespace's audit leaves the block out, and the audit goes on for the
-packs after it. Each server process keeps the answer for twice
-`LOOM_NAMESPACE_HEALTH_TTL_SECONDS` (two hours by default), for at most 2,048 namespaces
-(`LOOM_PROCESS_CACHE_ENTRIES` sets the cap of `memory.namespace_health`, and
-`loom.cache.evictions` counts the answers it drops sooner). So where the namespace's packs
-that ask for the block reach one process further apart than that, or after its answer was
-dropped, each starts the audit again, and carries the block only when its other sections
-outlast that audit. The plugins' Stop hook reports critical findings alone, so an agent
-hears of two warnings only from the block. A pack narrowed to one user or session carries no
-block, as the audit counts every user's rows and calls (a token narrowed to one user or
-session is refused `namespace.audit`).
+packs after it. The audit's answer is stored for the whole deployment in
+`loom.stored_advice`, which every process reads. Once it is older than
+`LOOM_NAMESPACE_HEALTH_TTL_SECONDS` (an hour by default), the next pack starts the audit
+that replaces it, one process at a time. While that audit runs, the other processes serve
+the answer they hold or read until it is twice that age, and so does the auditing process
+when it already holds one; one that holds none waits for the audit, as for a namespace's
+first. When the audit fails, the answer it was to replace serves until the same age. A
+process keeps the answers it read for at most 2,048 namespaces (`LOOM_PROCESS_CACHE_ENTRIES`
+sets the cap of `memory.namespace_health`, and `loom.cache.evictions` counts the answers it
+drops sooner) and reads a dropped one from the store again. A process that finds no answer
+it may serve runs the audit itself, and its pack carries the block only when its other
+sections outlast that audit. The plugins' Stop hook reports critical findings alone, so an
+agent hears of two warnings only from the block. A pack narrowed to one user or session
+carries no block, as the audit counts every user's rows and calls (a token narrowed to one
+user or session is refused `namespace.audit`).
 
 ## 2. Plan
 

@@ -33,6 +33,7 @@ from server.core.read_envelope import (
 )
 from server.live.domain.formats import Format
 from server.live.domain.model import LegResult
+from server.live.domain.proven import ProvenParam
 from server.live.domain.reduce import REDUCE_GROUPS_MAX
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -67,7 +68,7 @@ HANDLE_ID_PATTERN: Final = r"^lh_([0-9a-z]{1,10})_[0-9a-f]{32}$"
 _HandleId = Annotated[str, StringConstraints(pattern=HANDLE_ID_PATTERN)]
 # The fields only a read of a handle takes, those only a run of calls takes, and those a
 # reduction of a handle leaves out: it reads every row.
-_PAGE_FIELDS: Final = ("offset", "limit", "format", "reduce")
+PAGE_FIELDS: Final = ("offset", "limit", "format", "reduce")
 _CALL_FIELDS: Final = ("handle_ttl_s", "deadline_ms", "max_age_s")
 _WINDOW_FIELDS: Final = ("offset", "limit")
 # not a setting: the groups a reduction answers when its plan sends no limit
@@ -223,7 +224,7 @@ class LiveQueryInput(ReplyChars, PerItemInput, AudienceInput):
         if (self.calls is None) == (self.handle is None):
             raise ValueError("send exactly one of calls and handle")
         sent = self.model_fields_set
-        wrong = _CALL_FIELDS if self.handle is not None else _PAGE_FIELDS
+        wrong = _CALL_FIELDS if self.handle is not None else PAGE_FIELDS
         if extra := [f for f in wrong if f in sent]:
             kind = "calls" if self.handle is not None else "handle"
             raise ValueError(f"{', '.join(extra)} goes only with {kind}")
@@ -299,10 +300,28 @@ class LiveReceipt(BaseModel):
     op: str
     # The parameters as bound, relative times resolved.
     params: dict[str, Any]
-    # The digest of `params`.
+    # The digest of `params`; an ad hoc call's, which binds none, is its `statement_digest`.
     params_digest: str
     # The rows the digest covers.
     rows: int
+
+
+class ProvenQueryOut(BaseModel):
+    """A statement that ran over the refused statement's tables, as a `sql_refused`
+    rewrite's `proven_queries` lists it: its literals written `{pN:Type}`, the type of
+    each and the value each held when it ran."""
+
+    # The statement as it ran, each literal a typed parameter.
+    statement: Annotated[str, CONTENT]
+    params: list[ProvenParam]
+    # The value each parameter held, by name.
+    example: Annotated[dict[str, str | int | float], CONTENT]
+    # The live source's tables it reads, as lower-case `db.table`.
+    tables: Annotated[list[str], CONTENT]
+    # When the live source read its rows.
+    as_of: datetime | None = None
+    # The key of its record, which memory.get reads in the source's namespace.
+    memory_key: str
 
 
 class CompositeRef(BaseModel):

@@ -379,7 +379,7 @@ def test_a_baselined_file_is_recorded_without_running(tmp_path, monkeypatch) -> 
         def command(self, *a, **k):
             raise AssertionError("a baselined file must not run")
 
-    monkeypatch.setattr(_migrate, "_record", lambda ch, name, cs: recorded.append(name))
+    monkeypatch.setattr(_migrate, "_record", lambda ch, name, cs, **_: recorded.append(name))
     monkeypatch.setattr(_migrate, "_nlp_available", lambda ch: False)
     monkeypatch.setattr(_migrate, "_codec_settings", lambda ch: _migrate.NO_CODEC)
     rc = _migrate._apply_pending(
@@ -397,7 +397,7 @@ def test_a_file_recorded_without_running_stops_the_run_when_its_ledger_row_fails
     files = _write(tmp_path, [("005_base.sql", "SELECT 1;"), ("006_next.sql", "SELECT 1;")])
     ran: list[str] = []
 
-    def record(ch, name, cs) -> None:
+    def record(ch, name, cs, **_) -> None:
         raise RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED")
 
     monkeypatch.setattr(_migrate, "FAILED_MIGRATION", "")

@@ -34,6 +34,7 @@ const INFO = {
   visibility: "private",
   attribution_opt_out: [],
   label_person_writes: false,
+  decision_categories: [],
   label_settings: null,
   created_at: "",
   updated_at: "",

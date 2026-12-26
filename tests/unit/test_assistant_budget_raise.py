@@ -11,6 +11,7 @@ import pytest
 from server.assistant.app import runtime
 from server.core.errors import RateLimitedError
 from server.identity.app.collection_budgets import handle_collection_budget_set
+from server.llm import customer
 from server.observability import budget
 from server.settings import settings
 from tests.unit.budget_fake import age_entry, spend_rows
@@ -35,7 +36,7 @@ def gate(store: Store, monkeypatch: pytest.MonkeyPatch) -> Store:
     assert store.row is not None
     store.row["daily_cost_cap_usd"] = 1.0
     monkeypatch.setattr(store, "query_all", spent)
-    monkeypatch.setattr(runtime, "switched_off", on)
+    monkeypatch.setattr(customer, "switched_off", on)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
     for name, value in {
         "assistant_enabled": True,

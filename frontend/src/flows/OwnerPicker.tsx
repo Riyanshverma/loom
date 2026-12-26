@@ -1,6 +1,9 @@
-import { useId, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useState, type KeyboardEvent } from "react";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { listStewardship } from "../api/stewardship";
+import { reviewGroups, type ReviewGroups, STEWARDSHIP_LIMIT } from "../lib/stewardship";
+import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { fieldError } from "../components/ui/fieldError";
 import { allGrants } from "../lib/grantPages";
 import { mySpellings, namesMe } from "../lib/grantSubject";
@@ -16,6 +19,8 @@ export function OwnerPicker({
   org,
   namespace,
   allowGroup,
+  groups,
+  inactiveGroup,
   value,
   error,
   disabled,
@@ -24,22 +29,29 @@ export function OwnerPicker({
   org: string;
   namespace: string;
   allowGroup: boolean;
+  groups?: ReviewGroups;
+  inactiveGroup?: string;
   value: string;
   error: string | null;
   disabled: boolean;
   onChange: (value: string) => void;
 }) {
   const me = useStore((s) => s.whoami?.subject ?? "");
+  const [granted, setGranted] = useState<string[]>([]);
+  const [requested, setRequested] = useState(false);
+  const [assigned, setAssigned] = useState<ReadonlyMap<string, boolean>>();
   const [people, setPeople] = useState<Owner[]>([]);
-  const [status, setStatus] = useState("Loading members…");
+  const [memberStatus, setMemberStatus] = useState<string | null>(null);
   const [query, setQuery] = useState<string | null>(null);
-  const [active, setActive] = useState(-1);
+  // People and groups may arrive in either order. Keep the keyboard on the same owner.
+  const [highlight, setHighlight] = useState<string | null>(null);
   const id = useId();
   useAbortableEffect(
     async (signal, live) => {
       try {
-        const { rows, cut } = await allGrants({ org, namespace }, signal);
+        const { rows, cut } = await allGrants({ org, namespace }, queueReadSignal(signal));
         if (!live()) return;
+        setGranted(rows.filter((g) => g.status === "active" && g.subject.startsWith("group:")).map((g) => g.subject));
         const mine = mySpellings(me, rows);
         const choices = rows
           .filter((g) => g.status === "active" && isPersonSubject(g.subject))
@@ -56,31 +68,77 @@ export function OwnerPicker({
               a.subject.localeCompare(b.subject),
           );
         setPeople(choices);
-        setStatus(
-          cut
-            ? "Only some members are listed. You can type an account."
-            : choices.length
-              ? ""
-              : "No eligible members found. Add a writer or admin under Members.",
-        );
+        setMemberStatus(cut ? "Only some members are listed. You can type an account." : "");
       } catch {
-        if (live()) setStatus("Could not load members. You can still type an account.");
+        if (live()) setMemberStatus("Could not load members. You can still type an account.");
       }
     },
     [org, namespace, me],
   );
+  // A filtered register can already name some groups. Look for the rest on focus.
+  const complete = groups?.complete === true;
+  const loadingGroups = allowGroup && requested && !complete && !assigned;
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!loadingGroups) return;
+      try {
+        const list = await listStewardship(
+          { org, namespace },
+          {
+            mine: false,
+            problemsOnly: false,
+            limit: STEWARDSHIP_LIMIT,
+            fields: ["steward", "problem"],
+            signal: queueReadSignal(signal),
+          },
+        );
+        if (live()) setAssigned(reviewGroups(list.items ?? []));
+      } catch {
+        // Member selection and typing a known group still work without the list.
+        if (live()) setAssigned(new Map());
+      }
+    },
+    [loadingGroups, org, namespace],
+  );
+  const choices = [...people];
+  if (allowGroup) {
+    const known = new Map(granted.map((id) => [id, true]));
+    for (const [id, active] of groups?.known ?? []) known.set(id, active);
+    if (!complete && assigned) {
+      // A grant alone does not mean a synced group still has members.
+      for (const [id, active] of assigned) known.set(id, active && known.get(id) !== false);
+    }
+    // The item read can find an inactive team still present in the list or grants.
+    if (inactiveGroup) known.delete(inactiveGroup);
+    for (const subject of [...known.keys()].sort()) {
+      if (known.get(subject)) choices.push({ subject, role: "Group · Uses backup owner", self: false, viewer: false });
+    }
+  }
   const term = (query ?? "").trim().toLowerCase();
-  const matches = people.filter((p) => p.subject.toLowerCase().includes(term));
+  const matches = choices.filter((p) => p.subject.toLowerCase().includes(term));
+  const active = matches.findIndex((item) => item.subject === highlight);
   const group = value.trim().toLowerCase().startsWith("group:");
+  // Either the grants or the assignments can supply a group.
+  const waitingForGroups = loadingGroups || (allowGroup && memberStatus === null);
+  const message = group
+    ? waitingForGroups
+      ? "Loading groups…"
+      : ""
+    : (memberStatus ?? "Loading members…") || (loadingGroups ? "Loading groups…" : "");
   const expanded = query !== null && !disabled;
   const open = expanded && matches.length > 0;
+  // A second page of people can move a highlighted group down the list.
+  useLayoutEffect(() => {
+    if (open && active >= 0) document.getElementById(`${id}-${active}`)?.scrollIntoView({ block: "nearest" });
+  }, [active, id, open]);
   const close = () => {
     setQuery(null);
-    setActive(-1);
+    setHighlight(null);
   };
   const show = () => {
+    setRequested(true);
     setQuery("");
-    setActive(-1);
+    setHighlight(null);
   };
   const pick = (item: Owner) => {
     if (item.viewer) return;
@@ -93,9 +151,11 @@ export function OwnerPicker({
       event.stopPropagation();
       close();
     }
-    if (event.key === "Enter" && open && matches[active]) {
+    if (event.key === "Enter" && expanded && highlight !== null) {
+      // A late response can remove the option. Enter must not submit the form.
       event.preventDefault();
-      pick(matches[active]);
+      if (matches[active]) pick(matches[active]);
+      return;
     }
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
@@ -103,8 +163,7 @@ export function OwnerPicker({
     if (!matches.length) return;
     const next =
       event.key === "ArrowDown" ? (active + 1) % matches.length : active <= 0 ? matches.length - 1 : active - 1;
-    setActive(next);
-    document.getElementById(`${id}-${next}`)?.scrollIntoView({ block: "nearest" });
+    setHighlight(matches[next].subject);
   };
   return (
     <div>
@@ -112,7 +171,7 @@ export function OwnerPicker({
         <TextField
           id="steward-name"
           label="Review owner"
-          placeholder="Choose a person or type an account"
+          placeholder={allowGroup ? "Choose a person or group" : "Choose a person or type an account"}
           role="combobox"
           aria-expanded={open}
           aria-controls={id}
@@ -132,7 +191,7 @@ export function OwnerPicker({
           onChange={(s: string) => {
             onChange(s);
             setQuery(s);
-            setActive(-1);
+            setHighlight(null);
           }}
         />
         <Icon
@@ -164,8 +223,7 @@ export function OwnerPicker({
                 e.preventDefault();
                 pick(item);
               }}
-              onMouseEnter={() => setActive(index)}
-              className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2 ${item.viewer ? "cursor-not-allowed text-text-muted" : "cursor-pointer"} ${index === active ? "bg-surface-2" : ""}`}
+              className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2 ${item.viewer ? "cursor-not-allowed text-text-muted" : "cursor-pointer hover:underline"} ${index === active ? "bg-surface-2" : ""}`}
             >
               <span className="wrap-anywhere">
                 {item.subject}
@@ -175,9 +233,14 @@ export function OwnerPicker({
             </li>
           ))}
       </ul>
-      {expanded && !group && (status || !matches.length) && (
+      {expanded && (message || (!group && !matches.length)) && (
         <p role="status" className="mt-1 text-xs text-text-muted">
-          {status || "No matching members. Check the account or add a writer under Members."}
+          {message ||
+            (allowGroup
+              ? "No matching members or groups in this list. Check Members or type a synced group ID."
+              : choices.length
+                ? "No matching members. Check the account or add a writer under Members."
+                : "No eligible members found. Add a writer or admin under Members.")}
         </p>
       )}
       <p id="steward-hint" aria-live="polite" className="mt-1.5 text-xs text-text-muted">
@@ -190,7 +253,8 @@ export function OwnerPicker({
         ) : (
           <>
             Choose a writer or admin from Members.
-            {allowGroup && " For a synced group, enter group:<id>."}
+            {allowGroup &&
+              " Groups used here appear below people. To add another synced group, enter group:<id> using its ID from your identity provider."}
           </>
         )}
       </p>

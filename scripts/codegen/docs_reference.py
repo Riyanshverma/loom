@@ -44,13 +44,14 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import contextlib
 import functools
 import importlib
 import json
 import re
 import sys
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -443,6 +444,35 @@ def _parity_rows(op: Operation) -> list[str]:
     return [*out, ""]
 
 
+def _listing_rows(op: Operation) -> list[str]:
+    """For an op with a contract, the MCP listings that carry it under `listing_defaults`,
+    one row per tool and set of options left out, with every toolset that lists it so: the
+    options are `mcp_parity.hidden_fields`, and a call that sends one is served under that
+    option's own rules. Empty for an op with no contract or that no listing carries."""
+    if not op.contract:
+        return []
+    from server.transport.mcp_parity import PARITY_TOOLSETS, hidden_fields, listed_tool
+
+    rows: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    with listing_defaults():
+        for toolset in PARITY_TOOLSETS:
+            if tool := listed_tool(op, toolset):
+                hidden = tuple(sorted(hidden_fields(op, toolset)))
+                rows.setdefault((tool, hidden), []).append(toolset)
+    if not rows:
+        return []
+    out = [
+        "The options each MCP listing of this op leaves out; a call that sends one is served "
+        "under that option's own rules ([toolsets](../mcp.md#toolsets)):\n",
+        "| MCP toolset | Tool | Options not listed |",
+        "| --- | --- | --- |",
+    ]
+    for (tool, hidden), toolsets in rows.items():
+        names = ", ".join(_code(name) for name in hidden) or "none"
+        out.append(f"| {', '.join(_code(t) for t in toolsets)} | {_code(tool)} | {names} |")
+    return [*out, ""]
+
+
 def render_group(group: str, ops: list[Operation]) -> str:
     from server.transport.mcp_tools import _TOOL_DESCRIPTIONS
 
@@ -486,6 +516,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         out += _field_rows(op.input_model, with_default=True)
         out.append("")
         out += _parity_rows(op)
+        out += _listing_rows(op)
         out.append("| Output field | Type | Meaning |")
         out.append("| --- | --- | --- |")
         out += _field_rows(op.output_model, with_default=False)
@@ -1201,22 +1232,35 @@ LISTING_SETTINGS = (
 )
 
 
-async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, Any]]]:
-    """The `tools` array `tools/list` answers each connection with, built once each as
-    the transport builds it (`mcp._listing_params`, `mcp_auth`'s two headers). The
-    settings are put back as they were. The two headers have no value to put back: each
-    is set for every listing, in the copy of the caller's context `asyncio.run` gives
-    this coroutine, so the caller's own never change."""
-    from server.code.domain.scope import set_code_scope
+@contextlib.contextmanager
+def listing_defaults() -> Iterator[Settings]:
+    """The process's settings, with every setting a listing reads (`LISTING_SETTINGS`) at
+    the value it loads with until the block ends, then put back as they were: a page that
+    shows a listing does not follow the environment of the process that renders it."""
     from server.settings import settings
-    from server.transport.mcp_schemas import plugin_profile, set_tool_loading
-    from server.transport.mcp_tools import _tools_descriptor
 
     defaults = _loaded_defaults()
     saved = {name: getattr(settings, name) for name in LISTING_SETTINGS}
     try:
         for name in LISTING_SETTINGS:
             setattr(settings, name, getattr(defaults, name))
+        yield settings
+    finally:
+        for name, value in saved.items():
+            setattr(settings, name, value)
+
+
+async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, Any]]]:
+    """The `tools` array `tools/list` answers each connection with, built once each as
+    the transport builds it (`mcp._listing_params`, `mcp_auth`'s two headers), under
+    `listing_defaults`. The two headers have no value to put back: each is set for every
+    listing, in the copy of the caller's context `asyncio.run` gives this coroutine, so
+    the caller's own never change."""
+    from server.code.domain.scope import set_code_scope
+    from server.transport.mcp_schemas import plugin_profile, set_tool_loading
+    from server.transport.mcp_tools import _tools_descriptor
+
+    with listing_defaults() as settings:
         arrays: list[list[dict[str, Any]]] = []
         for listing in listings:
             settings.mcp_code_tools = listing.code_tools
@@ -1226,9 +1270,6 @@ async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, A
             profile = plugin_profile(listing.profile, listing.mode)
             arrays.append(await _tools_descriptor(toolset=listing.toolset, schema_profile=profile))
         return arrays
-    finally:
-        for name, value in saved.items():
-            setattr(settings, name, value)
 
 
 def _json_bytes(value: object) -> int:

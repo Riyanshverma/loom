@@ -685,6 +685,29 @@ def test_a_new_title_under_a_stricter_policy_masks_the_value_in_the_description_
     assert row["content"][span.start : span.end].strip() == HIDDEN
 
 
+def test_a_first_write_of_an_extracted_original_is_screened_under_the_source_s_policy(
+    world: ops._World,
+    library: ops._Library,
+    files: _Files,
+    stricter: Callable[[], None],
+    reads: list[list[str]],
+) -> None:
+    """Fails when the first write of a document extracted from its original stores a value
+    the source's policy masks in clear, in its text or in its description."""
+    src = world.assign()
+    claim = ops._claim().claim
+    uri = assigned_uri(src.source_id, "page-1")
+    stricter()
+    keyed = f"The quay gate opens with {CLOUD} after dark."
+    files.blocks = (Block(id="b1", type="paragraph", text=keyed),)
+    files.upload(PDF)
+    assert ops._put(claim, _original(upload_id=UPLOAD_ID)).status == "stored"
+    row = library.docs[uri]
+    masked = keyed.replace(CLOUD, screen.mask("cloud_key"))
+    assert row["description"] == masked
+    assert CLOUD not in row["content"] and screen.mask("cloud_key") in row["content"]
+
+
 def test_the_same_bytes_at_another_revision_write_the_row_alone_and_keep_their_reading(
     world: ops._World, library: ops._Library, files: _Files
 ) -> None:

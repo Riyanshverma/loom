@@ -112,11 +112,13 @@ _CATALOGUE_FILE_RE = re.compile(
 
 
 # Prose files — documentation, release notes, changelogs — by extension or by a
-# changelog-style name, never by a directory word (`src/Coordination/Changelog.cpp`
-# is code). A bug report's words are the ones the release notes repeat, so prose
+# changelog-style name. Only published HTML uses the directory name.
+# A bug report's words are the ones the release notes repeat, so prose
 # outranks the source it describes: asked with public bug reports, a prose file
 # ranked first on a quarter of them although every fix changed only source.
 _PROSE_EXT_RE = re.compile(r"\.(?:md|mdx|markdown|rst|adoc|txt)$", re.I)
+# The same markup in a template or a hand-written page can be the implementation.
+_PUBLISHED_HTML_RE = re.compile(r"(?:^|/)(?:_site|_build/(?:dir)?html)/.+\.html?$", re.I)
 _PROSE_NAME_RE = re.compile(
     r"(?:^|/)(?:CHANGELOG|CHANGES|HISTORY|NEWS|RELEASE[-_]?NOTES)(?:\.[a-z]+)?$", re.I
 )
@@ -145,7 +147,7 @@ def is_prose_path(path: str) -> bool:
     """True for a documentation or release-notes file (`CMakeLists.txt` is build code)."""
     if path.rsplit("/", 1)[-1].lower() == "cmakelists.txt":
         return False
-    if _PROSE_EXT_RE.search(path):
+    if _PROSE_EXT_RE.search(path) or _PUBLISHED_HTML_RE.search(path):
         return True
     return bool(_PROSE_NAME_RE.search(path)) and not _CODE_EXT_RE.search(path)
 
@@ -554,6 +556,19 @@ def _functions_first(
     return out, True
 
 
+def _function_report(table: dict[str, float] | None, tokens: list[str]) -> bool:
+    return table is _KIND_PRIOR_TABLES["functions_first"] and _is_long(tokens)
+
+
+def preview_caller_boost_allowed(query: str, table: dict[str, float] | None) -> bool:
+    """Caller counts cannot undo the report's function order or rank tests by usage."""
+    tokens = code_tokens(query)
+    intent = _intent_lexemes(tokens)
+    if intent & _TEST_INTENT_TOKENS:
+        return False
+    return not _function_report(table, tokens) or bool(intent & _DOC_INTENT_TOKENS)
+
+
 def _apply_kind_prior(
     ranked: list[CodeUnit], query: str, table: dict[str, float], *, reranked: bool = False
 ) -> tuple[list[CodeUnit], str]:
@@ -568,7 +583,7 @@ def _apply_kind_prior(
         return ranked, f"kind_prior={label}"
     tokens = code_tokens(query)  # read once: the length, both intents and the kind word
     intent = _intent_lexemes(tokens)
-    report = table is _KIND_PRIOR_TABLES["functions_first"] and not reranked and _is_long(tokens)
+    report = not reranked and _function_report(table, tokens)
     functions_first = report and not intent & _DOC_INTENT_TOKENS
     if not functions_first and query_names_file(query):
         return ranked, f"kind_prior={label}:skip_file"

@@ -223,17 +223,17 @@ class MemoryStore:
         include_tombstoned: bool = False,
         **_: Any,
     ) -> list[mr.MemoryRow]:
-        """The key's live head under its target and under the target's derived shadow, a
-        deleted one too with `include_tombstoned`."""
+        """The key's live head under its target and under the target's derived shadow; with
+        `include_tombstoned`, the deleted one of a name that holds no live one."""
         target = target_of(identity.namespace)
         heads = []
         for name in (target, shadow_of(target)):
-            head = await self.get_by_key(
-                identity.model_copy(update={"namespace": name}),
-                memory_key,
-                scope=scope,
-                include_tombstoned=include_tombstoned,
-            )
+            named_as = identity.model_copy(update={"namespace": name})
+            head = await self.get_by_key(named_as, memory_key, scope=scope)
+            if head is None and include_tombstoned:
+                head = await self.get_by_key(
+                    named_as, memory_key, scope=scope, include_tombstoned=True
+                )
             if head is not None:
                 heads.append(head)
         return heads
@@ -426,7 +426,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
         monkeypatch.setattr(target, lambda: client, raising=False)
     for target in (
         "server.memory.app.handlers.get_embedder",
-        "server.memory.app.set_commit.get_embedder",
+        "server.memory.app.write.get_embedder",
         "server.memory.app.update.get_embedder",
     ):
         monkeypatch.setattr(target, lambda: FixedEmbedder(), raising=False)

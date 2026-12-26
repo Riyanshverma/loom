@@ -374,7 +374,11 @@ def test_the_gate_refuses_until_every_live_replica_runs_the_migration(
     _fleet(monkeypatch, *(fleet or ()), error=fleet is None)
     with pytest.raises(OverloadedError) as refused:
         asyncio.run(archive_import.require_fleet())
-    assert refused.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert refused.value.extra == {
+        "retry_after_s": 30,
+        "reason": "rollout_incomplete",
+        "retryable": True,
+    }
     assert refused.value.message == machines.ROLLOUT_INCOMPLETE
 
 

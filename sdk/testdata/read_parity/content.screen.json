@@ -1,0 +1,24 @@
+{
+  "op": "content.screen",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "text": "Write to ada@example.com.",
+    "destination": "everyone"
+  },
+  "answer": {
+    "verdict": "redact",
+    "screened": true,
+    "spans": [
+      {
+        "start": 9,
+        "end": 24,
+        "kind": "email"
+      }
+    ],
+    "redacted": "Write to [removed: email].",
+    "revision": "d3ff30f357ea",
+    "enabled": false
+  },
+  "volatile": []
+}

@@ -207,6 +207,9 @@ class FakePg:
                     and vi.serving_graph(row["value"], row["detail"]) is not None,
                     "by_upgrade": (slot == vi.METHOD or slot.startswith(f"{vi.METHOD}/"))
                     and row["detail"].get(vi.SOURCE) == vi.UPGRADE,
+                    "target": row["detail"].get("method"),
+                    "serving": row["detail"].get(vi.SERVING),
+                    "dropped": vi.DROPPED_AT in row["detail"],
                 }
                 for o, ns, slot in keys
                 if o == args[0]
@@ -216,14 +219,14 @@ class FakePg:
             scope = args
             return self._raw([k for k in keys if k[2] in build and k[: len(scope)] == scope])
         if sql == s.GRAPH_BYTES_HELD:
-            # A ready graph, one catching up, and a graph a build keeps serving, at the
-            # figure that graph's build recorded.
+            # A ready graph, one catching up, and a graph a build or a move to another
+            # method keeps serving, at the figure that graph's build recorded.
             held: list[tuple[str, str, int]] = []
             for (o, ns, slot), row in self.rows.items():
                 graph = vi.serving_graph(row["value"], row["detail"])
                 indexed = self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
                 ready = row["value"] == vi.READY or vi.READY_AT in row["detail"]
-                if slot == vi.BUILD and indexed and (ready or graph is not None):
+                if slot == vi.BUILD and (graph is not None or (indexed and ready)):
                     facts = row["detail"] if graph is None else graph
                     held.append((o, ns, vi.graph_bytes(facts.get(vi.GRAPH_BYTES))))
             return [

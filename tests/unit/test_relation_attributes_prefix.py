@@ -40,11 +40,9 @@ def test_a_relation_without_a_family_keeps_its_rules() -> None:
     assert isinstance(refused, relations.Refusal) and refused.reason == "attribute_unknown"
 
 
-def _rest(name: str) -> relations.RelationIndex:
+def _rest(name: str) -> relations.SpelledBy:
     every = relations.index([]).relations
-    return relations.RelationIndex(
-        relations={n: d for n, d in every.items() if n != name}, spellings={}
-    )
+    return relations.spelled_by(d for n, d in every.items() if n != name)
 
 
 def test_only_the_seed_relation_of_its_name_declares_a_family() -> None:

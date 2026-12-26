@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from server.auth import alias_rows, scim
-from server.core import governance_journal, instances
+from server.auth import alias_rows, machines, scim
+from server.core import ch, governance_journal, instances
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.core.governance_fields import Effect
@@ -42,7 +42,6 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceMailbox,
     KnowledgeSourceMailboxEvidence,
 )
-from server.knowledge.app import source_gates
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import (
     UNREADABLE,
@@ -76,8 +75,11 @@ FIELDS: Final = ("shape", *MAIL_CARD_FIELDS)
 
 
 async def require_fleet() -> None:
-    """503 `rollout_incomplete` until every live process reads mail sources."""
-    await source_gates.require_fleet(rules.MAIL_SOURCES_MIGRATION)
+    """503 `rollout_incomplete` until every live process reads mail sources. Every caller
+    asks before it writes anything, so the refusal is resendable on an op that is not
+    idempotent too (`retryable`)."""
+    if not await machines.fleet_at(ch.get_client(), rules.MAIL_SOURCES_MIGRATION):
+        raise machines.rollout_refusal(stored_nothing=True)
 
 
 # -- facts ------------------------------------------------------------------------------------
@@ -122,8 +124,9 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
 async def require_facts(org: str, addresses: Collection[str]) -> Facts:
     """`facts_for` for a call that sends mail fields (the assignment, its preview, the
     update): 503 OVERLOADED `person_stores_unread` when a store cannot be read, so the call
-    decides and writes nothing and can be retried. A claim refuses every mailbox
-    `person_stores_unread` instead."""
+    decides and writes nothing and can be retried. Every caller asks before it writes
+    anything, so the refusal is resendable on an op that is not idempotent too
+    (`retryable`). A claim refuses every mailbox `person_stores_unread` instead."""
     facts = await facts_for(org, addresses)
     if not facts.readable:
         raise OverloadedError(
@@ -131,6 +134,7 @@ async def require_facts(org: str, addresses: Collection[str]) -> Facts:
             f"nothing was written. Retry in {FACTS_RETRY_S} s.",
             retry_after_s=FACTS_RETRY_S,
             reason="person_stores_unread",
+            retryable=True,
         )
     return facts
 
@@ -269,7 +273,9 @@ def _most() -> int:
 def stored_config(raw: str) -> MailConfig | None:
     """A card's `mail` column as this build reads it. A column a later build wrote, which
     this build cannot read, answers 503 `rollout_incomplete`, as any call that waits for
-    every process to run that build does: never read as a source with no mailbox."""
+    every process to run that build does: never read as a source with no mailbox. Every
+    caller reads the column before it writes anything, so the refusal is resendable on an
+    op that is not idempotent too (`retryable`)."""
     try:
         return rules.mail_config(raw)
     except rules.MailUnreadable as e:
@@ -278,6 +284,7 @@ def stored_config(raw: str) -> MailConfig | None:
             f"Loom server runs yet; nothing was written. Retry in {ROLLOUT_RETRY_S} s.",
             retry_after_s=ROLLOUT_RETRY_S,
             reason="rollout_incomplete",
+            retryable=True,
         ) from e
 
 

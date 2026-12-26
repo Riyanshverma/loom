@@ -147,14 +147,48 @@ describe("each mark", () => {
     expect(tickTexts("x")).toEqual(["09:00:00", "09:00:30", "09:01:00"]);
   });
 
-  it("writes only the times it labels", () => {
+  it("writes only the times it labels, and the first and last to measure them", () => {
     const spec = specOfTimes("2026-01-01T00:00:00Z", 10_000, 5 * 60_000);
-    const written = vi.spyOn(Date.prototype, "toISOString");
+    // `format` is a getter that returns the bound formatter; TypeScript's lib types it as a method.
+    const written = vi.spyOn(Intl.DateTimeFormat.prototype as { format: unknown }, "format", "get");
     draw(spec);
     const labels = tickTexts("x");
     expect(labels.length).toBeGreaterThan(1);
     expect(labels.length).toBeLessThanOrEqual(12);
-    expect(written.mock.calls.length).toBeLessThan(10 * labels.length);
+    expect(written.mock.calls.length).toBeGreaterThanOrEqual(labels.length);
+    expect(written.mock.calls.length).toBeLessThanOrEqual(labels.length + 2);
+  });
+
+  it("labels a burst of times and a time long after it without laying one label over another", () => {
+    const burst = Array.from({ length: 12 }, (_, i) => ({
+      x: `2026-01-01 00:${String(5 * i).padStart(2, "0")}:00`,
+      y: i,
+    }));
+    draw(specOf("line", [...burst, { x: "2026-01-02 00:00:00", y: 12 }], { xType: "temporal" }));
+    expect(tickTexts("x")).toEqual(["Jan 1, 00:00", "Jan 2, 00:00"]);
+  });
+
+  it("keeps the labels at the plot's ends inside the drawing", () => {
+    // About 6.5 px a character at 11 px, as the chart estimates a label's width.
+    const half = (t: Element) => ((t.textContent ?? "").length * 6.5) / 2;
+    const days = ["2026-01-03", "2026-01-10", "2026-01-17"].map((x, i) => ({ x, y: i }));
+    draw(specOf("line", days, { xType: "temporal" }));
+    const ticks = [...marks('[data-tick="x"]')];
+    expect(ticks.map((t) => t.textContent)).toEqual(["Jan 3, 2026", "Jan 10, 2026", "Jan 17, 2026"]);
+    for (const t of ticks) {
+      const x = Number(t.getAttribute("x"));
+      expect(x - half(t)).toBeGreaterThanOrEqual(0);
+      expect(x + half(t)).toBeLessThanOrEqual(380);
+    }
+  });
+
+  it("labels every month start of a year in the expanded panel", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 856 } as DOMRect);
+    const months = Array.from({ length: 12 }, (_, i) => ({ x: `2026-${String(i + 1).padStart(2, "0")}-01`, y: i }));
+    draw(specOf("line", months, { xType: "temporal" }));
+    expect(tickTexts("x")).toEqual(
+      ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map((m) => `${m} 2026`),
+    );
   });
 
   it("steps a line over years by whole years, written as years", () => {
@@ -230,6 +264,34 @@ describe("each mark", () => {
         .getAllByRole("listitem")
         .map((li) => li.textContent),
     ).toEqual(["eu: 3 (75%)", "us: 0 (0%)", "apac: 1 (25%)"]);
+  });
+
+  it("draws a slice per row of a repeated category, all in its paint, and lists the category once", () => {
+    draw(
+      specOf(
+        "arc",
+        [
+          { x: "eu", y: 3 },
+          { x: "us", y: 1 },
+          { x: "eu", y: 1 },
+          { x: "apac", y: null },
+          { x: "apac", y: null },
+        ],
+        { x: "region" },
+      ),
+    );
+    const slices = [...marks('[data-mark="slice"]')];
+    expect(slices.map((s) => [s.getAttribute("data-x"), s.getAttribute("data-y")])).toEqual([
+      ["eu", "3"],
+      ["us", "1"],
+      ["eu", "1"],
+    ]);
+    const items = within(screen.getByRole("list", { name: "region" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual(["eu: 4 (80%)", "us: 1 (20%)", "apac: no value"]);
+    const fills = slices.map((s) => s.getAttribute("fill"));
+    expect(fills[0]).toBe(fills[2]);
+    expect(fills[0]).not.toBe(fills[1]);
+    expect(items.slice(0, 2).map((li) => li.querySelector("rect")?.getAttribute("fill"))).toEqual(fills.slice(0, 2));
   });
 
   it("lists a pie's small values to their significant digits", () => {
@@ -520,6 +582,7 @@ describe("charts left out", () => {
       "A chart was left out: it had more series than one chart may draw.",
       "A chart was left out: the answer already had its most charts.",
       "A chart was left out: the query's rows were cut, so it would have missed some.",
+      "A chart was left out: it showed something your organization keeps out of shared conversations.",
       "A chart was left out: it could not be drawn.",
       "A chart was left out: it could not be drawn.",
     ]);

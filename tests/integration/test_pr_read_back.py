@@ -284,11 +284,11 @@ async def test_an_edge_write_failing_once_is_repaired_on_the_retry(
     real = decision_lineage.record_mined
     calls: list[int] = []
 
-    async def fail_once(org: str, mined: Any) -> Any:
+    async def fail_once(org: str, mined: Any, **kw: Any) -> Any:
         calls.append(len(mined))
         if len(calls) == 1:
             raise TimeoutError("edge write timed out")
-        return await real(org, mined)
+        return await real(org, mined, **kw)
 
     async def edges() -> list[Any]:
         found = await decision_sources.edges_of_decisions(

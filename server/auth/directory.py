@@ -138,6 +138,11 @@ class NamespaceDirectory(Protocol):
         comma list; the memory fan-out's by default)."""
         ...
 
+    async def is_deleted(self, org: str, namespace: str) -> bool:
+        """Whether `namespace.delete` soft-deleted (org, namespace). Raises
+        `ClassificationUnavailable` when the directory cannot be read."""
+        ...
+
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:
         """Those of `namespaces` whose visibility is public; one of unknown
         visibility is not."""

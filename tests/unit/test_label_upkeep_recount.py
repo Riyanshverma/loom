@@ -199,6 +199,27 @@ async def test_clears_in_many_targets_of_an_org_move_its_watermark_once(
     assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
 
 
+async def test_a_watermark_move_that_fails_is_a_failed_leg_of_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a move of the org's removal watermark that keeps failing leaves no mark
+    on the pass: the clears stand and the worker's status shows nothing wrong."""
+    ch = _world(monkeypatch, _entry(est_rows=5), carried=0)
+
+    async def changed(org: str, subjects: Any = None, *, kind: str = "") -> None:
+        raise TimeoutError("Code: 159. Timeout exceeded")
+
+    monkeypatch.setattr(grant_cache, "changed", changed)
+    ctx = pass_context.begin(label_upkeep.WORKER)
+    try:
+        out = await label_upkeep.recount_pass(ORG)
+    finally:
+        pass_context.clear()
+    assert len(ch.inserted("label_removals")) == 1 and out["cleared"] == 1
+    assert ctx.count == 1
+    assert ctx.failures[0][:2] == ("label summary clears", "TimeoutError")
+
+
 @pytest.mark.parametrize("rebuild", [True, False], ids=["a-rebuild", "a-daily-count"])
 async def test_a_count_that_adds_an_entry_and_clears_one_moves_the_watermark_once(
     monkeypatch: pytest.MonkeyPatch, rebuild: bool

@@ -1,9 +1,10 @@
 /** The Governance tab of a namespace's and a collection's settings: the attribution opt-out
  *  list by its masked hints, additions and a removal each through a dry run and a confirm,
  *  the row read-only on a server that does not serve it, and locked with why to the owner
- *  completing a namespace's registration, who is not its admin; and the labelling of
- *  people's writes, an off-or-on choice each subject saves through its own call, read-only
- *  when the server could not read it. */
+ *  completing a namespace's registration, who is not its admin; the labelling of people's
+ *  writes, an off-or-on choice each subject saves through its own call, read-only when the
+ *  server could not read it; and the decision categories, edited in place, reset to the
+ *  defaults, and locked with why to anyone but an admin. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { NamespaceInfo } from "../../api";
@@ -37,6 +38,7 @@ const INFO: NamespaceInfo = {
   archived_down_rank_factor: null,
   attribution_opt_out: [{ hint: "a•••@example.com", added_at: "2026-03-02T10:00:00Z" }],
   label_person_writes: false,
+  decision_categories: [],
   label_settings: null,
   created_at: "",
   updated_at: "",
@@ -156,6 +158,66 @@ describe("the Governance tab", () => {
     expect(within(row).getByLabelText("Email to remove")).toBeDisabled();
     expect(within(row).getByRole("button", { name: "Add…" })).toBeDisabled();
     expect(within(row).getByRole("button", { name: "Remove…" })).toBeDisabled();
+  });
+
+  // Fails when an empty list does not say the defaults apply, a typed list is not sent as
+  // the server stores it, or Use the defaults does not send the emptied list.
+  it("edits the decision categories, and resets them to the defaults", async () => {
+    const { view } = await tab(COLLECTION);
+    const box = screen.getByLabelText("Decision categories");
+    expect(box).toHaveValue("");
+    expect(box).toHaveAttribute("placeholder", "product, engineering, operations, commercial, people, policy");
+    expect(screen.getByText(/Empty, so decisions take the defaults: product, engineering/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use the defaults" })).toBeDisabled();
+    fireEvent.change(box, { target: { value: " Billing,  data   platform, billing ," } });
+    expect(screen.queryByText(/Empty, so decisions take the defaults/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await settle();
+    expect(posted()).toEqual([
+      [
+        "/v1/collection.settings_set",
+        { org: "dev", namespace: "col-plans", decision_categories: ["billing", "data platform"] },
+      ],
+    ]);
+    view.unmount();
+
+    fetchMock.mockClear();
+    await tab(COLLECTION, { ...INFO, decision_categories: ["billing", "data platform"] });
+    const listed = screen.getByLabelText("Decision categories");
+    expect(listed).toHaveValue("billing, data platform");
+    expect(screen.queryByText(/Empty, so decisions take the defaults/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Use the defaults" }));
+    expect(listed).toHaveValue("");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await settle();
+    expect(posted()).toEqual([
+      ["/v1/collection.settings_set", { org: "dev", namespace: "col-plans", decision_categories: [] }],
+    ]);
+  });
+
+  // Fails when someone who does not administer the subject can edit the categories, or the
+  // reset says nothing of why it does nothing.
+  it("locks the decision categories for a caller who is not an admin, and says why", async () => {
+    stored = { ...INFO, decision_categories: ["billing"] };
+    render(
+      <GovernanceTab
+        subject={NAMESPACE}
+        info={stored as NamespaceInfo}
+        admin={false}
+        locked={false}
+        reread={async () => stored as NamespaceInfo}
+        hold={(run) => run()}
+      />,
+    );
+    await settle();
+    expect(screen.getByLabelText("Decision categories")).toBeDisabled();
+    expect(screen.getByLabelText("Decision categories")).toHaveValue("billing");
+    const reset = screen.getByRole("button", { name: "Use the defaults" });
+    expect(reset).toHaveAttribute("aria-disabled", "true");
+    expect(reset).toHaveAccessibleDescription("Only an admin of the namespace changes its decision categories.");
+    await userEvent.click(reset);
+    expect(screen.getByLabelText("Decision categories")).toHaveValue("billing");
+    expect(posted()).toEqual([]);
   });
 
   // Fails when an admin's list the server did not serve stops saying it could not be read.

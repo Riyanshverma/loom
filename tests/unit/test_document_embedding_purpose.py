@@ -63,7 +63,7 @@ async def test_memory_update_embeds_document_axes(key_text: str) -> None:
 @pytest.mark.parametrize("query_first", [True, False], ids=["query-first", "document-first"])
 async def test_write_retry_cache_does_not_cross_embedding_purposes(query_first: bool) -> None:
     embedder = PurposeEmbedder()
-    cached = ReusedVectors(embedder)
+    cached = ReusedVectors(lambda: embedder)
     if query_first:
         assert await cached.embed("same text") == [1.0, 0.0]
     assert await cached.embed_many(["same text", "same text"]) == [[0.0, 2.0], [0.0, 2.0]]

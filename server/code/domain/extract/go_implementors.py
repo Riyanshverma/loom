@@ -333,49 +333,50 @@ def implementor_type_names(
     return out
 
 
-def candidate_method_ids(
+def candidate_method_keys(
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
-) -> list[str]:
-    """The concrete methods whose signatures the interface side wants to check: every
-    `function` row of a method name one of this file's interfaces requires, outside this
-    file. The ingest reads their rows once and hands the signatures in as
-    `go_method_sigs`."""
+) -> list[tuple[str, str]]:
+    """The (qualified_name, symbol_id) keys of every row outside this file that the lane
+    reads by key: the methods an interface here requires, the fields a receiver chain types
+    through, the bound types' struct and type rows, and the consts and vars the receivers
+    name. The ingest reads them once for `go_method_sigs`, `go_struct_embeds`,
+    `go_value_types`, `go_type_elems` and `go_type_aliases`."""
     if pf.lang != "go":
         return []
     local = {s.id for s in pf.symbols}
     d = _Derivation(pf, name_table, edge_cls=None)
-    ids: list[str] = []
+    keys: list[tuple[str, str]] = []
     for iface in (s for s in pf.symbols if s.kind == "interface"):
         for name in d.wanted_of(iface):
             for sid, qn, kind in name_table.get(name, []):
                 if kind == "function" and _type_prefix(qn) and sid not in local:
-                    ids.append(sid)
+                    keys.append((qn, sid))
     # The field rows a receiver chain of this file may type through
     # (`c.compression.String()` with `c`'s struct elsewhere)
     from server.code.domain.extract.go_receivers import GoReceiverTyper
 
     typer = GoReceiverTyper(pf)
     for _head, field in typer.chain_fields():
-        for sid, _qn, kind in name_table.get(field, []):
+        for sid, qn, kind in name_table.get(field, []):
             if kind == "field" and sid not in local:
-                ids.append(sid)
+                keys.append((qn, sid))
     # The struct rows of the bound types, for the embeds their signatures list (`type T
     # struct{+Base}`) — cross-file promotion; Their `type` rows too, for a named
     # container's element
     for tname in typer.type_names():
-        for sid, _qn, kind in name_table.get(tname, []):
+        for sid, qn, kind in name_table.get(tname, []):
             if kind in ("struct", "type") and sid not in local:
-                ids.append(sid)
+                keys.append((qn, sid))
     # Package-level consts / vars the file's receivers name but the tree does not type —
     # their rows carry the declared type
     from server.code.domain.extract.go_receivers import unbound_receiver_heads
 
     for head in unbound_receiver_heads(pf, typer):
-        for sid, _qn, kind in name_table.get(head, []):
+        for sid, qn, kind in name_table.get(head, []):
             if kind in ("const", "var") and sid not in local:
-                ids.append(sid)
-    return list(dict.fromkeys(ids))
+                keys.append((qn, sid))
+    return list(dict.fromkeys(keys))
 
 
 def value_type(signature: str) -> str:
@@ -468,7 +469,7 @@ def implementor_edges(
 
 __all__ = [
     "IMPLEMENTS_CONFIDENCE",
-    "candidate_method_ids",
+    "candidate_method_keys",
     "compatible",
     "implementor_edges",
     "implementor_type_names",

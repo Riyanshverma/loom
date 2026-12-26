@@ -243,6 +243,7 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
       token_budget: 600,
       include_body: !lookup.compact && lookup.includeBody === true,
       include_history: false,
+      include_relationships: false,
       include_examples: false,
       uses: false,
       uses_brief: false,
@@ -557,15 +558,11 @@ const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
 // with them.
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// A document: the index's document suffixes, a change log, release notes or a
-// README by its name, and a text file of a documentation directory that is
-// not a build file. `changelog`, `release notes` and `readme` name one in any
-// letter case, as the index's ranking reads the first two. `CHANGES`,
-// `HISTORY` and `NEWS` name one as written here: in lower case each is also
-// the name of a script (`bin/history`), which the ranking reads as a change
-// log all the same.
+// HTML outside a published documentation tree can be a template or an application page.
+// CHANGES, HISTORY and NEWS are case sensitive because bin/history can be a script.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
+  /(?:^|\/)(?:_site|_build\/(?:dir)?html)\/.+\.html?$/i,
   /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,

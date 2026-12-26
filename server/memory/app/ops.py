@@ -615,10 +615,12 @@ async def handle_memory_resolve_orphan_duplicates(
             memory_ids=memory_ids,
         )
 
-    await conflicts_repo.mark_active_by_ids(input.org, memory_ids, namespace=input.namespace)
+    reactivated = await conflicts_repo.mark_active_by_ids(
+        input.org, memory_ids, namespace=input.namespace
+    )
     return MemoryResolveOrphanDuplicatesOutput(
         candidates=len(memory_ids),
-        reactivated=len(memory_ids),
+        reactivated=reactivated,
         dry_run=False,
         memory_ids=memory_ids,
     )

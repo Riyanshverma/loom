@@ -54,6 +54,12 @@ One target's assignment, state and newest reviews.
 | `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `all` | `loom_stewardship_get` | `agent`, `audience`, `include_per_item`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |

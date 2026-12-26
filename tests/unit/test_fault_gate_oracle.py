@@ -191,7 +191,7 @@ def test_a_pending_write_still_open_may_follow_the_last_answered_version() -> No
 
 @pytest.mark.parametrize("last_pending", [False, True])
 @pytest.mark.parametrize("kind", ["timed out", "pending"])
-def test_an_open_write_read_back_below_the_last_answered_version_landed_first(
+def test_an_open_write_read_back_below_the_last_writes_version_landed_first(
     kind: str, last_pending: bool
 ) -> None:
     """A write still open when the last one was sent replaced it only at a later version, or

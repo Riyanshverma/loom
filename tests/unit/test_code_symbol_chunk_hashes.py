@@ -7,7 +7,10 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
 from server.code.store.index import CodeRepo
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl_less_vector_codec
 
 
 class _CH:
@@ -17,6 +20,8 @@ class _CH:
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
         self.calls.append((sql, dict(params or {})))
+        if "has(symbol_ids," in sql:
+            return [{"h": b"aa\x00\x00"}] if (params or {}).get("id") == "tagged" else []
         if "arrayJoin(symbol_ids)" in sql:
             return [{"sid": "tagged", "h": b"aa" + b"\x00" * 2}]
         return [c for c in self.chunks if c["path"] in (params or {}).get("paths", [])]
@@ -66,3 +71,38 @@ def test_no_pending_rows_reads_nothing_more() -> None:
     ch = _CH([])
     out = asyncio.run(CodeRepo(ch).chunk_hashes_for_symbols("o", "n", ["tagged"]))  # type: ignore[arg-type]
     assert out == {"tagged": "aa"} and len(ch.calls) == 1
+    sql, params = ch.calls[0]
+    assert params == {"org": "o", "ns": "n", "id": "tagged"}
+    assert "arrayJoin" not in sql and "GROUP BY" not in sql
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_single_tag_matches_batch_and_a_missing_tag_uses_the_line() -> None:
+    # The earliest tag is dead. Its copies in another namespace and another org are live.
+    insert = """
+        INSERT INTO loom.code_chunks
+            (org, namespace, path, symbol_ids, start_line, end_line, content_hash, tombstoned_at, version)
+        VALUES
+    """
+    repo = CodeRepo(
+        LocalCH(
+            ddl_less_vector_codec("code_chunks"),
+            "SYSTEM STOP MERGES loom.code_chunks",
+            insert
+            + """
+            ('o', 'n', 'old.py', ['tag'], 1, 10, 'old', NULL, 1),
+            ('o', 'else', 'old.py', ['tag'], 1, 10, 'other', NULL, 1),
+            ('else', 'n', 'old.py', ['tag'], 1, 10, 'other', NULL, 1),
+            ('o', 'n', 'b.py', ['tag'], 12, 20, 'later', NULL, 1),
+            ('o', 'n', 'a.py', ['other', 'tag'], 5, 9, 'first', NULL, 1)
+        """,
+            insert + "('o', 'n', 'old.py', ['tag'], 1, 10, 'old', 1, 2)",
+        )
+    )
+    assert await repo.chunk_hashes_for_symbols("o", "n", ["tag"]) == {"tag": "first"}
+    assert await repo.chunk_hashes_for_symbols("o", "n", ["tag", "absent"]) == {"tag": "first"}
+    assert await repo.chunk_hashes_for_symbols("o", "n", ["absent"]) == {}
+    rows = [{"symbol_id": "absent", "path": "b.py", "start_line": 15}]
+    assert await repo.chunk_hashes_for_symbols("o", "n", ["absent"], rows=rows) == {
+        "absent": "later"
+    }

@@ -27,8 +27,8 @@ from server.erasure.domain.person_hash import hash_prefix
 from server.erasure.domain.scopes import ERASED, SESSION_NAMESPACE_COLUMNS
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import removal_markers
-from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_deadline,
     count_then_mutate,
     delete_scoped,
     namespaces_of,
@@ -619,7 +619,7 @@ async def delete_decision_strata_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every row naming the user under any of `spellings`, whenever it was written: their
-    claims, labels and adjudications, and the tasks they drew."""
+    claims, labels and adjudications, the tasks they drew and the reports they computed."""
     with sequential_reads():
         return await delete_scoped(
             DECISION_STRATA_TABLE,
@@ -694,7 +694,7 @@ async def count_late_read_receipts(
     else:
         where, params = _reader_receipts(spellings, up_to_recorded=True)
     total = 0
-    with _count_deadline(scope_type):
+    with count_deadline(scope_type):
         for table in RECEIPT_TABLES:
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {where}",
@@ -1354,18 +1354,22 @@ async def delete_index_state_by_namespace(
 
 async def delete_index_build_row(
     org: str,
-    namespace: str,
+    namespace: str | Sequence[str],
     *,
     table: str = "loom.chunk_vector_state",
+    slot: str = "build",
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `build` row alone in `table` (a status word, counters and a
-    cursor that is a copy of a source key). The slot is in the predicate, so a `method`
-    or a `reset` row written while the delete runs stays."""
+    """The `build` row alone of the namespace, or of each namespace of a list, in
+    `table` (a status word, counters, and a cursor and recall sample that are copies of
+    source keys), of the slot an index's build row takes (`IndexSpec.slot`). The slot is
+    in the predicate, so a `method` or a `reset` row written while the delete runs stays,
+    and so does another index's `build` row of the same table."""
+    one = isinstance(namespace, str)
     await erasure_mutations.run_lightweight_delete(
         table,
-        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
-        params={"org": org, "ns": namespace},
+        where=f"org = {{org:String}} AND {NS_EQ if one else NS_IN} AND slot = {{slot:String}}",
+        params={"org": org, "ns": namespace if one else namespaces_of(namespace), "slot": slot},
         ch=ch,
     )
 

@@ -148,7 +148,7 @@ def runner(monkeypatch, tmp_path):
     def statements(ch, f, **kw) -> None:
         state.ran.append(f.name)
 
-    def record(ch, name, checksum) -> None:
+    def record(ch, name, checksum, **_) -> None:
         state.ran.append(f"record {name}")
 
     def acquire(ch):

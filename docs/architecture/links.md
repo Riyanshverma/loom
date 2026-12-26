@@ -268,9 +268,10 @@ checks a registration and turns a stated link into its stored form, and
 `server/identity/app/namespace_ontology.py` reads and writes the rows. Memory verbs, the
 relation words extraction is offered for a fact's triples, are `relation_verb` entries
 too. Their aliases count for declared cardinality, for a closure, for the ontology
-warnings and for the names the facts reads serve. A verb's inverse is read the other way
-round: a closure over it walks the verb's facts the other way, and the facts reads serve a
-fact stated under it under the verb's name with its ends swapped
+notes a memory write answers and for the names the facts reads serve, and a fact a write
+states under an alias is stored under the verb's own form. A verb's inverse is read the
+other way round: a closure over it walks the verb's facts the other way, and the facts
+reads serve a fact stated under it under the verb's name with its ends swapped
 ([relation names](../features/entity-graph.md#relation-names)). The other relation fields
 apply to links only.
 
@@ -413,14 +414,15 @@ lineage writes links under them, and a namespace cannot take their names over:
 - a read serves a row under one of their names or inverses only when the lineage
   asserter wrote it.
 
-`namespace.list_ontology` answers the four with `reserved: true` and never lists a
-namespace row of their names in their place; that row is listed with
-`origin: namespace`, and the register answers it as stored. `shadowed: true` marks a
-live namespace relation, one with relation fields or a derived rule, that shares a
-spelling with a decision relation: on a seed entry, the namespace's row of its name; on
-a namespace entry, a relation named as one of their inverses, or one that lists one of
-their spellings as its inverse or an alias. A plain memory verb of one of the names is
-the memory plane's alone and is not shadowed.
+`namespace.list_ontology` answers the four with `reserved: true`. A namespace row of one
+of their names is listed in the seed entry's place, with `origin: seed`, the seed's
+relation fields, which links read, and the row's status, memory-facts use and `sha256`,
+so a change sent back over it names the row it changes; the register answers the row as
+stored. `shadowed: true` marks a live namespace relation, one with relation fields or a
+derived rule, that shares a spelling with a decision relation: on a seed entry, the
+namespace's row of its name; on a namespace entry, a relation named as one of their
+inverses, or one that lists one of their spellings as its inverse or an alias. A plain
+memory verb of one of the names is the memory plane's alone and is not shadowed.
 
 A namespace that registered one of the four names, or one of their inverses, as a
 relation or a memory verb under a build that allowed it loses that name for links: its
@@ -428,21 +430,25 @@ stored links are no longer served, the next derive of each item tombstones them,
 profile or a schema that still names it is refused until it names another relation. A
 relation also loses every other spelling it lists. The way out is to register the
 relation under another name, point the profiles and schemas at it (a profile change
-derives the stored items again, so the links come back under the new name), and retire
-the old relation: from its Structure menu for a decision relation's name, with the
-row's **Retire** for an inverse. A relation that lists one of their spellings as its
-inverse or an alias keeps its name and loses that spelling: an edit gives it another,
-since an edit that keeps it is refused `relation_alias_conflict`. A retire is a
-registration with status `tombstoned`, which keeps the stored fields and is never
-refused for a decision relation's spelling.
+derives the stored items again, so the links come back under the new name), and take the
+old relation out: for a decision relation's name, with **Drop this namespace's copy** on
+its row (`namespace.set_inherited_ontology` with `follow`), which drops its relation
+fields; for an inverse, with the row's **Retire**. A relation that lists one of their
+spellings as its inverse or an alias keeps its name and loses that spelling: an edit
+gives it another, since an edit that keeps it is refused `relation_alias_conflict`. A
+retire of a relation named as one of their inverses, or of one that lists one of their
+spellings as its inverse or an alias, is a registration with status `tombstoned`, which
+keeps the stored fields and is never refused for that spelling; a register that sends
+`tombstoned` for one of the four names is refused `inherited_term`, since a namespace
+never hides one.
 
 A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
 seed's. An entry of a seed name whose seven relation fields are all at their defaults,
 such as a memory verb registered under that name, takes the seed's relation fields and
-keeps its own status, description and cardinality, so retiring `references` needs only
-its status. The first call that sets a relation field on a seed name starts from the
-seed's fields, so setting `aliases` alone keeps the seed's inverse and types. To follow
-the seed again, register the seven fields at their defaults.
+keeps its own status, description and cardinality. The first call that sets a relation
+field on a seed name starts from the seed's fields, so setting `aliases` alone keeps the
+seed's inverse and types. To follow the seed again, register the seven fields at their
+defaults.
 
 A spelling two namespace entries with relation fields claim, which two registrations
 racing can store, is dropped from the namespace's index with a warning in the server
@@ -1402,15 +1408,18 @@ none of them read would count 0; neither does a failed count, and the last one a
 too, so only a person takes them over HTTP (`document_rules.require_person`): an agent's
 token, and any call over MCP, is refused with 403 `person_only` and
 `refused_action: "link_audit"` before any read. `status` answers counts, the interval and
-the serving state, no item text, so any namespace admin's token reads it over HTTP.
-`sample` and `label` wait for the link writers' gate (`links_open`, 503
-`rollout_incomplete` before it) and take only the version the profile runs now (409
-`extractor_version_not_current` for an earlier one). `label` takes only a sample whose
-owner is still at the revision its span was cut at, the text the labeller was shown (409
-`audit_sample_stale` otherwise: a later `sample` cuts it again when the match is still
-there); `status` reads any version up to the current one, and an earlier inline version
-reads no label, since the apply that stopped it retired them. A version above it, or an id
-the profile does not run, answers 404.
+the serving state, no item text, so any namespace admin's token reads it over HTTP. A
+`sample` is refused with 403 `field_class_not_granted`, after that check and before any
+read, where a [field class](sharing.md#field-classes) of the source's namespace is hidden
+from the request, as it masks no title and no span; a titled end stored in another
+namespace where one is hidden is named with its title `masked`. `sample` and `label` wait
+for the link writers' gate (`links_open`, 503 `rollout_incomplete` before it) and take
+only the version the profile runs now (409 `extractor_version_not_current` for an earlier
+one). `label` takes only a sample whose owner is still at the revision its span was cut
+at, the text the labeller was shown (409 `audit_sample_stale` otherwise: a later `sample`
+cuts it again when the match is still there); `status` reads any version up to the current
+one, and an earlier inline version reads no label, since the apply that stopped it retired
+them. A version above it, or an id the profile does not run, answers 404.
 
 ## Reading links
 

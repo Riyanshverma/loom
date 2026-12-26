@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal
 
-from server.core.vectors.index.classes import VectorClass
+from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
@@ -44,16 +44,41 @@ MEMORY_INDEX: Final = IndexSpec(
     staging_migration=KEY_LEG_MIGRATION,  # tests/unit/test_vector_staging_structure.py
 )
 
+# The migration that creates the chunk index table and its staging table. A process below
+# it writes chunks with no index row, so no build begins or vouches for a chunk index while
+# one is live, and no write sends a chunk index row before then either.
+# tests/unit/test_memory_chunk_vectors.py ties it to the file.
+CHUNK_INDEX_MIGRATION: Final = 458
+
+# The graph index of a namespace's memory chunks (`chunk_vector_index`). It shares the
+# memory index's state table and follows the same `method` and `reset` rows: a namespace's
+# memory search reads both graphs or neither, and a set, an erasure or an embedding
+# rebuild builds both again. Its `build` row and its purge requests are its own
+# (`IndexSpec.own_slots`): `<kind>/memory/chunks`.
+MEMORY_CHUNK_INDEX: Final = IndexSpec(
+    index_table="loom.memory_chunk_vectors",
+    state_table="loom.memory_vector_state",
+    migration=CHUNK_INDEX_MIGRATION,
+    worker="memory_vector_index",
+    staging_table="loom.memory_chunk_vectors_staging",
+    staging_migration=CHUNK_INDEX_MIGRATION,  # tests/unit/test_vector_staging_structure.py
+    own_slots="memory/chunks",
+)
+# The memory indexes: a write, a purge or an erasure of memory reaches both.
+MEMORY_SPECS: Final = (MEMORY_INDEX, MEMORY_CHUNK_INDEX)
+
 # Every index of the deployment. Their graphs share ClickHouse's vector index cache, so
 # the memory budget counts the graphs of all of them, for a build and for
 # `knowledge.vector_search_set` alike.
-INDEX_SPECS: Final = (DOCUMENT_INDEX, MEMORY_INDEX)
+INDEX_SPECS: Final = (DOCUMENT_INDEX, *MEMORY_SPECS, *CLASS_INDEXES.values())
 
 
 def state_spec(cls: VectorClass) -> IndexSpec:
     """The spec whose state table holds the class's method slots (`classes.CLASS_TABLES`):
-    memory's own, and the document index's for every other class."""
-    return MEMORY_INDEX if cls == "memory" else DOCUMENT_INDEX
+    memory's and the documents' own, and each other class's index of its own."""
+    if cls == "memory":
+        return MEMORY_INDEX
+    return DOCUMENT_INDEX if cls == "documents" else CLASS_INDEXES[cls]
 
 
 # Provisional, until a measurement on a corpus of production size pins them.

@@ -21,9 +21,7 @@ _ATTRIBUTES = {
 @pytest.mark.parametrize("rel", SEED, ids=lambda r: r.name)
 def test_every_seed_relation_passes_the_registration_check(rel: relations.RelationDef) -> None:
     others = relations.index([]).relations
-    rest = relations.RelationIndex(
-        relations={n: d for n, d in others.items() if n != rel.name}, spellings={}
-    )
+    rest = relations.spelled_by(d for n, d in others.items() if n != rel.name)
     assert relations.check_definition(rel, rest, attributes_max=2) is None
     direction = ("item", DECISION_END) if rel.name == "decided_in" else None
     assert (rel.origin, rel.status, rel.direction, rel.cardinality) == (

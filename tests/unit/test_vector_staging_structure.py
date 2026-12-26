@@ -23,11 +23,11 @@ from server.core.vectors.index import staging
 from server.core.vectors.index.domain import MATERIALIZE_FAIL_SECONDS, IndexSpec
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as docs_repo
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, ROOT, VECTOR, ddl, run
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-SPECS = (DOCUMENT_INDEX, MEMORY_INDEX)
+SPECS = (DOCUMENT_INDEX, MEMORY_INDEX, MEMORY_CHUNK_INDEX)
 
 
 class _Shape(NamedTuple):

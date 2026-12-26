@@ -340,11 +340,12 @@ replaces an entry and removes none, so it goes through `loom call namespace.regi
 Only a person changes `protected_prefixes`, `document_review`, `writer_proposals` or
 `memory_protection`. `--apply` asks for confirmation at the terminal. Without one it
 sends nothing and exits 2. `classification=restricted` is one too, and permanent: after
-it, a read or write needs a token that names the namespace and a direct grant of the
-caller's own, so grants that are not direct, tokens whose namespace claim is `*` and
-org-readable rules stop reaching it. The dry run prints that, with how many people hold
-a direct grant there (`grants.list`); `--apply` prints it again and asks the person to
-type the namespace's name, and any other answer sends nothing.
+it, a read or write needs a direct grant of the caller's own, and a token that names the
+namespace or the caller's own sign-in, so grants that are not direct, tokens whose
+namespace claim is `*` and org-readable rules stop reaching it. The dry run prints that,
+with how many people hold a direct grant there (`grants.list`); `--apply` prints it
+again and asks the person to type the namespace's name, and any other answer sends
+nothing.
 The namespace is the first argument and the org is `--org`: neither is a token.
 
 The attribution opt-out list is changed in two steps:
@@ -1084,8 +1085,9 @@ async def _restrict_lines(agent: Any, namespace: str) -> list[str]:
     held = "500 or more" if page.get("truncated") else str(active)
     return [
         f"restricting {namespace} is permanent: no command or op returns it to standard",
-        f"after it, a read or write needs a token that names {namespace} and a direct grant "
-        f"of the caller's own: {held} people hold a direct grant here",
+        f"after it, a read or write needs a direct grant of the caller's own, and a token "
+        f"that names {namespace} or the caller's own sign-in: {held} people hold a direct "
+        "grant here",
         "grants that are not direct (group or inherited), tokens whose namespace claim is `*` "
         "and org-readable rules stop reaching it",
         "visibility becomes private, and the join policy approval unless it is closed or approval",

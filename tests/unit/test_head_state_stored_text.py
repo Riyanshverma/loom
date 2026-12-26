@@ -14,6 +14,7 @@ import json
 
 import pytest
 
+from server.memory.domain.upstream import claim_text
 from server.memory.store import pg_memory, rows
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.rows import MemoryRow
@@ -119,6 +120,7 @@ def test_a_text_nested_to_the_parser_s_depth_is_compared_without_raising() -> No
         text = _nested(depth)
         # The dump of the text's object is the text; past the depth, the text as a string.
         assert rows.compared_value(_projected(text, '{"a":1}')) in (text, json.dumps(text))
+        assert claim_text(text).replace(" ", "") == text
 
 
 def test_a_read_serves_a_text_nested_past_the_parser_as_the_text() -> None:

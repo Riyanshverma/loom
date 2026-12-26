@@ -10,7 +10,7 @@ A defect these fail on: a key of another kind or another record answered, a key 
 in a state left out, with the flag left out or without the flag asked answered, a row
 without the flag asked or of another namespace held, or a copy of another record or
 another mirror, or a row of another kind in the copies' state, found, or a page that
-reads a namespace not asked."""
+reads a namespace not asked, every one when none is."""
 
 from __future__ import annotations
 
@@ -170,7 +170,7 @@ async def test_a_page_of_items_reads_the_namespaces_asked_alone(tmp_path: Path) 
     )
 
     async def page(
-        after: tuple[str, str] | None, limit: int, nss: tuple[str, ...] = ()
+        after: tuple[str, str] | None, limit: int, nss: tuple[str, ...] | None = None
     ) -> list[tuple[str, str]]:
         rows = await speaker_items.items_page(
             ORG, PREVIEW, doc, after, limit, namespaces=nss, ch=ch
@@ -180,3 +180,4 @@ async def test_a_page_of_items_reads_the_namespaces_asked_alone(tmp_path: Path) 
     assert await page(None, 10, ("eng", "ops")) == [("eng", "a"), ("eng", "b"), ("ops", "c")]
     assert await page(("eng", "a"), 2, ("ops", "eng")) == [("eng", "b"), ("ops", "c")]
     assert [ns for ns, _key in await page(None, 10)] == [mirror, "eng", "eng", "legal", "ops"]
+    assert await page(None, 10, ()) == []  # no namespace asked reads none, not every one

@@ -3,7 +3,6 @@ answer whose sources could not be checked posts only Loom's next step."""
 
 from __future__ import annotations
 
-import copy
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -21,22 +20,12 @@ from core.turns import both_passes, put, turn
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 OUTCOMES = Path(__file__).parents[1] / "fixtures" / "outcomes.json"
-WRONG = "Deploys freeze on Sundays."
 
 
 def _content(event: Any) -> bool:
     return isinstance(event, dict) and any(
         (c.get("delta") or {}).get("content") for c in event.get("choices") or []
     )
-
-
-def with_text_retry(events: list[Any]) -> list[Any]:
-    """The ok stream with text sent first that Loom then takes back and writes again."""
-    at = next(i for i, e in enumerate(events) if _content(e))
-    wrong = copy.deepcopy(events[at])
-    wrong["choices"][0]["delta"]["content"] = WRONG
-    retry = {"choices": [], "id": "<run_id>", "object": "loom.text_retry"}
-    return [*events[:at], wrong, retry, *events[at:]]
 
 
 def unchecked(events: list[Any]) -> tuple[list[Any], dict[str, Any]]:
@@ -72,17 +61,20 @@ def record_calls(platform: MemoryPlatform, trace: list[str]) -> None:
         setattr(platform, name, recorded)
 
 
-async def test_text_loom_took_back_is_never_posted(
+async def test_the_app_asks_for_the_correction_turn_and_posts_only_the_corrected_text(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    fake_loom.events = with_text_retry(fake_loom.events)
+    # The contract's corrected stream: its first text quotes the freeze as ending on
+    # Sunday night, then `loom.text_retry` voids it and the corrected text follows.
+    fake_loom.events = FakeLoom("corrected").events
     record_calls(platform, fake_loom.trace)
     tid = await put(store, platform)
     await both_passes(store, make_runner())
+    assert fake_loom.options[-1]["citation_retry"] is True
     assert (await turn(store, tid)).state == "posted"
     [post] = platform.posts
     assert post.payload.vars["answer"] == "Deploys freeze from Friday noon [1]."
-    assert WRONG not in json.dumps(post.payload.body)
+    assert "Sunday" not in json.dumps(post.payload.body)
     # No platform call between the stream's first event and its end.
     first, done = fake_loom.trace.index("loom:first"), fake_loom.trace.index("loom:[DONE]")
     assert done == first + 1

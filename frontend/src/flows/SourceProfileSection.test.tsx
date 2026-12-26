@@ -299,6 +299,62 @@ describe("SourceProfileSection", () => {
     expect(dryRun()).toBeDisabled();
   });
 
+  it("takes no edit while the apply's read is pending or failed, so the read it lands with loses none", async () => {
+    const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
+    const { applyDraft, fail, land } = applyRereads();
+    await open(DECLARING);
+    await userEvent.click(personEdges());
+    await applyDraft(answer, "Applied: profile version 2.");
+    const linkEdges = screen.getByRole("switch", { name: "Write links" });
+    const editor = () => [personEdges(), linkEdges, schemesInput()];
+    for (const control of editor()) expect(control).toBeDisabled();
+    // No dialog answer: the edit is not taken, so none is lost when the read lands.
+    await userEvent.click(linkEdges);
+    expect(linkEdges).toBeChecked();
+    fail(0, refusal(503, "BACKEND_UNAVAILABLE", "the store is down"));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    for (const control of editor()) expect(control).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: PROFILE_READ_AGAIN }));
+    await settle(() => land(1, { ...DECLARING, person_edges: true, unresolvable_schemes: ["legacy", "issue"] }));
+    for (const control of editor()) expect(control).toBeEnabled();
+    expect(personEdges()).toBeChecked();
+    expect(schemesInput()).toHaveValue("legacy\nissue");
+    await userEvent.click(linkEdges);
+    expect(linkEdges).not.toBeChecked();
+    expect(dryRun()).toBeEnabled();
+  });
+
+  it("clears a refused dry run once the dialog's later answer replaces the profile edited", async () => {
+    server(STORED, refusal(422, "VALIDATION_FAILED", "link_edges is off", { field: "profile.person_edges" }));
+    const view = await open();
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    expect(await screen.findByRole("alert")).toHaveTextContent("link_edges is off");
+    view.rerender(section({ name: "tickets", profile: { ...STORED, link_edges: false } }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(personEdges()).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Write links" })).not.toBeChecked();
+    expect(dryRun()).toBeDisabled();
+  });
+
+  it("says nothing of the apply's read failing once the dialog's answer settled it", async () => {
+    const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
+    const { applyDraft, fail } = applyRereads();
+    const view = await open();
+    await userEvent.click(personEdges());
+    await applyDraft(answer, "Applied: profile version 2.");
+    view.rerender(section({ name: "tickets", profile: { ...STORED, person_edges: true } }));
+    await waitFor(() => expect(personEdges()).toBeEnabled());
+    await settle(() => fail(0, refusal(503, "BACKEND_UNAVAILABLE", "the store is down")));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: PROFILE_READ_AGAIN })).not.toBeInTheDocument();
+    // Nor does the next apply's pending read show it.
+    await userEvent.click(personEdges());
+    await applyDraft({ ...answer, profile_version: 3 }, "Applied: profile version 3.");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(personEdges()).toBeDisabled();
+  });
+
   it("edits a later answer of the dialog whose profile differs", async () => {
     server(STORED);
     const view = await open();

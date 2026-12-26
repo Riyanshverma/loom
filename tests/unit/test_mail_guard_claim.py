@@ -325,8 +325,9 @@ def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_writ
     """Fails when a turn's last commit for a mail source whose card a later build wrote
     (a rollback while the turn ran) answers anything but 503 `rollout_incomplete`, or
     writes anything first: the sync state, a retirement of a copy it reports gone, or
-    the turn's end, which gives up its lease. Once the card reads again the same commit
-    lands."""
+    the turn's end, which gives up its lease. The refusal names `retryable`, since nothing
+    was stored and the commit, which is not idempotent, otherwise answers `retryable: false`.
+    Once the card reads again the same commit lands."""
     source = _MailSource(world, monkeypatch, A)
     _no_person_found(monkeypatch)
     _every_process_reads_mail(world)
@@ -346,6 +347,7 @@ def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_writ
     assert refused.value.extra == {
         "retry_after_s": mail_guard.ROLLOUT_RETRY_S,
         "reason": "rollout_incomplete",
+        "retryable": True,
     }
     assert (world.state_writes, world.states, world.leases, world.queued) == before
     assert uri in library.docs and library.deletes == []

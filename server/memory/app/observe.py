@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -48,7 +49,12 @@ from server.memory.domain.observation_tags import (
     is_self_referential,
 )
 from server.memory.store.inserts import insert_memory_versions
-from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
+from server.memory.store.rows import (
+    Identity,
+    MemoryRow,
+    build_memory_version_row,
+    version_over,
+)
 from server.observability import degradations
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
@@ -486,6 +492,29 @@ def _ready_version(existing: MemoryRow) -> dict[str, Any]:
     return build_memory_version_row(existing, version=version_over(existing), tags=new_tags)
 
 
+async def _mark_ready(identity: Identity, read: Sequence[MemoryRow], *, ch: Any) -> int:
+    """Tag the pending observations `read` READY in one write, and how many were: with one
+    deleted since the read, the rest are read again and written without it."""
+    import server.memory.store as memory_repo
+
+    keys = [row.memory_key for row in read]
+    heads: Sequence[MemoryRow] | None = read
+
+    async def write() -> int:
+        nonlocal heads
+        rows, heads = heads, None
+        if rows is None:
+            rows = await memory_repo.get_many_by_keys(
+                identity, keys, scope=WHOLE_NAMESPACE, strong=True
+            )
+        if rows:
+            ready = [_ready_version(existing) for existing in rows]
+            await memory_repo.insert_versions_over_heads(ready, rows, ch=ch)
+        return len(rows)
+
+    return await memory_repo.past_deletions(write)
+
+
 async def handle_observe_crystallize(
     input: ObserveCrystallizeInput,
 ) -> ObserveCrystallizeOutput:
@@ -560,8 +589,6 @@ async def handle_observe_crystallize(
                 identity, part, scope=WHOLE_NAMESPACE, strong=True
             )
             for group in itertools.batched(heads, _ROWS_PER_WRITE):
-                version_rows = [_ready_version(existing) for existing in group]
-                await memory_repo.insert_versions_over_heads(version_rows, group, ch=ch)
-                enqueued += len(version_rows)
+                enqueued += await _mark_ready(identity, group, ch=ch)
 
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)

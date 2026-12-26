@@ -29,7 +29,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckInput,
     KnowledgeCitationsCheckOutput,
 )
-from server.knowledge.api.models_discussion import DiscussionHit, Turn
+from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit, Turn
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.api.models_grep import GrepLine
 from server.knowledge.api.models_knowledge import (
@@ -57,6 +57,7 @@ from server.knowledge.app import (
     field_masking,
     ingest,
     ingest_jobs,
+    item_labels,
     sources,
     synthesize,
 )
@@ -81,7 +82,7 @@ from server.operations.content import content_names
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit._field_class_world import ClassedWorld, classed_world
-from tests.unit.principals import acting_as, principal
+from tests.unit.principals import acting_as, over_http, principal
 
 ORG = "acme"
 DECLARED = [Declaration("support", "customer", "customer_id", "facet:tickets/customer")]
@@ -389,6 +390,34 @@ async def test_a_fetch_whose_text_holds_no_value_keeps_its_digest(world: Classed
     await field_masking.mask_document(ORG, out, ("support", "t/1"))
     assert out.content == "Ticket text." and out.content_sha256 == "0" * 64
     assert out.facets == {"customer": [MASKED], "priority": ["high"]}
+
+
+@pytest.mark.parametrize(("past_start", "machine"), [(0, False), (1, True)])
+async def test_a_program_turn_moves_with_the_masked_text_a_page_counts(
+    world: ClassedWorld, past_start: int, machine: bool
+) -> None:
+    """A masked value shorter than the one it replaces comes before the bot's turn. A page
+    of the masked text that ends at the turn's start serves none of it, and one that ends a
+    character past its start serves part of it, so only that page is machine-authored."""
+    world.value("t/1", "ACME-1234")
+    text = "Ana: ACME-1234 is late.\nBot: Filed it."
+    bot = text.index("Bot")
+    out = _fetched(text)
+    out.discussion = DiscussionDocument(
+        kind="chat",
+        time_precision="turn",
+        turns=[
+            Turn(turn_id=1, speaker="Ana", char_start=0, char_end=bot - 1),
+            Turn(turn_id=2, speaker="Bot", author_kind="bot", char_start=bot, char_end=len(text)),
+        ],
+    )
+    out.discussion._machine_spans = ((bot, len(text)),)
+    await field_masking.mask_document(ORG, out, ("support", "t/1"))
+    assert out.content == f"Ana: {MASKED} is late.\nBot: Filed it." and out.discussion
+    turn = out.discussion.turns[1]
+    assert out.content[turn.char_start : turn.char_end] == "Bot: Filed it."
+    out.range = TextRange(char_start=0, char_end=turn.char_start + past_start)
+    assert item_labels.served_by_machine(out) is machine
 
 
 def _draft(title: str, content: str) -> DraftOut:
@@ -1120,6 +1149,7 @@ MASKING_OPS = {
 REFUSING_READS: dict[str, dict[str, Any]] = {
     "knowledge.inspect": {},
     "knowledge.dedup_list": {},
+    "knowledge.links.audit": {"action": "sample", "source": "tickets", "extractor": "ticket_refs"},
     "knowledge.source.inspect": {"name": "tickets"},
     "knowledge.source.held": {"name": "tickets"},
     "knowledge.query": {"datasets": [{"source_uri": "t/1", "dataset_id": "d1"}]},
@@ -1177,14 +1207,18 @@ def _live_items(
 async def test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden(
     world: ClassedWorld, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    """Refused before any read of the items' text or rows, none of which the test stubs."""
+    """Refused before any read of the items' text or rows, none of which the test stubs.
+    Each is called as a person over HTTP, which a sample of the links audit needs."""
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
     body = declared.input_model.model_validate(
         {"org": ORG, "namespace": "support", **REFUSING_READS[op]}
     )
-    with pytest.raises(AuthInsufficientError) as refused:
+    person = principal(
+        "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
+    )
+    with acting_as(person), over_http(), pytest.raises(AuthInsufficientError) as refused:
         await declared.handler(body)
     assert refused.value.extra["reason"] == "field_class_not_granted"
     assert "customer_id" in refused.value.message

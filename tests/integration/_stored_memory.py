@@ -1,7 +1,8 @@
 """Memory rows as Postgres stores them, read in SQL by a test and opened with their content
 keys (storage-authority.md, "Content keys"), a content key a test chooses stored wrapped,
 and the rows a test stores plain, sealed as the boot seals them. Every row holds its content
-sealed, so `row->>'value'` reads NULL."""
+sealed, so `row->>'value'` reads NULL. `clickhouse_column` is the JSON column ClickHouse holds
+beside an object's text, which a snapshot made there carries."""
 
 from __future__ import annotations
 
@@ -65,3 +66,11 @@ async def seal_as_boot(conn: Any) -> int:
     from server.core import content_keys
 
     return await content_keys.seal_tables(conn, boot.sealed_tables())
+
+
+def clickhouse_column(ch_client: Any, text: str) -> str:
+    """The `value_json` of an object ClickHouse stores as `text`: the JSON type's rendering."""
+    [(rendered,)] = ch_client.query(
+        "SELECT toString(CAST({text:String}, 'JSON'))", parameters={"text": text}
+    ).result_rows
+    return str(rendered)

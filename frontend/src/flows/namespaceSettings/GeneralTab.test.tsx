@@ -36,6 +36,7 @@ const INFO: NamespaceInfo = {
   attribution_opt_out: [],
   facet_person_grouping: "allow",
   label_person_writes: false,
+  decision_categories: [],
   label_settings: null,
   created_at: "",
   updated_at: "",

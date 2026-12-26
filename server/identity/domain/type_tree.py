@@ -7,10 +7,13 @@ below it (docs/architecture/team-vocabulary.md#parent-types).
 A type may name one parent type, an entity type of the namespace. At most `MAX_ABOVE`
 parent types stand above a type, and no type is above itself: a register refuses a parent
 type that would break either (`check_parent`), and a retire of a type that live types name
-as their parent (`check_retire`). A chain broken anyway (a parent type retired by a build
-that predates parent types, a pending parent type of an accepted type) reads as cut where
-it breaks: a type whose parent type is not accepted, and every type on a cycle, reads as
-top-level, and a type more than `MAX_ABOVE` levels down is a subtype of the three types
+as their parent (`check_retire`). On a retire that sets a parent type, the tree checks only
+for a loop (`check_loop`); the register also refuses a name the namespace holds no entity
+type of at any status (`namespace_ontology._check_types`), and the restore that makes the
+type live runs `check_parent` in full. A chain broken anyway (a parent type retired by a
+build that predates parent types, a pending parent type of an accepted type) reads as cut
+where it breaks: a type whose parent type is not accepted, and every type on a cycle, reads
+as top-level, and a type more than `MAX_ABOVE` levels down is a subtype of the three types
 nearest above it only. Each such type is `broken`, which the list warns of.
 
 A non-empty parent type is stored only once every live replica runs
@@ -241,28 +244,34 @@ def endpoint_subtypes(tree: TypeTree) -> Mapping[str, frozenset[str]]:
 # ─── Writes ────────────────────────────────────────────────────────────────
 
 
-def check_parent(types: Mapping[str, TypeEntry], name: str) -> Refusal | None:
+def children_of(types: Iterable[TypeEntry]) -> dict[str, set[str]]:
+    """The types naming each type as their parent type, by its name: the index
+    `check_parent` and `check_retire` walk down."""
+    out: dict[str, set[str]] = {}
+    for t in types:
+        if t.parent:
+            out.setdefault(t.parent, set()).add(t.name)
+    return out
+
+
+def check_parent(
+    types: Mapping[str, TypeEntry], children: Mapping[str, Collection[str]], name: str
+) -> Refusal | None:
     """The refusal of `name`'s parent type, or None. `types` holds the live entity types
-    (accepted and pending) by name, `name` as the write leaves it: the parent type is one
-    of them; the type is not above itself; at most MAX_ABOVE parent types stand above it
-    and above its deepest subtype; and an accepted type's parent type is accepted.
-    O(T) for the subtypes below `name`."""
+    (accepted and pending) by name, `name` as the write leaves it, and `children` their
+    `children_of` index: the parent type is one of them; the type is not above itself; at
+    most MAX_ABOVE parent types stand above it and above its deepest subtype; and an
+    accepted type's parent type is accepted. O(depth) up the chain and O(subtypes) down."""
     entry = types[name]
-    # The parent type and the types above it, nearest first, up to `name` itself or a cut.
     above: list[str] = []
     if entry.parent:
         if entry.parent not in types:
             return Refusal("parent_type_unknown")
-        above.append(entry.parent)
-        while above[-1] != name:
-            over = types[above[-1]].parent
-            if not over or over not in types or over in above:
-                break
-            above.append(over)
+        above = _above(types, name)
         if above[-1] == name:
             return Refusal("parent_type_cycle", chain=(*reversed(above), name))
     # A top-level type too: live subtypes may already name a type a restore brings back.
-    below = _deepest(types, name)
+    below = _deepest(children, name)
     if len(above) + len(below) > MAX_ABOVE:
         return Refusal("parent_type_depth", chain=(*reversed(above), name, *below))
     if entry.parent and entry.status == "accepted" and types[entry.parent].status == "pending":
@@ -270,13 +279,35 @@ def check_parent(types: Mapping[str, TypeEntry], name: str) -> Refusal | None:
     return None
 
 
-def _deepest(types: Mapping[str, TypeEntry], name: str) -> tuple[str, ...]:
-    """The longest chain of `name`'s subtypes among `types`, nearest first, read no further
-    than one level past what MAX_ABOVE allows."""
-    children: dict[str, list[str]] = {}
-    for t in types.values():
-        if t.parent and t.name != name:
-            children.setdefault(t.parent, []).append(t.name)
+def check_loop(types: Mapping[str, TypeEntry], name: str) -> Refusal | None:
+    """`parent_type_cycle` when `name`'s parent type is one of `types` and the parent types
+    above it lead back to `name`, else None: what a retire that sets a parent type checks.
+    `types` holds the live entity types by name, `name` as the write leaves it. A parent
+    type that is not live, the depth and a pending parent type are checked by the restore
+    that makes the type live (`check_parent`)."""
+    if types[name].parent not in types:
+        return None
+    above = _above(types, name)
+    if above[-1] != name:
+        return None
+    return Refusal("parent_type_cycle", chain=(*reversed(above), name))
+
+
+def _above(types: Mapping[str, TypeEntry], name: str) -> list[str]:
+    """`name`'s parent type, one of `types`, and the types above it, nearest first, up to
+    `name` itself or a cut: a parent type `types` does not hold, or a loop above `name`."""
+    above = [types[name].parent]
+    while above[-1] != name:
+        over = types[above[-1]].parent
+        if not over or over not in types or over in above:
+            break
+        above.append(over)
+    return above
+
+
+def _deepest(children: Mapping[str, Collection[str]], name: str) -> tuple[str, ...]:
+    """The longest chain of `name`'s subtypes in `children`, nearest first, read no further
+    than one level past what MAX_ABOVE allows; `name` is never its own subtype."""
 
     def down(at: str, seen: frozenset[str]) -> tuple[str, ...]:
         best: tuple[str, ...] = ()
@@ -293,17 +324,27 @@ def _deepest(types: Mapping[str, TypeEntry], name: str) -> tuple[str, ...]:
 
 
 def check_retire(
-    types: Mapping[str, TypeEntry], names: Collection[str], also: Collection[str] = ()
+    types: Mapping[str, TypeEntry],
+    children: Mapping[str, Collection[str]],
+    names: Collection[str],
+    also: Collection[str] = (),
+    *,
+    accepted_only: bool = False,
 ) -> Refusal | None:
-    """`type_has_children` when a live type of `types` names one of `names`, the types a
-    write retires, as its parent type, unless `names` or `also` (the same write's
-    reparents) holds it; None otherwise. The first such type by name is named, with its
+    """`type_has_children` when a live type of `types` (an accepted one, `accepted_only`)
+    names one of `names`, the types a write retires, as its parent type, unless `names` or
+    `also` (the same write's reparents) holds it; None otherwise. `children` is the
+    `children_of` index of `types`. The first such type by name is named, with its
     children."""
     kept = {*names, *also}
     for name in sorted(names):
-        children = tuple(
-            sorted(t.name for t in types.values() if t.parent == name and t.name not in kept)
+        held = tuple(
+            sorted(
+                c
+                for c in children.get(name, ())
+                if c not in kept and (not accepted_only or types[c].status == "accepted")
+            )
         )
-        if children:
-            return Refusal("type_has_children", parent=name, children=children)
+        if held:
+            return Refusal("type_has_children", parent=name, children=held)
     return None

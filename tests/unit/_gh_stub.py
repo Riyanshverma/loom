@@ -1,10 +1,12 @@
-"""A stand-in for the GitHub CLI, for tests/unit/test_instructions_ci.py.
+"""A stand-in for the GitHub CLI, for tests/unit/test_instructions_ci.py and
+tests/unit/test_ontology_ci.py.
 
-It answers the `gh` calls the Loom instructions workflow makes from a JSON file of pull
-requests (GH_STUB_STATE), applies `--jq` with the system jq the way gh applies its own
-(raw strings out, `env` readable), records every call in that file, and changes the file
-as GitHub would: a comment, a close, a body edit, a new pull request. Standard library
-only: the test runs it as `python -I -S _gh_stub.py <gh arguments>`.
+It answers the `gh` calls the Loom instructions and ontology workflows make from a JSON
+file of pull requests (GH_STUB_STATE), applies `--jq` with the system jq the way gh
+applies its own (raw strings out, `env` readable), records every call in that file, and
+changes the file as GitHub would: a comment, a comment edit, a close, a body edit, a new
+pull request. Standard library only: the test runs it as
+`python -I -S _gh_stub.py <gh arguments>`.
 
 The state file holds:
     origin   the bare repository a new pull request's refs/pull/N/head is written to
@@ -12,7 +14,8 @@ The state file holds:
     fail     lists of words; a call whose arguments hold every word of one fails
     prs      pull requests: number, headRefName, isCrossRepository, state (OPEN, CLOSED or
              MERGED), headRefOid, mergedAt, title, body, closer (the closer's type, or
-             null) and comments ({author: login or null, body})
+             null), comments ({id, author: login or null, body}) and, once merged,
+             mergeCommit (the commit GraphQL's associatedPullRequests finds it by)
     calls    every call's arguments, in order
 """
 
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -36,7 +40,9 @@ VALUE_OPTIONS = {
     "--body-file",
     "--comment",
     "--title",
+    "--method",
 }
+FLAG_OPTIONS = {"--paginate"}
 FIELD_OPTIONS = {"-F", "-f"}  # gh api: name=value
 
 
@@ -51,6 +57,9 @@ def parse(args: list[str]) -> tuple[list[str], dict[str, str], dict[str, str]]:
         if arg in VALUE_OPTIONS:
             options[arg] = args[i + 1]
             i += 2
+        elif arg in FLAG_OPTIONS:
+            options[arg] = ""
+            i += 1
         elif arg in FIELD_OPTIONS:
             name, _, value = args[i + 1].partition("=")
             fields[name] = value
@@ -150,6 +159,51 @@ def closer_json(pr: dict[str, Any]) -> dict[str, Any]:
     return {"data": {"repository": {"pullRequest": {"timelineItems": items}}}}
 
 
+def commit_pulls_json(state: dict[str, Any], query: str) -> dict[str, Any]:
+    """The answer to the ontology workflow's pulls query: under each commit's alias, the
+    pull request it is the merge commit of."""
+    commits = {
+        alias: {
+            "associatedPullRequests": {
+                "nodes": [
+                    {
+                        "number": pr["number"],
+                        "body": pr["body"],
+                        "mergedAt": pr["mergedAt"],
+                        "baseRefName": "main",
+                    }
+                    for pr in state["prs"]
+                    if pr.get("mergeCommit") == oid
+                ]
+            }
+        }
+        for alias, oid in re.findall(r'(\w+):object\(oid:"(\w+)"\)', query)
+    }
+    return {"data": {"repository": commits}}
+
+
+def add_comment(state: dict[str, Any], pr: dict[str, Any], body: str) -> None:
+    ids = [c.get("id", 0) for p in state["prs"] for c in p["comments"]]
+    pr["comments"].append({"id": max(ids, default=0) + 1, "author": state["viewer"], "body": body})
+
+
+def rest(state: dict[str, Any], path: str, options: dict[str, str], fields: dict[str, str]) -> int:
+    """The REST calls of the ontology workflow: a pull request's comments and a comment
+    edit."""
+    parts = path.split("/")  # repos/{owner}/{repo}/...
+    if parts[3:5] == ["issues", "comments"] and options.get("--method") == "PATCH":
+        comment = next(c for p in state["prs"] for c in p["comments"] if c["id"] == int(parts[5]))
+        comment["body"] = Path(fields["body"].removeprefix("@")).read_text()
+        return 0
+    if parts[3] == "issues" and parts[5] == "comments":
+        comments = [
+            {"id": c["id"], "user": {"login": c["author"]}, "body": c["body"]}
+            for c in find_pr(state, parts[4])["comments"]
+        ]
+        return jq(comments, options.get("--jq"))
+    raise SystemExit(f"stub gh: unsupported call api {path}")
+
+
 def run(state: dict[str, Any], args: list[str]) -> int:
     words, options, fields = parse(args)
     command = " ".join(words[:2])
@@ -157,15 +211,22 @@ def run(state: dict[str, Any], args: list[str]) -> int:
         return pr_list(state, options)
     if command == "pr create":
         return pr_create(state, options)
+    if command == "api graphql" and "associatedPullRequests" in fields["query"]:
+        return jq(commit_pulls_json(state, fields["query"]), options.get("--jq"))
     if command == "api graphql":
         return jq(closer_json(find_pr(state, fields["n"])), options.get("--jq"))
+    if words[0] == "api":
+        return rest(state, words[1], options, fields)
     pr = find_pr(state, words[2])
     if command == "pr view":
         return jq(pr_json(pr, options["--json"], state["viewer"]), options.get("--jq"))
     if command == "pr comment":
-        pr["comments"].append({"author": state["viewer"], "body": options["--body"]})
+        if "--body-file" in options:
+            add_comment(state, pr, Path(options["--body-file"]).read_text())
+        else:
+            add_comment(state, pr, options["--body"])
     elif command == "pr close":
-        pr["comments"].append({"author": state["viewer"], "body": options["--comment"]})
+        add_comment(state, pr, options["--comment"])
         pr["state"] = "CLOSED"
         pr["closer"] = "Bot"
     elif command == "pr edit":

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import re
 
+from server.core.vectors.index.classes import SHARED_GRAPH_CLASSES
+
 # Every table that holds a copy of a source table's vectors under the index: the graph
 # tables a search reads, and the staging table of each, where a build fills and
 # materializes a namespace's graph.
@@ -26,6 +28,9 @@ INDEX_TABLES: tuple[str, ...] = (
     "memory_vectors",
     "chunk_vectors_staging",
     "memory_vectors_staging",
+    *(table for cls in SHARED_GRAPH_CLASSES for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")),
+    "memory_chunk_vectors",
+    "memory_chunk_vectors_staging",
 )
 INDEX_COLUMN = "embedding"
 INDEX_NAME = "embedding_hnsw"

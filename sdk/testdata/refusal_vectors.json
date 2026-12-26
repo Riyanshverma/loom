@@ -605,6 +605,52 @@
       }
     },
     {
+      "name": "screen_unavailable",
+      "kind": "http",
+      "status": 503,
+      "body": {
+        "detail": {
+          "code": "BACKEND_UNAVAILABLE",
+          "message": "refused: screen_unavailable",
+          "reason": "screen_unavailable",
+          "category": "dependency",
+          "retryable": true,
+          "next_step": "Retry shortly."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "screen_unavailable",
+        "code": "BACKEND_UNAVAILABLE",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "screen_text_too_long",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: screen_text_too_long",
+          "reason": "screen_text_too_long",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Screen the text in parts, or post nothing."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "screen_text_too_long",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
       "name": "rollout_incomplete",
       "kind": "http",
       "status": 503,

@@ -68,7 +68,7 @@ _TEXT: Final[Mapping[NoteReason, str]] = {
     "type_pending": (
         "{type} is pending; an admin accepts it. The memory was stored, the type was not."
     ),
-    "type_ambiguous": ("{name} is an alias of {among}; the memory was stored, the type was not."),
+    "type_ambiguous": "{name} is an alias of {among}; the memory was stored, the type was not.",
     "entity_not_named": (
         "entity_types names {name}, which this memory does not mention in entities or "
         "relations; its type was not stored. Add {name} to entities to type it."

@@ -177,15 +177,14 @@ async def limit_bytes(*, ch: _CHClient | None = None) -> int:
 
 def loads_graph(state: IndexState) -> bool:
     """Whether the state's graph takes room in the cache: its index is ready, or has
-    been and is catching up, a build keeps it serving (`IndexState.serving_graph`), or
-    the budget admitted the build's own graphs (`IndexState.admitted`). An index that
-    has been ready keeps its graph while it catches up; a build begun again drops the
-    time it was first ready."""
+    been and is catching up, a build or a move to another method keeps it serving
+    (`IndexState.serving_graph`), or the budget admitted the build's own graphs
+    (`IndexState.admitted`). An index that has been ready keeps its graph while it
+    catches up; a build begun again drops the time it was first ready."""
+    if state.serving_graph() is not None:
+        return True
     return state.method == vi.HNSW and (
-        state.build == vi.READY
-        or vi.READY_AT in state.ages_ms
-        or state.serving_graph() is not None
-        or state.admitted()
+        state.build == vi.READY or vi.READY_AT in state.ages_ms or state.admitted()
     )
 
 
@@ -257,7 +256,10 @@ class Flights:
 def in_flight(state: IndexState) -> bool:
     """Whether the build holds a slot: it is building a graph that has never been
     ready, or training, filling or checking the clusters of an `ivf` copy. A ready
-    index catching up holds none: it serves while it catches up."""
+    index catching up holds none: it serves while it catches up, and so does the check
+    of a move to a scan or to clusters (`IndexState.move`), which takes one pass."""
+    if state.move() is not None:
+        return False
     if state.method == vi.IVF:
         return state.build in (vi.CLUSTERING, vi.VERIFYING)
     return (
@@ -288,10 +290,7 @@ class BuildRequest:
     @property
     def graph(self) -> GraphKey:
         """The graph's place in the budget: the class's graph table."""
-        tables = CLASS_TABLES[self.cls][0].graph
-        if not tables:
-            raise ValueError(f"the {self.cls} class has no graph table")
-        return (tables[0], self.org, self.namespace)
+        return (CLASS_TABLES[self.cls][0].graph[0], self.org, self.namespace)
 
 
 @dataclass(frozen=True)

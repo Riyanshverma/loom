@@ -1,5 +1,5 @@
 {
-  "description": "Not-applied vectors: every Loom SDK checks a 2xx answer against the op's row of request field to proof field (applied, in order; \"\" when ignored_args alone tells, entries[].f for a field of each entries item). A field is sent when the payload carries it not null, entries[].f when some entry does, and audience also when the row names audience and headers carry a non-blank X-Loom-Audience, named in any case. A sent field is not applied when the answer's ignored_args names it (the bare name of entries[].f) or its proof is absent or null. raises is null when nothing is missing; else fields are the missing names in the row's order with entries[]. dropped, stored is the opposite of read_only, and message, when given, is the error's text. The Python and TypeScript SDKs raise OlderReplicaError, with words of its own, when expected_revision is among the fields.",
+  "description": "Not-applied vectors: every Loom SDK checks a 2xx answer against the op's row of request field to proof field (applied, in order, or null for the op's row in the SDK's own generated table; \"\" when ignored_args alone tells, entries[].f for a field of each entries item). A field is sent when the payload carries it not null, entries[].f when some entry does, and audience also when the row names audience and headers carry a non-blank X-Loom-Audience, named in any case. A sent field is not applied when the answer's ignored_args names it (the bare name of entries[].f) or its proof is absent or null. raises is null when nothing is missing; else fields are the missing names in the row's order with entries[]. dropped, stored is the opposite of read_only, and message, when given, is the error's text. The Python and TypeScript SDKs raise OlderReplicaError, with words of its own, when expected_revision is among the fields.",
   "vectors": [
     {
       "name": "an ignored top-level field on a read",
@@ -391,6 +391,108 @@
         "fields": ["entity_types"],
         "stored": true,
         "message": "memory.pin: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a field of a stable op that the server names",
+      "op": "search.query",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "x", "snippet_chars": 80 },
+      "headers": {},
+      "answer": { "knowledge": [], "ignored_args": ["snippet_chars"] },
+      "raises": {
+        "fields": ["snippet_chars"],
+        "stored": false,
+        "message": "search.query: this server does not support snippet_chars; it answered without it"
+      }
+    },
+    {
+      "name": "a null field of a stable op",
+      "op": "search.query",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "x", "snippet_chars": null },
+      "headers": {},
+      "answer": { "knowledge": [], "ignored_args": ["snippet_chars"] },
+      "raises": null
+    },
+    {
+      "name": "a name a stable op does not have",
+      "op": "search.query",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "x", "phrase": "y" },
+      "headers": {},
+      "answer": { "knowledge": [], "ignored_args": ["phrase"] },
+      "raises": null
+    },
+    {
+      "name": "a field outside the row of an op with no contract",
+      "op": "memory.list",
+      "read_only": true,
+      "applied": null,
+      "payload": { "pinned_only": true },
+      "headers": {},
+      "answer": { "entries": [], "ignored_args": ["pinned_only"] },
+      "raises": null
+    },
+    {
+      "name": "a field of a stable op that changes only when the answer returns",
+      "op": "memory.set",
+      "read_only": false,
+      "applied": null,
+      "payload": { "memory_key": "seat", "value": "aisle", "wait_for_verdict": true },
+      "headers": {},
+      "answer": { "memory_id": "m1", "version": 1, "ignored_args": ["wait_for_verdict"] },
+      "raises": null
+    },
+    {
+      "name": "a field of a stable op a server of this release names for the caller's role",
+      "op": "knowledge.catalog",
+      "read_only": true,
+      "applied": null,
+      "payload": { "lint": true },
+      "headers": {},
+      "answer": { "sources": [], "ignored_args": ["lint"] },
+      "raises": null
+    },
+    {
+      "name": "a memory.search that ignored entity_type",
+      "op": "memory.search",
+      "read_only": true,
+      "applied": { "entity_type": "", "since": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "results": [], "ignored_args": ["entity_type"] },
+      "raises": {
+        "fields": ["entity_type"],
+        "stored": false,
+        "message": "memory.search: this server does not support entity_type; it answered without it"
+      }
+    },
+    {
+      "name": "the same memory.search with entity_type applied",
+      "op": "memory.search",
+      "read_only": true,
+      "applied": { "entity_type": "", "since": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "results": [], "type_check": { "ranked_only": [], "skipped": [], "partial": false } },
+      "raises": null
+    },
+    {
+      "name": "a search.query that ignored entity_type",
+      "op": "search.query",
+      "read_only": true,
+      "applied": { "entity_type": "", "kinds": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "memory": { "results": [] }, "ignored_args": ["entity_type"] },
+      "raises": {
+        "fields": ["entity_type"],
+        "stored": false,
+        "message": "search.query: this server does not support entity_type; it answered without it"
       }
     }
   ]

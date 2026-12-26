@@ -84,6 +84,11 @@ async def _count(kept: KeptCH, **kw: Any) -> dict[str, int]:
     return verifiers
 
 
+async def _no_proven(*_: Any, **__: Any) -> dict[str, int]:
+    """The user wrote no shared proven-query record (`census._proven_residue`)."""
+    return {}
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_the_scrub_writes_erased_for_the_user_as_verifier_on_every_version(
     tmp_path: Any,
@@ -213,6 +218,7 @@ async def test_a_user_census_reads_the_memories_naming_the_user_once(
     monkeypatch.setattr(erasure_census, "table_residue", counted("clickhouse"))
     monkeypatch.setattr(erasure_census, "pg_residue", counted("postgres"))
     monkeypatch.setattr(erasure_census, "_pre_copy_residue", pre_copy)
+    monkeypatch.setattr(erasure_census, "_proven_residue", _no_proven)
     ch: Any = object()
     await erasure_census.residue_census("o", "user_id", "bo", ch=ch, spellings=SPELLINGS)
     evidence = await erasure_census.evidence_census(
@@ -255,6 +261,7 @@ async def test_an_evidence_census_whose_read_of_the_memories_fails_keeps_what_it
     monkeypatch.setattr(erasure_census, "table_residue", table_residue)
     monkeypatch.setattr(erasure_census, "pg_residue", unread)
     monkeypatch.setattr(erasure_census, "_pre_copy_residue", unread)
+    monkeypatch.setattr(erasure_census, "_proven_residue", _no_proven)
     out, errors = await erasure_census.evidence_census(
         "o",
         "user_id",

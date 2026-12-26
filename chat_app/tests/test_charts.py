@@ -35,6 +35,8 @@ EMBEDDED = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 EVENT: dict[str, Any] = json.loads((FIXTURES / "answers" / "chart.json").read_text("utf-8"))
+# A pie whose rows repeat a category, which the dashboard draws alike.
+PIE: dict[str, Any] = json.loads((FIXTURES / "answers" / "pie.json").read_text("utf-8"))
 # The chart words the dashboard gives too (frontend/src/views/assistant/AnswerChart.tsx).
 WORDS: dict[str, Any] = json.loads((FIXTURES / "chart_words.json").read_text("utf-8"))
 ROWS: list[dict[str, Any]] = EVENT["chart"]["spec"]["data"]["values"]
@@ -130,6 +132,40 @@ def test_a_time_axis_names_each_month_or_each_day_in_utc(
     drawn = charts.layout(of("line", [{"x": t, "y": 1} for t in times], **timed))
     shown = [d.text for d in drawn.drawn if isinstance(d, charts.Words) and d.anchor == "mt"]
     assert shown == labels
+
+
+def x_labels(drawn: charts.Layout) -> list[charts.Words]:
+    return [d for d in drawn.drawn if isinstance(d, charts.Words) and d.anchor == "mt"]
+
+
+def test_a_burst_of_times_and_a_time_long_after_it_draw_no_label_over_another() -> None:
+    burst = [{"x": f"2026-01-01T00:{5 * i:02}:00Z", "y": i} for i in range(12)]
+    timed = {"x": {"field": "x", "type": "temporal", "title": "time"}}
+    drawn = charts.layout(of("line", [*burst, {"x": "2026-01-02T00:00:00Z", "y": 12}], **timed))
+    assert [w.text for w in x_labels(drawn)] == ["1 Jan 2026", "2 Jan 2026"]
+
+
+def test_a_label_at_the_right_end_moves_inside_the_image() -> None:
+    days = [{"x": f"2026-01-{d}", "y": 1} for d in ("03", "10", "17")]
+    timed = {"x": {"field": "x", "type": "temporal", "title": "day"}}
+    labels = x_labels(charts.layout(of("line", days, **timed)))
+    assert [w.text for w in labels] == ["3 Jan 2026", "10 Jan 2026", "17 Jan 2026"]
+    assert all(w.x + len(w.text) * charts.CHAR_W / 2 <= charts.WIDTH for w in labels)
+
+
+def test_a_pie_draws_a_slice_per_row_in_its_category_s_colour_and_lists_it_once() -> None:
+    rows: list[dict[str, Any]] = PIE["chart"]["spec"]["data"]["values"]
+    drawn = charts.layout(AssistantChart(**PIE["chart"]))
+    slices = [d for d in drawn.drawn if isinstance(d, charts.Slice)]
+    assert len(slices) == len(rows)
+    categories = list(dict.fromkeys(row["x"] for row in rows))
+    assert len(categories) < len(rows)
+    paint = {row["x"]: s.fill for row, s in zip(rows, slices, strict=True)}
+    assert [s.fill for s in slices] == [paint[row["x"]] for row in rows]
+    assert len(set(paint.values())) == len(categories)
+    legend_at = charts.WIDTH - charts.RIGHT_LEGEND
+    legend = [d.text for d in drawn.drawn if isinstance(d, charts.Words) and d.x > legend_at]
+    assert legend == categories
 
 
 def test_the_y_axis_spans_zero_on_ticks_of_one_two_or_five() -> None:

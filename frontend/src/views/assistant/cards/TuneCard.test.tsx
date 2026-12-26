@@ -1274,16 +1274,46 @@ describe("the tune card's drafts from code", () => {
     expect(screen.queryByText("Rejected order.")).toBeNull();
   });
 
-  it("starts the held rejects with keepalive as the page goes, and removes their toast", async () => {
+  it("sends the held rejects as one keepalive apply as the page goes, and removes their toast", async () => {
+    const APPLY_ONTOLOGY = "/v1/namespace.apply_ontology";
+    serve[APPLY_ONTOLOGY] = () => ({});
     const card = await openTune();
     await userEvent.click(named(card, "Select all (2)"));
     await userEvent.click(named(card, "Reject selected (2)"));
     window.dispatchEvent(new Event("pagehide"));
-    await waitFor(() => expect(sentTo(REGISTER)).toHaveLength(2));
-    expect(sentTo(REGISTER).map((c) => [c.body.name, c.keepalive])).toEqual([
-      ["customer", true],
-      ["order", true],
-    ]);
+    await waitFor(() => expect(sentTo(APPLY_ONTOLOGY)).toHaveLength(1));
+    const [{ body, keepalive }] = sentTo(APPLY_ONTOLOGY);
+    expect(keepalive).toBe(true);
+    // Each draft added retired, as its register would store it; a name stored since is kept.
+    expect({ ...body, document: JSON.parse(String(body.document)) }).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "team",
+      format: "json",
+      mode: "create_only",
+      on_refusal: "skip",
+      keep_source: true,
+      document: {
+        format: "loom-ontology/1",
+        terms: [
+          {
+            kind: "entity_type",
+            name: "customer",
+            status: "retired",
+            description: "One row per paying customer.",
+            code_refs: ["a1b2c3d4e5:db/schema.sql#customers"],
+          },
+          {
+            kind: "entity_type",
+            name: "order",
+            status: "retired",
+            description: "",
+            code_refs: ["a1b2c3d4e5:db/schema.sql#orders"],
+          },
+        ],
+      },
+    });
+    expect(bodies()).toEqual([]);
     await waitFor(() => expect(screen.queryByText("Rejected 2 drafts.")).toBeNull());
   });
 

@@ -64,7 +64,7 @@ from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
 from server.memory.domain.provenance import fenced_class
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow as MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
@@ -1000,10 +1000,10 @@ async def handle_memory_aggregate(
     for k in input.filter:
         _assert_safe_ident(k, "filter key")
 
-    # A string field is read from the stored text, as written: the value_json path of a
-    # row stored with date inference on holds a string that reads as a date as a Date.
-    # The path serves a field that is no string there (a number, or an object an import
-    # keeps beside a string value).
+    # A group or filter field is read from the stored text, a string as written: the
+    # value_json path of a row stored with date inference on holds a string that reads as a
+    # date as a Date. The path serves a field of the object an import keeps beside a string
+    # value. `agg_field` is read from the path, and from the text where the column has none.
     select_parts: list[str] = []
     group_aliases: list[str] = []
 
@@ -1186,6 +1186,38 @@ async def _bulk_get_at(
         note_row(row, high=read.answers[key].high)
     missing = [k for k in input.memory_keys if not results[k].found]
     return MemoryBulkGetOutput(results=results, missing=missing, coverage=read.coverage)
+
+
+async def shared_rows(org: str, namespace: str, keys: Sequence[str]) -> list[MemoryRow]:
+    """The namespace-wide rows (agent, user and session `-`) at `keys`, as the request is
+    served them under either authority, tombstoned ones and those classed `high` left
+    out: another plane's read of the records it keeps as memory, which audits no read of
+    a `high` row."""
+    import server.memory.store as memory_repo
+
+    identity = memory_repo.Identity(
+        org=org, namespace=namespace, agent="-", user_id="-", session_id="-"
+    )
+    return await memory_repo.get_many_by_keys(
+        identity, list(keys), scope=request_scope(), exclude_high_sensitivity=True
+    )
+
+
+def note_shared_served(operation: str, org: str, namespace: str, rows: Sequence[MemoryRow]) -> None:
+    """Note the rows of `shared_rows` that another plane's `operation` served, as
+    `memory.bulk_get` notes its own: their keys in the exposure ledger, and each row at its
+    version for the request's read receipts (`note_row`). Never raises."""
+    import server.memory.store as memory_repo
+    from server.memory.app.read_receipts import note_row
+
+    if not rows:
+        return
+    identity = memory_repo.Identity(
+        org=org, namespace=namespace, agent="-", user_id="-", session_id="-"
+    )
+    _record_read_exposure(operation, identity, [str(r.memory_key) for r in rows])
+    for row in rows:
+        note_row(row)
 
 
 async def handle_memory_bulk_get(

@@ -12,6 +12,7 @@ counted under another outcome than the state it left its job in."""
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -257,6 +258,67 @@ def test_each_run_is_counted_by_how_it_ended(
     monkeypatch.setattr(chunk_writes, "copy_revision", copy)
     assert _run(world, job_id) == "ready"
     assert counted == ["retried", "reflagged"]
+
+
+def _gone_after_its_copy(w: World, monkeypatch: pytest.MonkeyPatch, job_id: str) -> list[int]:
+    """The job's row is deleted once its recheck copied the chunks: the version of each
+    copy made."""
+    copy = chunk_writes.copy_revision
+    copied: list[int] = []
+
+    async def copy_then_the_job_goes(*a: Any, **k: Any) -> bool:
+        landed = await copy(*a, **k)
+        copied.append(k["to_version"])
+        w.jobs[:] = [j for j in w.jobs if j["ingestion_id"] != job_id]
+        return landed
+
+    monkeypatch.setattr(chunk_writes, "copy_revision", copy_then_the_job_goes)
+    return copied
+
+
+def test_a_recheck_whose_job_row_is_gone_deletes_the_chunk_version_it_copied(
+    world: World,  # noqa: F811
+    copies: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recheck whose job's row is deleted after its copy deletes the chunk version it
+    copied, its own clock stamp: the published version stays whole and nothing is
+    retired."""
+    before = _written_unchecked(world, HIDDEN_PAGE)
+    stored = len(world.chunks)
+    job_id = _recheck(world)
+    copied = _gone_after_its_copy(world, monkeypatch, job_id)
+    assert _run(world, job_id) is None
+
+    [version] = copied
+    assert version > before["version"] + 1 and world.deleted == [(URI, version)]
+    # the copied version is gone, the published one is whole, and nothing is retired
+    assert len(world.chunks) == stored
+    assert {c["doc_version"] for c in world.chunks} == {before["version"]}
+    assert world.retired == [] and len(world.documents) == 1
+
+
+def test_a_recheck_whose_job_row_is_gone_leaves_a_copy_numbered_one_past_the_live_row(
+    world: World,  # noqa: F811
+    copies: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live row carries a version ahead of this host's clock, so the recheck numbers
+    its copy one past it, a number another writer that read the same row takes too: once
+    its job's row is gone the recheck deletes nothing and the copy stays as stored."""
+    before = _written_unchecked(world, HIDDEN_PAGE)
+    ahead = time.time_ns() + 10**12  # written by a host 1000 s ahead
+    before["version"] = ahead
+    for c in world.chunks:
+        c["doc_version"] = ahead
+    stored = len(world.chunks)
+    job_id = _recheck(world)
+    copied = _gone_after_its_copy(world, monkeypatch, job_id)
+    assert _run(world, job_id) is None
+
+    assert copied == [ahead + 1] and world.deleted == [] and world.retired == []
+    assert [c["doc_version"] for c in world.chunks].count(ahead + 1) == stored
+    assert len(world.documents) == 1
 
 
 @pytest.mark.parametrize(

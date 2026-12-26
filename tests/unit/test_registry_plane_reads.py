@@ -160,6 +160,7 @@ _MAIN = {
                attribution_opt_out,
                facet_person_grouping,
                assistant_default_namespaces,
+               decision_categories,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days

@@ -10,7 +10,8 @@
         "loom.tool",
         "loom.wrap_up",
         "loom.model",
-        "chat.completion.chunk"
+        "chat.completion.chunk",
+        "loom.text_retry"
       ],
       [
         "loom.text_done"
@@ -157,6 +158,12 @@
           "title": "Charts",
           "type": "boolean"
         },
+        "citation_retry": {
+          "default": true,
+          "description": "Give the answer one turn to fix a citation or name that fails its check; true by default.",
+          "title": "Citation Retry",
+          "type": "boolean"
+        },
         "effort": {
           "default": "",
           "description": "How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort.",
@@ -256,6 +263,12 @@
           "minLength": 1,
           "title": "Question",
           "type": "string"
+        },
+        "require_quotes": {
+          "default": false,
+          "description": "Refuse the answer when a doc, memory or live citation carries no verified quote; false by default.",
+          "title": "Require Quotes",
+          "type": "boolean"
         },
         "turn_key": {
           "anyOf": [
@@ -517,6 +530,11 @@
               "default": "",
               "description": "For live: the digest of the operation and its bound parameters.",
               "title": "Parameter Digest",
+              "type": "string"
+            },
+            "quote": {
+              "default": "",
+              "title": "Quote",
               "type": "string"
             },
             "reason": {
@@ -853,7 +871,7 @@
           "description": "A chart an answer declared and left out, with why.",
           "properties": {
             "reason": {
-              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts or rows_cut.",
+              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the outbound screen masked something in it, for an audience wider than the asker).",
               "enum": [
                 "unknown_receipt",
                 "missing_column",
@@ -861,7 +879,8 @@
                 "too_many_points",
                 "too_many_series",
                 "too_many_charts",
-                "rows_cut"
+                "rows_cut",
+                "screened"
               ],
               "title": "Reason",
               "type": "string"
@@ -1413,7 +1432,8 @@
                   "labelled_namespace",
                   "changed_since_page",
                   "unplaceable",
-                  "recheck_unavailable"
+                  "recheck_unavailable",
+                  "screen"
                 ]
               },
               "title": "Withheld",
@@ -2155,6 +2175,17 @@
           "title": "Run Id",
           "type": "string"
         },
+        "screen_withheld": {
+          "default": "",
+          "description": "Why the outbound screen withheld the answer, for an audience wider than the asker: block (it holds what the org keeps out of shared conversations) or unavailable (the screen could not run); '' when it did not. A withheld answer has no text, citation or chart.",
+          "enum": [
+            "",
+            "block",
+            "unavailable"
+          ],
+          "title": "Screen Withheld",
+          "type": "string"
+        },
         "searched": {
           "description": "What the answer's searches covered, one entry per distinct set of filters: the sources named, else 'all sources', then the other filters in parentheses.",
           "items": {
@@ -2889,6 +2920,7 @@
             "operation_title": "",
             "origin": null,
             "parameter_digest": "",
+            "quote": "",
             "reason": "",
             "ref": "",
             "row_count": null,
@@ -2983,6 +3015,360 @@
           "run_id": "<run_id>",
           "steps": 3,
           "tool_calls": 4,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 300,
+            "output": 30,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
+    "corrected": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "knowledge.search",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Deploys freeze from Friday noon [doc:handbook/deploys.md \u00a7 Deploys > Freeze | \"Deploys freeze from Friday noon until Sunday night\"]."
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 2,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_retry"
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Deploys freeze from Friday noon [doc:handbook/deploys.md \u00a7 Deploys > Freeze | \"Deploys freeze from Friday noon until Monday morning\"]."
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 3,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 30,
+          "prompt_tokens": 300,
+          "total_tokens": 330
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [
+          {
+            "anchor": "",
+            "authority": "",
+            "complete": false,
+            "created_at": "",
+            "date": "2026-03-02T09:30:00+00:00",
+            "date_kind": "modified",
+            "decision": null,
+            "discussion": "",
+            "doc_sets": [],
+            "fetched_at": null,
+            "kind": "doc",
+            "link": "https://wiki.example.com/handbook/deploys",
+            "modified_at": "2026-03-02T09:30:00+00:00",
+            "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
+            "origin": null,
+            "parameter_digest": "",
+            "quote": "Deploys freeze from Friday noon until Monday morning",
+            "reason": "",
+            "ref": "handbook/deploys.md",
+            "row_count": null,
+            "snippet": "Deploys freeze from Friday noon until Monday morning.",
+            "source": "team-wiki",
+            "source_kind": "wiki",
+            "sql_digest": "",
+            "status": "",
+            "synced_at": "<time>",
+            "tags": [
+              "deploys"
+            ],
+            "text": "[doc:handbook/deploys.md \u00a7 Deploys > Freeze | \"Deploys freeze from Friday noon until Monday morning\"]",
+            "title": "Deploy handbook",
+            "topic": "",
+            "verified": true
+          }
+        ],
+        "coverage": {
+          "complete": true,
+          "legs": [
+            {
+              "hits": 0,
+              "leg": "memory",
+              "state": "searched"
+            },
+            {
+              "hits": 2,
+              "leg": "knowledge",
+              "state": "searched"
+            }
+          ],
+          "sources": [],
+          "sources_current": 1,
+          "summary": "Searched memory, documents.",
+          "trimmed": {},
+          "withheld": {}
+        },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [],
+        "object": "loom.citations",
+        "searched": [
+          "all sources",
+          "team-wiki"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "supported",
+        "unknown_names": [],
+        "wrapped_up": false
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "ok",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 3,
+          "tool_calls": 3,
           "turn_key_checked": null,
           "usage": {
             "cache_read": 0,
@@ -3472,6 +3858,7 @@
             "operation_title": "",
             "origin": null,
             "parameter_digest": "",
+            "quote": "",
             "reason": "",
             "ref": "handbook/deploys.md",
             "row_count": null,
@@ -3859,6 +4246,7 @@
             "operation_title": "",
             "origin": null,
             "parameter_digest": "",
+            "quote": "",
             "reason": "",
             "ref": "handbook/deploys.md",
             "row_count": null,

@@ -1312,3 +1312,40 @@ async def test_under_postgres_an_address_check_reads_heads_without_their_rows(
     assert asked == ([[("clickhouse", "ns", sha256_text("kb://head"))]] if owed else [])
     assert all("h.row" not in sql for sql in statements)
     assert all("content" not in sql for sql, _ in ch.query_all_calls)
+
+
+@pytest.mark.asyncio
+async def test_head_versions_reads_each_heads_version_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `head_versions` reads Postgres under the ClickHouse authority or for no
+    address, asks for more than the head's own two columns, sends a second statement, or
+    leaves out a deleted head or a head still owed."""
+    from server.core import pg
+    from server.knowledge.store import documents, pg_documents
+
+    asked: list[tuple[str, str, list[str], tuple[str, ...]]] = []
+
+    async def heads(
+        org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...] = ()
+    ) -> dict[str, pg_documents.Head]:
+        asked.append((org, namespace, list(uris), columns))
+        return {
+            "doc://made-up/live": pg_documents.Head({"version": 7}, False),
+            "doc://made-up/deleted": pg_documents.Head({"version": 9, "deleted": True}, False),
+            "doc://made-up/owed": pg_documents.Head({"version": 11}, True),
+        }
+
+    monkeypatch.setattr(pg_documents, "heads", heads)
+    uris = ["doc://made-up/live", "doc://made-up/deleted", "doc://made-up/owed", "doc://none"]
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert await documents.head_versions("org-a", "a", uris) == {}
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await documents.head_versions("org-a", "a", []) == {}
+    assert asked == []
+    assert await documents.head_versions("org-a", "a", uris) == {
+        "doc://made-up/live": 7,
+        "doc://made-up/deleted": 9,
+        "doc://made-up/owed": 11,
+    }
+    assert asked == [("org-a", "a", uris, ("source_uri", "version"))]

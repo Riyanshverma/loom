@@ -10,6 +10,7 @@ from server.code.app import fan_in as code_fan_in
 from server.code.app.search.connectivity import rank_connected
 from server.code.app.search.definitions import _held_definitions, _place_definitions
 from server.code.app.search.fusion import _extra_via_labels, leg_provenance
+from server.code.app.search.preview import preview_source_path
 from server.code.app.search.priors import (
     _apply_fusion_signals,
     _apply_kind_prior,
@@ -17,8 +18,10 @@ from server.code.app.search.priors import (
     _catalogue_penalty,
     _generated_penalty,
     _kind_prior_table,
+    _noise_path,
     _prose_penalty,
     _user_tiebreak,
+    preview_caller_boost_allowed,
 )
 from server.code.app.search.rerank import _rerank_plan, _rerank_stage
 from server.code.app.search.state import _SearchState
@@ -31,6 +34,67 @@ from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _preview_leaders(ranked: list[CodeUnit], top_k: int) -> list[CodeUnit]:
+    """Only a file's best match can earn a caller boost for its opening."""
+    seen: set[str] = set()
+    leaders = []
+    for unit in ranked:
+        if unit.path in seen:
+            continue
+        seen.add(unit.path)
+        if (
+            unit.via == "both"
+            and 0 < unit.lexical_rank <= top_k
+            and 0 < unit.vector_rank <= top_k
+            and not _noise_path(unit.path)
+            and preview_source_path(unit.path)
+        ):
+            leaders.append(unit)
+    # A boost to the first result alone cannot improve the order.
+    if len(leaders) == 1 and leaders[0] is ranked[0]:
+        return []
+    return leaders
+
+
+async def _preview_prior(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    ranked: list[CodeUnit],
+    symbol_ids_of: dict[str, list[str]],
+    top_k: int,
+    cap: float,
+) -> str:
+    leaders = _preview_leaders(ranked, top_k)
+    if not leaders:
+        return ""
+    with code_span("search.fan_in") as sp:
+        count = await code_fan_in.annotate_units(repo, org, ns, leaders, symbol_ids_of)
+        span_attrs(sp, results=count)
+    if count:
+        most = max(u.fan_in for u in leaders)
+        for u in leaders:
+            if u.fan_in:
+                u.score = round(u.score * code_fan_in.prior_factor(u.fan_in, most, cap), 6)
+        ranked.sort(key=lambda u: -u.score)
+    return f"fan_in={count}(preview_leaders={len(leaders)},prior_cap={cap:g})"
+
+
+def _fused_units(st: _SearchState, fused: list[tuple[dict[str, Any], float]]) -> list[CodeUnit]:
+    lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows
+    card_rows, concept_rows, hyde_rows = st.card_rows, st.concept_rows, st.hyde_rows
+    # Provenance BEFORE anchoring and the fusion priors reorder anything:
+    # which leg found each chunk and where that leg ranked it.
+    prov = leg_provenance(lexical_rows, vector_rows)
+    only = _extra_via_labels(prov, history_rows, card_rows, concept_rows, hyde_rows)
+    ranked = []
+    for row, score in fused:
+        u = unit_from_chunk(row, score=score)
+        u.via, u.lexical_rank, u.vector_rank = prov.get(u.unit_id, (only.get(u.unit_id, ""), 0, 0))
+        ranked.append(u)
+    return ranked
 
 
 async def _rank_units(
@@ -51,27 +115,19 @@ async def _rank_units(
     risk_prefetch: Any,
     rerank_endpoint: str,
     user_recent_dirs: list[str] | None,
+    preview: bool,
 ) -> list[CodeUnit]:
     """Turn the fused rows into units and apply the relevance priors in
     order: provenance, fan-in, fusion signals, kind prior, outcome boost, the personal
     tie-break, rerank, and last the named definitions' place (before the rerank when it
-    is the listwise pick). The priors read `query`, the text the legs searched with; a
+    is the listwise pick). A plain preview applies fan-in to file leaders after
+    the outcome boost. The priors read `query`, the text the legs searched with; a
     reranker reads `rerank_query`, the query as sent, pasted code included. Their
     explanation parts land on `st`."""
     work, constrained, shape = st.work, st.constrained, st.shape
-    lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows
-    card_rows, concept_rows, hyde_rows = st.card_rows, st.concept_rows, st.hyde_rows
     history_units = st.history_units
     prose = not constrained and shape != "symbol"
-    # Provenance BEFORE anchoring and the fusion priors reorder anything:
-    # which leg found each chunk and where that leg ranked it.
-    prov = leg_provenance(lexical_rows, vector_rows)
-    only = _extra_via_labels(prov, history_rows, card_rows, concept_rows, hyde_rows)
-    ranked = []
-    for row, score in fused:
-        u = unit_from_chunk(row, score=score)
-        u.via, u.lexical_rank, u.vector_rank = prov.get(u.unit_id, (only.get(u.unit_id, ""), 0, 0))
-        ranked.append(u)
+    ranked = _fused_units(st, fused)
     # the named definitions no other leg found: annotated with the pool, placed last
     held = _held_definitions(st.definition_rows, ranked)
     # chunk -> the symbols it defines (a function chunk carries one); the fan-in
@@ -86,7 +142,11 @@ async def _rank_units(
     # table's ORDER BY; fails open to zeros (dropped from the wire).
     prior_cap = max(float(settings.code_fan_in_prior_cap), 0.0)
     fan_in_explain = ""
-    if ranked:
+    # Previews omit counts and cannot page. Choose a representative per file
+    # before looking up callers so a popular helper cannot replace it.
+    rerank_plan = _rerank_plan(rerank_endpoint, ranked, work, prose=prose, issue=shape == "issue")
+    file_prior = preview and not rerank_plan[0] and connectivity == "off"
+    if ranked and not file_prior:
         with code_span("search.fan_in") as sp:
             n_fan_in = await code_fan_in.annotate_units(repo, org, ns, ranked + held, symbol_ids_of)
             span_attrs(sp, results=n_fan_in)
@@ -104,7 +164,7 @@ async def _rank_units(
         ranked = _apply_fusion_signals(
             ranked,
             query,
-            prior_cap=prior_cap,
+            prior_cap=0.0 if file_prior else prior_cap,
             catalogue_penalty=_catalogue_penalty(work, prose=prose),
             prose_penalty=_prose_penalty(eligible=prose),
             generated_penalty=_generated_penalty(eligible=prose),
@@ -116,7 +176,6 @@ async def _rank_units(
     # skipped when the query names a file or asks about tests; structural phrasing ("the
     # class that ...") prefers the named kind. Under `functions_first` a long question is
     # ranked functions first, unless the rerank seam below has a reranker to call.
-    rerank_plan = _rerank_plan(rerank_endpoint, ranked, work, prose=prose, issue=shape == "issue")
     kind_table = _kind_prior_table(kind_prior)
     kind_explain = ""
     if kind_table is not None:
@@ -140,6 +199,17 @@ async def _rank_units(
     except Exception as e:  # noqa: BLE001 — ranking signal is best-effort
         degradations.partial("code_index", "outcome_boost_dropped", e)
         logger.debug("outcome boost skipped: %s", e)
+
+    if (
+        file_prior
+        and fusion_signals
+        and prior_cap
+        and not st.definition_rows
+        and preview_caller_boost_allowed(query, kind_table)
+    ):
+        fan_in_explain = await _preview_prior(
+            repo, org, ns, ranked, symbol_ids_of, top_k, prior_cap
+        )
 
     # ---- personalization tie-break: before the rerank, whose order says nothing
     # about the score gap the tie-break reads

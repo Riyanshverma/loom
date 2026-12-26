@@ -242,8 +242,9 @@ _EMAIL_DOMAIN = re.compile(r"@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b")
 _WORD_BOUNDARY = re.compile(r"\b")
 
 
-def has_email(text: str) -> bool:
-    """Whether `text` holds an email address; reads each `@` with a domain once."""
+def email_spans(text: str) -> Iterator[tuple[int, int]]:
+    """The (start, end) of each email address in `text`, in order; reads each `@` with a
+    domain once."""
     for m in _EMAIL_DOMAIN.finditer(text):
         at = m.start()
         before = text[max(0, at - 64) : at]
@@ -251,14 +252,24 @@ def has_email(text: str) -> bool:
         if local:
             start = _WORD_BOUNDARY.search(text, at - local, at)
             if start is not None and start.start() < at:
-                return True
-    return False
+                yield start.start(), m.end()
+
+
+def has_email(text: str) -> bool:
+    """Whether `text` holds an email address."""
+    return next(email_spans(text), None) is not None
 
 
 # Phone numbers: E.164 (+14155550123) or grouped national forms with at least 10 digits —
 # separators allowed, so "415-555-0123" and "(415) 555 0123" match but a 4-digit year or a
 # 6-digit count does not.
 PHONE = re.compile(r"(?<![\w.])(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?![\w.])")
+
+
+def phone_spans(text: str) -> list[tuple[int, int]]:
+    """The (start, end) of each phone number in `text` (`PHONE`), in order."""
+    return [m.span() for m in PHONE.finditer(text)]
+
 
 # The patterns below are ASCII-only (`re.ASCII`), as RE2 is in the sweep's coarse filter,
 # so a row the write path labels is a row the sweep can select.
@@ -356,10 +367,10 @@ def _has_card(text: str) -> bool:
     """Whether `text` holds a card number, ungrouped or in a printed grouping. The digits
     of an IBAN are left out: its printed groups can read as a card grouping that passes
     Luhn ("DE24 4005 0150 0000 0005 00"), and an IBAN is medium."""
-    return bool(_card_spans(text))
+    return bool(card_spans(text))
 
 
-def _card_spans(text: str) -> list[tuple[int, int]]:
+def card_spans(text: str) -> list[tuple[int, int]]:
     """The (start, end) of each run of digit groups in `text` that holds a card number, by
     the rule `_has_card` reads."""
     parts, prev = [], 0
@@ -794,7 +805,7 @@ def _written_spans(text: str) -> list[tuple[int, int, SpanKind]]:
                     run_end = cast("re.Match[str]", run.match(text, end)).end()
                 end = run_end
             spans.append((start, end, kind))
-    spans += [(start, end, "card") for start, end in _card_spans(text)]
+    spans += [(start, end, "card") for start, end in card_spans(text)]
     spans += [
         (*m.span(), "keyed_secret")
         for m in _KEYED_PAIR.finditer(text)

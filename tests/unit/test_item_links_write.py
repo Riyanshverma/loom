@@ -1091,7 +1091,7 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["reads"] += 1
         return state["open"]  # type: ignore[no-any-return]
 
-    monkeypatch.setattr(item_links_write.labels, "derivation_gate", gate)
+    monkeypatch.setattr(item_links_write.labels, "derivation_fleet_state", gate)
     monkeypatch.setattr(
         item_links_write,
         "count_labels_derivation_skipped",

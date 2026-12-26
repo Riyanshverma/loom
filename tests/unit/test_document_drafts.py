@@ -1260,3 +1260,23 @@ async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
     written = json.dumps(row["subject"])
     assert note not in written and hashlib.sha256(note.encode()).hexdigest() not in written
     assert "note_sha256" not in row["subject"]
+
+
+def test_a_publish_settled_over_a_head_the_read_leaves_out_names_the_reason() -> None:
+    """Fails when a publish the write path settled over a head ClickHouse does not hold
+    answers that a revision was published after the draft was made, or when a `conflict`
+    without that mark stops answering it."""
+    from server.core.errors import DraftOutdatedError
+    from server.knowledge.app import drafts as app
+    from server.knowledge.domain import write_outcome
+    from server.knowledge.store import pg_documents
+
+    draft = _row(base_revision=1)
+    live = write_outcome.Live(True, 1, "b" * 64, AGENT, AT, "doc-1")
+    marked = write_outcome.Settled("conflict", live, live.current(), unpublished=True)
+    refused = app._settled(draft, marked)
+    assert isinstance(refused, pg_documents.HeadUnpublished)
+    detail = refused.to_detail()
+    assert detail["reason"] == "head_unpublished" and repr(draft.source_uri) in detail["message"]
+    unmarked = write_outcome.Settled("conflict", live, live.current())
+    assert isinstance(app._settled(draft, unmarked), DraftOutdatedError)

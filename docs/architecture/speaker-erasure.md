@@ -63,8 +63,8 @@ counted in `decisions_outside_scope`, whether it quotes or names the person, and
 of it is answered. Each decision found is listed once, by its judgement over its versions
 ([decisions version by version](#decisions-version-by-version)): among the quoting
 decisions when its current version quotes the person, or with `scrub_only` when only an
-earlier version or a pending proposal does; among the naming ones otherwise, with
-`by_field` when a stored record or a pending proposal links the person as owner or
+earlier version or a proposal does; among the naming ones otherwise, with
+`by_field` when a stored record or a proposal links the person as owner or
 decision maker. Either list marks `kept` a decision another writer than the extractor
 holds, which the erasure keeps whatever it asks: a quoting one without `scrub_only` keeps
 its current version, which quotes the person, as written. The preview judges a decision
@@ -762,8 +762,8 @@ claim is held answers `in_progress` and writes nothing.
 
 ### Census keys and recovery
 
-The residue census (`speaker_saga.speaker_residue`) counts per key, held documents left
-out:
+The residue census (`speaker_saga.speaker_residue`) counts per key; a document the saga
+listed `held` is left out where a wait row of the erasure names it:
 
 | Key                                                                                                                                                                  | Counts                                                                                                                                                                                                                                                                                                                                                                                                 | Reopens                  |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------ |
@@ -851,8 +851,8 @@ none matched, and the confirmation stores them in the scope as `person_keys`. Ea
 key is recorded (`decision_found`), with the versions a page found quoting the person
 (`decision_quote`), before any write.
 
-Each recorded decision is then judged over its writer's versions and pending proposals
-at its key (`decision_versions_read.versions`, which answers each writer holding an active
+Each recorded decision is then judged over its writer's versions and proposals, in any
+state, at its key (`decision_versions_read.versions`, which answers each writer holding an active
 record of a key on its own, so no writer's decision is judged or scrubbed by another
 writer's versions). A version quotes the person through the sources the
 erasure removes their words from; it names them when its owner or decision maker holds
@@ -872,18 +872,18 @@ decision mined from a planned document's current text since the step ran is judg
 version by version by the rewrite step, before the rewrite, as the step judges every
 other.
 
-| Judgement    | When                                                                                                      | Outcome                                                                         |
-| ------------ | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `quoting`    | Its current version quotes the person.                                                                    | Purged with every version and copy.                                             |
-| `naming`     | Otherwise, a stored record holds one of the person's keys, or a version or a pending proposal names them. | Purged with `include_naming_decisions`; otherwise kept, and the person removed. |
-| `scrub_only` | Otherwise, an earlier version or a pending proposal quotes them.                                          | Kept, and the person removed.                                                   |
-| none         | Nothing quotes or names them.                                                                             | Untouched.                                                                      |
+| Judgement    | When                                                                                              | Outcome                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `quoting`    | Its current version quotes the person.                                                            | Purged with every version and copy.                                             |
+| `naming`     | Otherwise, a stored record holds one of the person's keys, or a version or a proposal names them. | Purged with `include_naming_decisions`; otherwise kept, and the person removed. |
+| `scrub_only` | Otherwise, an earlier version or a proposal quotes them.                                          | Kept, and the person removed.                                                   |
+| none         | Nothing quotes or names them.                                                                     | Untouched.                                                                      |
 
 Naming is judged before an earlier version's quote, so a decision one run keeps is never
 purged by the next: removing the person never makes a version quote or name them. Only
 the extractor's decisions are purged whole (`decision_purge.purge_decisions` deletes its
 rows alone). A decision another writer holds that the judgement would purge is kept: its
-earlier versions that quote the person are scrubbed, its pending proposals that quote or
+earlier versions that quote the person are scrubbed, its proposals that quote or
 link them deleted and their keys cleared, while its current version stays as written,
 since the erasure never rewrites a live head's text. Another writer's records and live row
 at a purged decision's key are not the purge's either: when a stored record of the key
@@ -892,7 +892,7 @@ those keys alone, written as a kept decision's (items 1 and 4 below) once the pu
 confirmed: a key the purge leaves unconfirmed is cleared by the run that confirms it.
 
 A kept decision's changes are recorded in one item (`decision_kept`: each earlier version
-that quotes the person with the memory versions holding its text, each pending proposal
+that quotes the person with the memory versions holding its text, each proposal
 that quotes or links them, and whether a stored record holds their keys; a later
 judgement adds to the item and never drops what it holds) before the step writes them,
 after the purge:
@@ -920,8 +920,10 @@ after the purge:
    holds stays: a scrubbed version that restates the text of the current version, whose
    memory versions hold the live head, or of another earlier version shares its memory
    versions. An edge rewritten since the stamp's read leaves the step to run again.
-3. Its pending proposals that quote or link the person are deleted, once a read finds
-   one still stored.
+3. Its proposals that quote or link the person are deleted, once a read finds one still
+   stored, after the quotes of the edges supporting only them are emptied under the
+   erasure cause: a mined change stored as a proposal leaves its source's edge naming it.
+   An edge rewritten since that stamp's read leaves the step to run again.
 4. The person's people tags leave the decision's live rows: one memory version over each
    head, with the head's content (a head written since its read is read again).
 
@@ -1618,12 +1620,15 @@ judged there as the release judges them (or that names them, when the erasure as
 purged as soon as it is mined (`speaker_saga.after_mined`): memory is not held. Its key
 is written on the document's wait row first. A key that purge leaves unconfirmed fails the
 mining try: each later try purges the keys the row names with those it finds, and so does
-the release. One only an earlier version or a pending proposal quotes stays as it is
-there, and nothing records it for the erasure, so those versions and proposals would keep
-the person's words. No writer stores a pending proposal or a decision version that is not
-current when mined, so a decision just mined is judged by its current version and the
-case does not arise; a writer that stores either must record such a decision for the
-erasure.
+the release. A mining also stores the person's words in a version that is not current,
+or in a proposal, when it places a change onto another document's decision: a change said
+before the decision's current version is an earlier version, and one to a decision a
+person stands behind is a proposal. A decision only such a version or proposal of which
+quotes the person is judged over every version and proposal at once and kept as
+`speaker.decisions` keeps one (items 1 to 3 of
+[decisions version by version](#decisions-version-by-version)): those versions are
+scrubbed and those proposals deleted (`speaker_saga._keep_quoting`). A change that a write
+since its read leaves fails the mining try, and the next try finds the decision again.
 
 A namespace keeps at most `erasure_keep_out_max_entries` active entries, a live setting
 from 1,000 to 50,000. A read of the whole list asks for one row more than the setting;
@@ -1863,7 +1868,12 @@ document yet; nothing was removed." and never resends.
 A hold wins over a speaker erasure. The saga lists a held document and leaves it, and a
 write that an entry hits on a held document stores the person's turns: both write a wait
 row (`erasure_hold_waits`, with the entry id and the turns kept) with `reopen_done`, so
-turns stored again under a later hold are erased at its release too. A held write where
+turns stored again under a later hold are erased at its release too.
+`speaker.purge_versions`, the census and the retitling of rule notes read a document as
+held where the saga listed it and a wait row of the erasure names it, `waiting` or
+`done` (`speaker_saga._held`). A listed document no wait row names is read as any other:
+the purge reads the holds before it purges there, the census counts what it holds of the
+person, and the retitling of rule notes reads the title of its head. A held write where
 the person only attends, or only a title names them, writes its wait row too, with no
 turn counted. A sync write reads the holds of where its document lives, a mirrored
 source's in its mirror: from its gate, or once per turn for a turn the gate does not
@@ -1887,8 +1897,9 @@ the person's under a label the entry keeps in a document it narrows, and otherwi
 when tied to their email, upstream id or Slack id (in an included mirror by those ties
 alone): the entry does not record the labels the preview showed. The release judges a
 decision on that one document and changes no decision it keeps: one only an earlier
-version or a pending proposal quotes stays there as it is, unrecorded, as one mined from
-a held document does ([suppression](#suppression)). The rewrite step judges a decision
+version or a proposal quotes stays there as it is, since `speaker.decisions` changed one
+stored before the entry and the mining that stored it one stored since
+([suppression](#suppression)). The rewrite step judges a decision
 mined from a document's current text since `speaker.decisions` ran as that step does,
 purging or keeping and changing it. It then rewrites a live head that holds them and
 purges the versions below every live head. A deleted head that holds the person, by a
@@ -2049,8 +2060,10 @@ a person section in (namespace, key) order of the record. A recorded row that se
 nothing (left out by the request, outside the requester's reach, gone since) takes no
 place on a page, so only a walk's last page is short, and it can be empty. A page ends at
 `section_limit` served rows or once its text passes
-`LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES`; documents are loaded 20 at a time and only
-the person's passages kept.
+`LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES`. Documents, derived rows, decisions and added
+rows are loaded in chunks of at most 20, and no more than the page takes until a chunk
+serves nothing; the next chunk then doubles, up to 20, past what the page takes. Of a
+document only the person's passages are kept.
 `loom erasure speaker export --preview-file FILE --out FILE` writes every page of the
 export of a saved preview into one file, and the dashboard's confirmation step exports the
 person it previewed the same way.

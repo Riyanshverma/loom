@@ -174,6 +174,27 @@ async def test_a_batch_of_rewrites_lands_only_over_the_versions_read(ch: KeptCH)
     )
 
 
+@pytest.mark.parametrize("form", ["plain", "lineage"])
+async def test_a_rewrite_over_an_earlier_rows_edge_takes_the_versions_and_stance_it_names(
+    ch: KeptCH, form: store.RewriteForm
+) -> None:
+    """Fails when a decision written again over a deleted one takes over the earlier row's
+    edge with its versions and stance: its sole source would read as one of several,
+    supporting a version of the gone row, and a folded stance would never take quotes
+    again. The row's own edge keeps what it supports, which a re-mine never sets."""
+    await _put(ch, _edge(quotes=(), record_ids=("v1",), stance="folded"))
+    await _put(ch, _edge(uri="own.md", memory_id=M2, record_ids=("v2",), stance="changes"))
+    fresh = _edge(memory_id=M2, stance="states")
+    own = _edge(uri="own.md", memory_id=M2, section="Body", stance="states")
+    assert await store.rewrite_edges([(fresh, V1), (own, V1)], form=form, ch=ch) == []
+    (edges,) = (await store.edges_of_decisions("o", [fresh.key], ch=ch)).values()
+    heads = {e.source_uri: e for e in edges}
+    taken, kept = heads["doc.md"], heads["own.md"]
+    assert (taken.memory_id, taken.record_ids, taken.stance) == (M2, (), "states")
+    assert taken.quotes == fresh.quotes
+    assert (kept.section, kept.record_ids, kept.stance) == ("Body", ("v2",), "changes")
+
+
 class _Competing(KeptCH):
     """Inserts `rival` after the rewrite and before its read-back."""
 

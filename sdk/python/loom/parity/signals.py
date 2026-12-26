@@ -71,7 +71,8 @@ _NO_MODEL: Final = {"rerank": "none"}
 # Sent on every check whose op takes the field and whose arguments leave it unset, as phase
 # 2 sends it: the server's default for an agent token reads every namespace of the caller
 # live and the named one alone at a past time, so a check's reach would hang on whether
-# the replay sends `known_as_of`.
+# the replay sends `known_as_of`. A live check of a collection still reads the collections
+# inside it the caller reads, which a timed one leaves out.
 _ONE_NAMESPACE: Final = {"namespace_scope": "this"}
 # The check's fields every page reads under, which a graph's `cut.next` leaves out: a
 # page read for the token's whole reach would mix two reaches in one figure.
@@ -682,7 +683,8 @@ async def run_check(
     `ops.capabilities`) list it, unless the check asks for what the op answers only for
     the present (`_reads_present`); any other check reads the present and its row says
     `live`. A check that leaves `namespace_scope` unset reads the namespace it names
-    alone (`_ONE_NAMESPACE`), timed or live. The `cut.next` of a cut graph the figure is
+    (`_ONE_NAMESPACE`), timed or live; a live check of a collection also reads the
+    collections inside it the caller reads. The `cut.next` of a cut graph the figure is
     under (`_continued`) is followed with the check's `_CARRIED` fields, up to
     CHECK_PAGES_MAX pages in all, the figure's pages merged (`_merged`). A `live.query`
     call that answered no rows is an error row naming its status and reason. `detail` adds

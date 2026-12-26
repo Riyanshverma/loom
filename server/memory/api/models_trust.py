@@ -27,7 +27,7 @@ from server.memory.domain.review_state import ConfirmedBy as ConfirmedBy
 from server.memory.domain.review_state import MarkedWrong as MarkedWrong
 
 # Where a decision came from (lineage.ORIGINS).
-Origin = Literal["meeting", "chat", "document", "recorded"]
+Origin = Literal["meeting", "chat", "email", "issue", "document", "recorded"]
 
 
 class QuoteOut(BaseModel):
@@ -216,10 +216,14 @@ class DecisionPeopleFields(BaseModel):
     @model_serializer(mode="wrap")
     def _omit_empty_people(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for name in self.omitted_when_empty:
-            if getattr(self, name) in (None, "", []):
-                data.pop(name, None)
+        for name in self._left_out():
+            data.pop(name, None)
         return data
+
+    def _left_out(self) -> list[str]:
+        """The fields the answer leaves out: here each of `omitted_when_empty` that holds
+        nothing; a subclass adds its own."""
+        return [n for n in self.omitted_when_empty if getattr(self, n) in (None, "", [])]
 
     # Who decided, a person or an agent, as stored; '' when no one is known.
     decision_maker: Annotated[str, CONTENT] = ""
@@ -269,8 +273,8 @@ class DecisionTrustOut(DecisionPeopleFields):
     """The fields every decision row carries."""
 
     # Where the decision came from: meeting (a meeting transcript), chat (a Slack thread or
-    # channel-day), document (any other document), recorded (decision.record by an agent or
-    # a person).
+    # channel-day), email (an email thread), issue (an issue thread), document (any other
+    # document), recorded (decision.record by an agent or a person).
     origin: Origin = "recorded"
     # Whether a person stands behind the decision at its current content, folded from its
     # review records.
@@ -306,8 +310,8 @@ class DecisionTrustOptional(BaseModel):
     def _omit_unset_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return without_unset_trust(handler(self), self)
 
-    # A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out
-    # for a row that is no decision.
+    # A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or
+    # recorded; left out for a row that is no decision.
     origin: Origin | None = None
     # Whether a person stands behind a decision at its current content, as DecisionRow's;
     # left out for a row that is no decision.

@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.naming import target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
@@ -40,6 +41,7 @@ TAG = "repo:0123456789"
 USER = (TAG, "source:claude-code", "source_role:user")
 ASSISTANT = (TAG, "source:claude-code", "source_role:assistant")
 RULE = "Run make check before a push."
+_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
 
 
 def mid(i: int) -> str:
@@ -81,6 +83,13 @@ class World:
     calibration: CalibrationResult | None = None
     embedded: list[list[str]] = field(default_factory=list)
     served_reads: list[list[str]] = field(default_factory=list)
+    # The identity keys each read of heads by key asked for, and each read of their label
+    # columns alone.
+    head_reads: list[list[tuple[str, ...]]] = field(default_factory=list)
+    label_reads: list[list[tuple[str, ...]]] = field(default_factory=list)
+    # What changes the memories after a read of label columns: the first after the first
+    # read, and so on.
+    after_label_read: list[Callable[[], None]] = field(default_factory=list)
     # memory_key -> its folded score and the memory it was folded for, and the keys each
     # read of the scores asked for
     folded: dict[str, tuple[int, str]] = field(default_factory=dict)
@@ -233,17 +242,44 @@ class World:
         return kept[:limit], False
 
     async def heads_by_ids(self, org: str, ns: str, ids: list[str]) -> dict[str, MemoryRow]:
+        """The live heads of `ids` in `ns` that its label scope admits, as the store's read
+        by id serves them."""
+        label = await label_scope.scope(org, [ns])
         return {
             r.memory_id: r
             for r in self.heads.values()
-            if r.namespace == ns and r.memory_id in ids and r.tombstoned_at is None
+            if r.namespace == ns
+            and r.memory_id in ids
+            and r.tombstoned_at is None
+            and label_scope.admits(r, label)
         }
 
     async def rows_by_keys(
         self, keys: list[tuple[str, ...]], *, include_tombstoned: bool
     ) -> dict[tuple[str, ...], MemoryRow]:
         assert include_tombstoned
+        if keys:  # the store sends no statement for no key
+            self.head_reads.append(list(keys))
         return {k: self.heads[k] for k in keys if k in self.heads}
+
+    async def label_heads(
+        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        """Each key's head with its version and label columns alone, as the store's read of
+        them gives it."""
+        assert include_tombstoned
+        if keys:  # the store sends no statement for no key
+            self.label_reads.append(list(keys))
+        columns = ("version", "input_namespaces", "label_set_id", "reach_removed", "tombstoned_at")
+        found = {
+            k: dict(zip(_IDENTITY, k, strict=True))
+            | {c: getattr(self.heads[k], c) for c in columns}
+            for k in keys
+            if k in self.heads
+        }
+        if self.after_label_read:
+            self.after_label_read.pop(0)()
+        return found
 
     async def served_days_of(
         self, org: str, ns: str, ids: list[str], *, window_days: int
@@ -302,6 +338,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(plan_module, "store", w)
     monkeypatch.setattr(plan_module, "heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
+    monkeypatch.setattr(plan_module, "label_heads_by_identity_keys", w.label_heads)
     monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
     monkeypatch.setattr(plan_module, "fetch_reinforcement", w.fetch_reinforcement)
     monkeypatch.setattr(plan_module, "get_client", lambda: None)

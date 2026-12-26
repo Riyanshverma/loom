@@ -494,3 +494,38 @@ async def test_a_page_of_a_faceted_search_reads_its_refs_under_its_facet_conditi
     assert list(facets) == ["component"] and fields is None
     assert q.docset is not None and q.docset.facets == (condition,)
     assert asked._facets is None
+
+
+async def test_a_later_page_whose_facet_field_no_source_declares_lists_knowledge_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page served after the field's last source stopped declaring it reads
+    its refs without the condition, or fails the whole page: its knowledge read refuses as
+    a fresh search would (`unknown_facet`), and the page lists that section `unavailable`
+    with the refusal's code, reading no chunk."""
+    from server.knowledge.app import facet_reads
+    from server.memory.app.loom_search import parked
+
+    async def declared(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    noted: list[tuple[str, Any]] = []
+
+    def partial(op: str, reason: str, error: Exception, *_a: Any, **_k: Any) -> None:
+        noted.append((reason, getattr(error, "extra", {}).get("reason")))
+
+    monkeypatch.setattr(facet_reads, "declared", declared)
+    monkeypatch.setattr(parked.degradations, "partial", partial)
+    queries = _parked(monkeypatch)
+    asked = KnowledgeSearchInput.model_validate(
+        _input(facets={"component": "billing"}).model_dump()
+    )
+    ref = {"section": "knowledge", "ns": "ns", "uri": "issues/1.md", "chunk": 0, "doc_version": 1}
+    answer = parked.PageAnswer("page/k", {}, 0)
+
+    await parked._serve_window("knowledge.search", asked, {}, [(0, ref)], answer)
+
+    leg = answer.unread["knowledge"]
+    assert (leg.state, leg.reason) == ("unavailable", "VALIDATION_FAILED")
+    assert answer.hits("knowledge") == [] and answer.failed == 0 and queries == []
+    assert noted == [("page_section_unread", "unknown_facet")]

@@ -623,18 +623,23 @@ async def _batch_sources(
     out: DependentsResult,
 ) -> dict[str, bytes]:
     """The batch's sources at `commit_sha`; an absent path, or one over
-    `code_ingest_max_file_bytes` (which re-derives nothing), is counted skipped."""
+    `code_ingest_max_file_bytes` (which re-derives nothing), is counted skipped. Each read
+    starts a git process, so at most a round's worth run at once, and one at a time when
+    `code_ingest_round_files` is 0 and the whole drain is one batch."""
     from server.code.app.index.gitrepo import BlobTooLarge
+    from server.code.app.index.round_reads import round_size
     from server.settings import settings
 
     cap = settings.code_ingest_max_file_bytes
+    reading = asyncio.Semaphore(round_size() or 1)
 
     async def _read(path: str) -> bytes | None:
-        try:
-            source: bytes | None = await show_file(git_dir, commit_sha, path, max_bytes=cap)
-        except BlobTooLarge:
-            return None
-        return source
+        async with reading:
+            try:
+                source: bytes | None = await show_file(git_dir, commit_sha, path, max_bytes=cap)
+            except BlobTooLarge:
+                return None
+            return source
 
     got = await asyncio.gather(*(_read(p) for p in batch))
     sources = {}

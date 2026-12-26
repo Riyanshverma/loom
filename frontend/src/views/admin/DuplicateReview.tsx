@@ -88,6 +88,7 @@ export function DuplicateReview({
       return;
     }
     let done = 0;
+    let kept = 0;
     let firstError: unknown;
     const results = await inTurn(selected, 3, async ({ group, keep }) => {
       const now = current.get(group.canonical_id);
@@ -105,8 +106,9 @@ export function DuplicateReview({
         if (keep.memory_id !== group.canonical_id) {
           if (!mounted.current) return false;
           const result = await resolveMemoryDuplicate(scope, group, keep.memory_id, "keep_duplicate");
-          if (!result.canonical_tombstoned) return false;
-          if (mounted.current) setProgress(++done);
+          // It changed or was deleted meanwhile, and its pair has left the queue.
+          if (!result.canonical_tombstoned) kept++;
+          else if (mounted.current) setProgress(++done);
         }
         return true;
       } catch (e) {
@@ -118,8 +120,8 @@ export function DuplicateReview({
     const failed = results.filter((r) => !r).length;
     if (firstError) toastError("Couldn't resolve a duplicate", firstError);
     toast(
-      `${done} ${done === 1 ? "copy" : "copies"} deleted${failed ? ` · ${failed} ${failed === 1 ? "group" : "groups"} left for review` : ""}`,
-      failed ? "error" : "ok",
+      `${done} ${done === 1 ? "copy" : "copies"} deleted${failed ? ` · ${failed} ${failed === 1 ? "group" : "groups"} left for review` : ""}${kept ? ` · ${kept} changed or gone meanwhile` : ""}`,
+      failed || kept ? "error" : "ok",
     );
     setProgress(null);
     setPreview(null);

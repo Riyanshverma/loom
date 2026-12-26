@@ -323,7 +323,8 @@ def scripted(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
             self, messages: list[dict[str, Any]], _tools: Any, _maximum: int, turn: model.Turn
         ) -> AsyncGenerator[str]:
             sent.append(messages)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             turn.text, turn.stop = ABSTAIN, "stop"
             yield ABSTAIN

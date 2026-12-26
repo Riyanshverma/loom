@@ -23,7 +23,7 @@ from server.core.vectors import code_tables
 from server.core.vectors.index import classes
 from server.identity.store import namespace_census
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX, state_spec
 from server.settings import settings
 from tests.unit import schema_ddl
 
@@ -132,10 +132,16 @@ def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> Non
     assert graphs == {
         "loom.chunks": (DOCUMENT_INDEX.index_table,),
         "loom.memory_embeddings": (MEMORY_INDEX.index_table,),
+        **{
+            f"loom.{spec.table}": (classes.CLASS_INDEXES[spec.cls].index_table,)
+            for spec in classes.BASES.values()
+        },
+        "loom.memory_chunks": (MEMORY_CHUNK_INDEX.index_table,),
     }
     # A build names the class of its graph table, whose scan serves while it fails.
     assert classes.graph_class(DOCUMENT_INDEX.index_table) == "documents"
     assert classes.graph_class(MEMORY_INDEX.index_table) == "memory"
+    assert classes.graph_class(MEMORY_CHUNK_INDEX.index_table) == "memory"
     with pytest.raises(ValueError, match="no graph index table"):
         classes.graph_class(DOCUMENT_INDEX.staging_table)
 

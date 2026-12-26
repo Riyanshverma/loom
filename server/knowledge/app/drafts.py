@@ -80,6 +80,7 @@ from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.pg_documents import HeadUnpublished
 from server.memory.app import provenance
 from server.memory.domain import review_policy
 from server.observability import audit
@@ -1507,8 +1508,11 @@ def _already_live(live: Live) -> PreconditionFailedError:
 
 
 def _settled(draft: DraftRow, settled: write_outcome.Settled) -> LoomServerError:
-    """The refusal of a publish the write path stored nothing for: the live revision
-    already holds the draft, or a newer one overtook it."""
+    """The refusal of a publish the write path stored nothing for: the address's head is
+    one ClickHouse does not hold (`HeadUnpublished`), the live revision already holds the
+    draft, or a newer one overtook it."""
+    if settled.unpublished:
+        return HeadUnpublished(draft.source_uri)
     live = _live(settled.live)
     if settled.outcome == "unchanged" and live.revision == draft.base_revision:
         return _already_live(live)

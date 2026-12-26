@@ -4,7 +4,9 @@ a build is admitted against, the builds in flight, and the part counts.
 A defect these fail on: a model that drifts from the allocator's blocks (an item that
 spans two blocks, a block that does not double, a node rounded up), a constant factor
 in place of the blocks, a build admitted past the budget or its org's share, its own
-graph counted twice, a budget that reads 0 from an unread cache size, a part's graph
+graph counted twice, a move to a scan or to clusters that holds a build slot or leaves
+the graph it keeps serving uncounted, a budget that reads 0 from an unread cache size, a
+part's graph
 counted at another width than its table declares, a part count that passes its bound,
 and an `IndexSpec` whose graphs the budget does not count.
 """
@@ -24,7 +26,9 @@ from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
 from server.core.schema.vector_index_ddl import INDEX_TABLES
 from server.core.vectors.index import arena, budget
 from server.core.vectors.index import domain as vi
-from server.memory.domain.vector_index import INDEX_SPECS
+from server.core.vectors.index.classes import CLASS_INDEXES
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -148,6 +152,25 @@ def test_the_flights_name_the_orgs_bound_then_the_deployments(
     assert flights == budget.Flights(2, Counter({"a": 1, "b": 1}))
 
 
+def _state(method: str, build: str, detail: dict[str, Any]) -> vi.IndexState:
+    return vi.IndexState("o", "a", method, 0, 0, False, build, 0, detail, {})
+
+
+def test_a_move_holds_no_slot_and_a_graph_it_keeps_serving_takes_its_room() -> None:
+    """A move to a scan or to clusters is checked in one pass and holds no build slot,
+    `ivf` included, and the graph it keeps serving until then is loaded in the cache
+    whatever the `method` row says; once its check passed the graph is not counted."""
+    graph = {vi.GRAPH: {vi.GRAPH_BYTES: 40}}
+    keeping = _state("exact", vi.QUEUED, {"method": "exact", vi.SERVING: vi.HNSW, **graph})
+    checking = _state(vi.IVF, vi.VERIFYING, {"method": vi.IVF, vi.SERVING: "exact"})
+    passed = _state(vi.IVF, vi.READY, {"method": vi.IVF, vi.SERVING: vi.IVF, **graph})
+    clustering = _state(vi.IVF, vi.VERIFYING, {"method": vi.IVF, "generation": 2})
+    assert not budget.in_flight(keeping) and not budget.in_flight(checking)
+    assert budget.in_flight(clustering)
+    assert budget.loads_graph(keeping) and not budget.loads_graph(passed)
+    assert keeping.room_bytes() == 40
+
+
 class _Client:
     """Answers each statement from `answers`, by its text; raises for one it holds an
     exception for."""
@@ -243,7 +266,7 @@ async def test_a_refusal_weighs_the_sums_of_the_ready_graphs(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1000)
     build = budget.BuildRequest("a", "docs", "documents", rows=650, dim=4)
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
-    assert read == [("loom.chunk_vectors", "a", "docs"), ("loom.memory_vectors", "a", "docs")]
+    assert read == [(spec.index_table, "a", "docs") for spec in INDEX_SPECS]
     bigger = budget.BuildRequest("a", "docs", "documents", rows=651, dim=4)
     assert await budget.refusal(bigger, specs=INDEX_SPECS) == "vector_index_memory_budget_bytes"
     monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 0.5)
@@ -301,7 +324,7 @@ async def test_an_admission_weighs_the_room_then_the_builds_in_flight(
         budget.BuildRequest("a", "docs", "documents", rows=100, dim=4), specs=INDEX_SPECS
     )
     assert queued == budget.Admission(False, True, "vector_index_builds_in_flight_per_org")
-    assert read == ["loom.chunk_vectors", "loom.memory_vectors"]
+    assert read == [spec.index_table for spec in INDEX_SPECS]
     admitted = await budget.admit(
         budget.BuildRequest("b", "docs", "documents", rows=100, dim=4), specs=INDEX_SPECS
     )
@@ -430,20 +453,31 @@ async def test_an_unread_part_count_raises() -> None:
 
 def test_every_index_spec_is_counted_by_the_budget() -> None:
     """Every `IndexSpec(...)` constructed under server/ is in `INDEX_SPECS`, whose
-    graphs the budget sums, and its table and its staging table are ones the schema
-    declares an index on."""
-    built = []
+    graphs the budget sums: the document index, the memory index and the memory chunk
+    index, and the one constructor of the class indexes (`classes.CLASS_INDEXES`). Its
+    table and its staging table are ones the schema declares an index on."""
+    built = Counter()
     for path in sorted((ROOT / "server").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "IndexSpec":
-                built.append(path.relative_to(ROOT))
-    assert len(built) == len(INDEX_SPECS)
+                built[str(path.relative_to(ROOT))] += 1
+    assert built == {
+        "server/knowledge/domain/vector_index.py": 1,
+        "server/memory/domain/vector_index.py": 2,
+        "server/core/vectors/index/classes.py": 1,
+    }
+    assert INDEX_SPECS == (
+        DOCUMENT_INDEX,
+        MEMORY_INDEX,
+        MEMORY_CHUNK_INDEX,
+        *CLASS_INDEXES.values(),
+    )
     names = (*(s.index_name for s in INDEX_SPECS), *(s.staging_name for s in INDEX_SPECS))
-    assert names == INDEX_TABLES
+    assert sorted(names) == sorted(INDEX_TABLES)  # INDEX_TABLES: in migration order
 
 
 def test_a_build_request_counts_against_its_classs_graph_table() -> None:
     build = budget.BuildRequest("acme", "docs", "documents", rows=10, dim=4)
     assert build.graph == ("loom.chunk_vectors", "acme", "docs")
-    with pytest.raises(ValueError, match="no graph table"):
-        _ = budget.BuildRequest("acme", "docs", "code", rows=10, dim=4).graph
+    code = budget.BuildRequest("acme", "webapp", "code", rows=10, dim=4)
+    assert code.graph == ("loom.code_hnsw", "acme", "webapp")

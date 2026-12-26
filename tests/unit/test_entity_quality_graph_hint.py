@@ -232,4 +232,4 @@ def test_the_profile_reads_the_codes_shown_within_the_ttl() -> None:
 
     src = inspect.getsource(ProfileReads.shown_codes)
     assert "args['out_hint_code']" in src and "INTERVAL {{ttl:UInt32}} SECOND" in src
-    assert "shown_hints" in inspect.getsource(m._compute)
+    assert "shown_hints" in inspect.getsource(m._with_process_facts)

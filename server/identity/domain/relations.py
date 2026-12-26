@@ -7,10 +7,11 @@ and upstream spellings (aliases). A namespace entry of a seed name replaces the 
 entry; one whose relation fields are all at their defaults (a memory verb registered
 under a seed name) takes the seed's fields with its own status, description and
 cardinality. A memory verb's aliases count for declared cardinality, for a closure and for
-the ontology warnings, and a closure also accepts its inverse (`relation_map`); the other
-relation fields apply to links only. An entry with a derived rule (`derived`) names links
-computed at read from a path of stored relations, never links stored under its name. A
-reserved seed relation (the decision relations, `is_reserved`) is the one
+the ontology notes, a fact a write states under one is stored under the verb's own form
+(`RelationMap.fold_for_write`), and a closure also accepts its inverse (`relation_map`);
+the other relation fields apply to links only. An entry with a derived rule (`derived`)
+names links computed at read from a path of stored relations, never links stored under
+its name. A reserved seed relation (the decision relations, `is_reserved`) is the one
 exception: no namespace entry replaces it or takes its spellings, and only decision
 lineage writes links under it (`normalise`'s `lineage`).
 
@@ -307,9 +308,10 @@ def allowed(
 
 
 def check_definition(
-    rel: RelationDef, others: RelationIndex, *, attributes_max: int | None
+    rel: RelationDef, others: SpelledBy, *, attributes_max: int | None
 ) -> Refusal | None:
-    """The first refusal of a registration, or None. The entry is checked as the index
+    """The first refusal of a registration, or None, against the spellings of the
+    registry's relations (`spelled_by`). The entry is checked as the index
     serves it (`inherited`), and only when that has relation fields, so a memory verb (a
     stemmed or long name, or one that another relation spells) keeps registering as it
     did. `attributes_max` None leaves the attribute count unchecked, for a call that keeps
@@ -398,9 +400,10 @@ def _check_attribute_defs(
     return None
 
 
-def _alias_conflict(rel: RelationDef, others: RelationIndex) -> Refusal | None:
+def _alias_conflict(rel: RelationDef, others: SpelledBy) -> Refusal | None:
     """A spelling of `rel` that another relation of any status already spells, the seed's
-    included, or an alias that is `rel`'s own inverse. A memory verb is no other: its name
+    included, or an alias that is `rel`'s own inverse; of several, the first of `rel`'s
+    spellings, then the other relation first by name. A memory verb is no other: its name
     yields to the relations that spell it (`index`). A retire is not checked against a
     decision relation, whose spellings `index` takes from every namespace entry."""
     fields = {fold(rel.name): "name"}
@@ -411,13 +414,57 @@ def _alias_conflict(rel: RelationDef, others: RelationIndex) -> Refusal | None:
         if at == "inverse":
             return Refusal("relation_alias_conflict", f"aliases[{i}]", alias, rel.name)
     retired = rel.status == "tombstoned"
-    for other in others.relations.values():
-        if other.name == rel.name or not other.names_links() or (retired and other.reserved):
-            continue
-        for spelling, _inverse in other.spellings():
-            if (claimed := fields.get(fold(spelling))) is not None:
-                return Refusal("relation_alias_conflict", claimed, spelling, other.name)
+    for key, claimed in fields.items():
+        for name, other in sorted(others.by_fold.get(key, {}).items()):
+            if name == rel.name or (retired and other.reserved):
+                continue
+            spelling = next(s for s, _inverse in other.spellings() if fold(s) == key)
+            return Refusal("relation_alias_conflict", claimed, spelling, name)
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class SpelledBy:
+    """The relations of a registry that name links, by the fold of each of their
+    spellings: what a registration's spellings are checked against (`check_definition`).
+    A plan moves each relation it writes in place (`remove`, then `add`) rather than fold
+    every relation again."""
+
+    by_fold: dict[str, dict[str, RelationDef]]
+
+    def add(self, rel: RelationDef) -> None:
+        """Count in `rel`'s spellings: none unless it names links."""
+        for key in _folds(rel):
+            self.by_fold.setdefault(key, {})[rel.name] = rel
+
+    def remove(self, rel: RelationDef) -> None:
+        """Take out the spellings `add` counted in for `rel`."""
+        for key in _folds(rel):
+            holders = self.by_fold[key]
+            del holders[rel.name]
+            if not holders:
+                del self.by_fold[key]
+
+
+def _folds(rel: RelationDef) -> set[str]:
+    return {fold(s) for s, _inverse in rel.spellings()} if rel.names_links() else set()
+
+
+def spelled_by(registry: Iterable[RelationDef]) -> SpelledBy:
+    """The spellings of the relations of a registry (`RelationIndex.relations`)."""
+    out = SpelledBy({})
+    for rel in registry:
+        out.add(rel)
+    return out
+
+
+def served_entry(name: str, entry: RelationDef | None) -> RelationDef | None:
+    """What `index` serves under `name` when the namespace's readable entry of the name is
+    `entry`, None for none: `entry` as served, or the seed's entry of the name when there
+    is no entry or the name spells a decision relation; None when neither is."""
+    if entry is None or spells_reserved(name):
+        return seed_entry(name)
+    return inherited(_without_reserved(entry))
 
 
 def from_row(row: Mapping[str, Any]) -> RelationDef | None:

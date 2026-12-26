@@ -17,7 +17,12 @@ from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
-from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    TypeCheck,
+    _MemorySearchHit,
+)
 from server.memory.app.read_receipts import hit_item
 from server.memory.app.search import (
     date_window,
@@ -60,6 +65,7 @@ from server.memory.app.search.tiers import (
     _prepend_anchor,
     _prepend_recent,
 )
+from server.memory.app.search_pages import parked_notes
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.app.serve_line import drop_unsettled
 from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
@@ -118,10 +124,24 @@ def _embedder_name() -> str:
         return ""
 
 
-def parked_rows_output(hits: list[_MemorySearchHit]) -> MemorySearchOutput:
+def parked_rows_output(
+    hits: list[_MemorySearchHit], checked: TypeCheck | None
+) -> MemorySearchOutput:
     """The memory section of a page that serves the parked rows `hits`
-    (`serve_parked_rows`)."""
-    return MemorySearchOutput(results=hits, embedding_model=_embedder_name())
+    (`serve_parked_rows`), with the `type_check` parked beside them (`parked_type_check`,
+    None for a page parked without one)."""
+    return MemorySearchOutput(results=hits, embedding_model=_embedder_name(), type_check=checked)
+
+
+async def parked_type_check(org: str, namespace: str, stored: object) -> TypeCheck | None:
+    """The `type_check` a page of the rows a reply budget cut from another op's typed
+    memory search answers: `stored`, the check of that search's own pass parked beside
+    them, naming only the namespaces the reader still reads, as a `memory.search` page
+    names them (`type_check.parked`); None for a page parked without one."""
+    if not isinstance(stored, dict):
+        return None
+    readable = await _readable_namespaces(org, namespace, {"type_check": stored})
+    return type_check.parked(stored, readable)
 
 
 def page_expired_output() -> MemorySearchOutput:
@@ -491,19 +511,12 @@ async def _review_window(
         await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
-def _parked_notes(payload: dict[str, Any]) -> list[str]:
-    """The notes a page parked: the ranking's, and the note of a failed head read for the
-    tail."""
-    stored = payload.get("degraded")
-    return [str(note) for note in stored] if isinstance(stored, list) else []
-
-
 def _readable_notes(payload: dict[str, Any], readable: Collection[str]) -> list[str]:
-    """The notes a page parked (`_parked_notes`) less one that names a namespace outside
+    """The notes a page parked (`parked_notes`) less one that names a namespace outside
     `readable`, those the reader still reads, as `type_check` leaves one out."""
     return [
         note
-        for note in _parked_notes(payload)
+        for note in parked_notes(payload)
         if not (ns := taken_up.dropped_namespace(note)) or ns in readable
     ]
 
@@ -524,7 +537,7 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
         *(payload.get("namespaces_skipped") or []),
         *checked.get("ranked_only", ()),
         *checked.get("skipped", ()),
-        *(taken_up.dropped_namespace(note) for note in _parked_notes(payload)),
+        *(taken_up.dropped_namespace(note) for note in parked_notes(payload)),
     }
     if named <= authorized:
         return authorized

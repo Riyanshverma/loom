@@ -2,8 +2,10 @@
 authority (CI runs the file in the ClickHouse parts and in `integration-postgres`): a
 removed document leaves every read at once, a purge batch deletes every version and copy
 of it in every table that holds one, its original and, at the purge window's rebuild,
-its vector copies, `knowledge.restore` answers `purged`, and the audit trail names the
-document by its address hash alone.
+its vector copies, `knowledge.restore` answers `purged`, the audit trail names the
+document by its address hash alone, and an ingestion run whose job row is gone deletes
+the chunk version it saved as its own clock stamp and sent no document row for, and no
+other row.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
 a read that still serves a removed document, an original or a vector copy left, a
@@ -24,6 +26,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -31,7 +34,7 @@ from typing import Any
 
 import pytest
 
-from server.core import background, pg
+from server.core import background, governance_journal, pg
 from server.core.label_scope import ItemRef, item_set_id
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
@@ -39,7 +42,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeUpsertInput,
 )
-from server.knowledge.app import document_removals, ingest_jobs, writes
+from server.knowledge.app import (
+    chunk_writes,
+    document_removals,
+    ingest_jobs,
+    ingest_run,
+    writes,
+)
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.document_links import target_key
@@ -588,6 +597,69 @@ async def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPa
     batch, queued = await _queue_around_the_removal(monkeypatch, org, ns, uri)
     assert batch == (1, 0, 0)
     await _only_the_removed_job_went(org, ns, uri, queued)
+
+
+async def test_a_run_whose_job_row_is_gone_deletes_its_chunk_version_alone(
+    ch_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run that finds its job's row gone deletes the chunk version it saved as its own
+    clock stamp and sent no document row for (`ingest_run._drop_unsent`), by the org,
+    namespace, address and version it holds: the address's published version and another
+    address keep every row, no retirement is written, no delete fails and each runs on
+    its journal path."""
+    org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
+    uri, other = "notes/unsent.md", "notes/kept.md"
+    await _add(org, ns, uri, "The published text of the first document.")
+    await _add(org, ns, other, "The published text of the second document.")
+    assert await background.drain_task_sets(timeout_s=10)
+    head = await documents.get_one(org, ns, uri)
+    assert head is not None
+    published, kept = _left(ch_client, org, ns, uri), _left(ch_client, org, ns, other)
+    version = documents.version_past(head.version)
+
+    def stored(table: str) -> int:
+        """Rows of the address at the run's version in `table`, no FINAL."""
+        return int(
+            ch_client.query(
+                f"SELECT count() FROM loom.{table} WHERE org = {{o:String}}"
+                " AND namespace = {n:String} AND source_uri = {u:String}"
+                " AND doc_version = {v:UInt64}",
+                parameters={"o": org, "n": ns, "u": uri, "v": version},
+            ).result_rows[0][0]
+        )
+
+    # The run's chunks, as a recheck copies them to its version before its document row.
+    assert await chunk_writes.copy_revision(
+        org,
+        ns,
+        uri,
+        revision=head.revision,
+        upto_version=head.version,
+        to_namespace=ns,
+        to_version=version,
+        to_revision=head.revision,
+    )
+    assert stored("chunks") > 0 and stored("chunk_ivf") > 0
+    counted = governance_journal.bypasses()
+    job = {"org": org, "namespace": ns, "ingestion_id": str(uuid.uuid4()), "source_uri": uri}
+    noted = ingest_run._UNSENT.set((uri, version))
+    try:
+        with caplog.at_level(logging.WARNING, logger=ingest_run.log.name):
+            await ingest_run._drop_unsent(job)
+    finally:
+        ingest_run._UNSENT.reset(noted)
+
+    assert [r for r in caplog.records if r.name == ingest_run.log.name] == []
+    assert governance_journal.bypasses() == counted
+    assert (stored("chunks"), stored("chunk_ivf"), stored("chunk_supersessions")) == (0, 0, 0)
+
+    async def as_published() -> bool:  # the postings' last delete is not waited for
+        return _left(ch_client, org, ns, uri) == published
+
+    await eventually(as_published, description=f"the published rows of {uri} alone")
+    assert _left(ch_client, org, ns, other) == kept
+    after = await documents.get_one(org, ns, uri)
+    assert after is not None and (after.version, after.revision) == (head.version, head.revision)
 
 
 async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(

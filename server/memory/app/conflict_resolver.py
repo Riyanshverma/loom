@@ -773,9 +773,9 @@ async def resolve_row(
             counts.skipped_changed += 1  # a key is busy: the row stays owed
             return None
     if judged_alone(row):
-        # A definition, requirement, hypothesis or experiment is judged against no row
-        # under another key: the resolver never judges one, however it was queued (its
-        # dead flags are released above, as for any row).
+        # A definition, requirement, hypothesis, experiment or proven query is judged
+        # against no row under another key: the resolver never judges one, however it was
+        # queued (its dead flags are released above, as for any row).
         await queue.stamp_judged(q)
         return None
     # An undecided row disputes nothing: with no flag it is owed nothing (N-1 marked it),

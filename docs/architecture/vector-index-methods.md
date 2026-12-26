@@ -28,10 +28,10 @@ aggregate function included):
 | `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
 | `other`         | `categories.embedding`, `query_nodes.embedding`                                                                                                                                |
 
-Excluded: the graph tables `chunk_vectors` and `memory_vectors` and their staging
-tables (copies of a class's column), `embedding_cache` (provider embeddings kept by
-text, which no search ranks), `vector_centroids.centroid` (the means of a clustered
-copy's vectors, read whole into the process to route a query),
+Excluded: the graph tables `chunk_vectors`, `memory_vectors` and each class's
+`<class>_hnsw`, and their staging tables (copies of a class's column), `embedding_cache`
+(provider embeddings kept by text, which no search ranks), `vector_centroids.centroid`
+(the means of a clustered copy's vectors, read whole into the process to route a query),
 `knowledge_catalog_index.embedding` (catalogue card lines, compared whole),
 `events.embedding` (the request telemetry stream, whose rows record that a call ran; no
 writer fills the column and no search ranks it), and lists of scores or confidences that
@@ -40,19 +40,21 @@ are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned
 
 ## Methods
 
-| Method        | Reads                                                                                   | Served for           |
-| ------------- | --------------------------------------------------------------------------------------- | -------------------- |
-| `exact`       | every vector at full precision                                                          | every class          |
-| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class          |
-| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | documents and memory |
-| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only       |
+| Method        | Reads                                                                                   | Served for     |
+| ------------- | --------------------------------------------------------------------------------------- | -------------- |
+| `exact`       | every vector at full precision                                                          | every class    |
+| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class    |
+| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | every class    |
+| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only |
 
 A request may also name `brute_force`, the class's scan: `codes_first`, or `exact` for a
 class whose tables carry no codec. A set answers the method it resolved to in `applied`
 (`field` `method`, `requested` `brute_force`, `served` the scan). `default` clears a
 scope's override: its row then holds the word `default`, and the scope follows the class
 default, a later change of it included. A method a class does not serve is refused
-(`method_unavailable`).
+(`method_unavailable`), and so is `hnsw` on an agent's conversations scope: one build
+fills every agent's partition of the namespace's graph, and none fills one agent's alone,
+so the graph is set on the whole namespace and an agent's scope takes a scan.
 
 Each class has a default method, the live platform setting
 `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`: `hnsw` for documents and `codes_first` for every
@@ -65,35 +67,47 @@ default, and `hnsw` or `ivf` there by the class's scan
 search and a write's conflict check candidate read rank a scope with no memory `method`
 row by the memory default, and `hnsw` there by the class's scan ([vector methods of memory
 scopes](memory-architecture.md#vector-methods-of-memory-scopes)); an `exact` memory
-default also turns the codes-first read of a memory search's main fact leg off. No
-search reads the other classes' defaults. Only a platform admin changes
-a default (`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that
-names the setting as a platform setting, and so is one who asks to change the memory
-budget, the org share or any other deployment setting.
+default also turns the codes-first read of a memory search's main fact leg off. A search
+of another class ranks a scope with no `method` row by its class's default, and `hnsw`
+there by the class's scan ([the class graph tables](clickhouse.md#the-class-graph-tables)).
+Only a platform admin changes a default (`/v1/admin/settings.set`); an org admin who asks
+is refused with a 403 that names the setting as a platform setting, and so is one who
+asks to change the memory budget, the org share or any other deployment setting.
 
 ## Scopes and their state rows
 
 A scope is `''`, the whole namespace, for every class, and `agent:<agent>`, one agent's
 conversations, for `conversations`; the set refuses any other (`invalid_scope`). A
-class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
-Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
-documents in the first and of memory in the second keeps the bare names the builds write
-(`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other class or scope is
-`<kind>/<class>/<scope>`, and a kind a class holds once is `<kind>/<class>`, such as the
-org's `upgrade/documents` row under the namespace `''` ([below](#the-upgrade)). A scope can
-hold `/` (a branch name), so a name is looked up whole; the status, which lists a
-namespace's scopes, cuts one only after its kind and class, which hold none. The
-`vector_class` column (default `documents`) lets a read filter one class.
+class's slots are rows of its own state table: `chunk_vector_state` for documents (under
+the Postgres authority, its Postgres table), `memory_vector_state` for memory, and
+`<class>_vector_state` for each of the other classes
+([the class graph tables](clickhouse.md#the-class-graph-tables)). The namespace-wide
+scope of a class keeps the bare names the builds write (`method`, `build`, `reset`,
+`purge`, `purge_due`, `size`); every other scope is `<kind>/<class>/<scope>`, and a kind
+a class holds once is `<kind>/<class>`, such as the org's `upgrade/documents` row under
+the namespace `''` ([below](#the-upgrade)). A scope can hold `/` (a branch name), so a
+name is looked up whole; the status, which lists a namespace's scopes, cuts one only
+after its kind and class, which hold none. The `vector_class` column (default
+`documents`) lets a read filter one class.
+
+A code namespace indexes one branch of a repository, so its whole-namespace scope is that
+branch's. Both ops take the branch as their `namespace`, spelled
+`<repository>@<branch>` as a code op takes it
+(`server/transport/namespace_resolve.py`, `BRANCH_NAMED_OPS`), and the status labels the
+scope with that name (`label`), which the CLI prints in place of `whole namespace`.
 
 `methods.method_for` resolves a scope's method from those rows: a scope with no row of
 its own takes the namespace-wide row, a stored `default` is the class default with no
 such fallback, a stored `brute_force` is the class's scan, and a method this release does
 not serve for the class, or a word it does not know, is served as the scan. A `method`
 row whose detail is `{"source": "upgrade"}` is the upgrade's, and its scope's source is
-`upgrade`; every other writer's detail is `{}`, an override. `hnsw` serves
-once its `build` row is `ready` (for memory's `private` and `shared` scopes, the
-namespace-wide `build` row: one build fills both partitions), `ivf` serves as one cluster until its `generation` row
-names a generation, and an unreadable state serves the scan. A writer of a
+`upgrade`; every other writer's detail is `{}`, an override. `hnsw` serves once its
+`build` row is `ready` (for memory's `private` and `shared` scopes and a conversation's
+agent scopes, the namespace-wide `build` row: one build fills every partition), `ivf` serves as one cluster until its
+`generation` row names a generation, and an unreadable state serves the scan. A move of
+the documents whole-namespace scope to `exact`, `codes_first` or `ivf` serves the method
+it moves from until the index build's check of it passes
+([below](#moves-to-a-scan-or-to-clusters)). A writer of a
 slot of another class or scope, or of a method other than `hnsw` and `brute_force`,
 waits until every live process runs the migration that adds `vector_class`
 (`METHOD_SLOTS_MIGRATION`, [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
@@ -128,7 +142,7 @@ with `memory_counted_by`, `storage_bytes`, `budget_limit`, `built_at`, `verified
 for clusters `clusters`, `generation`, `fresh_rows`, `recentre_due` and the `ivf` block
 (the cap on the clusters, probes, codes multiplier, strict recall, and the band of the
 coded copy). `refused` holds, for an admin, the sentence each method would be refused
-with now (`ivf` also while the namespace's state cannot be read), and `warnings` the
+with now, and `warnings` the
 facts worth reading in one sentence each.
 
 A viewer's status keeps, on every scope, the method, phase, source, reason, detail,
@@ -147,13 +161,13 @@ verified reads the viewer's status.
 `documents`), `scope` (default `''`), `method` and `dry_run`. It refuses, in this order,
 and writes nothing on a refusal:
 
-| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                         |
-| ------ | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                                                                          |
-| 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                          |
-| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read; for `ivf` also, the namespace's graph is still in place (below) |
-| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                      |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows (a write only)                                                                                                                                                           |
+| Status | `reason`                                | When                                                                                                                                                                                                                                                                            |
+| ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                             |
+| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                  |
+| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read     |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                         |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows, and for code, conversations, entities, tracker and other, the one that creates their tables (a write only) |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -173,7 +187,10 @@ starts a rebuild at the next hourly audit.
 
 A memory graph's figures are those of the rows its build copies: a value row for each
 servable head of the namespace's two scopes, and a key row beside each whose key vector
-has the build's width.
+has the build's width. So are a graph's of the classes code, conversations, entities,
+tracker and other: each of the class's indexed base tables' live rows of the build's
+width in the namespace, every agent's of a conversation
+([the class graph tables](clickhouse.md#the-class-graph-tables)).
 
 A write runs `methods.plan`, which reads the scope's rows now with sequential
 consistency, so a row another replica wrote a moment ago is in them, then
@@ -183,11 +200,13 @@ consistency, so a row another replica wrote a moment ago is in them, then
    or `ivf`, it writes the scope's `build` row `queued` with the method and what serves
    meanwhile. A build reads the `method` row as written, so this row comes first: no pass
    finds the new method beside a `ready` row an earlier build left, which vouches for
-   none of the rows written while the method was another. A graph of the documents
+   none of the rows written while the method was another. A graph of a class's
    whole-namespace scope writes a `reset` before it: a pass that read the graph `ready`
    before the change may still write `ready` over the queued row, and that row then
    names an older reset, so the next pass builds again ([the
-   stamp](clickhouse.md#vector-storage)).
+   stamp](clickhouse.md#vector-storage)). A move of that scope to `exact`, `codes_first`
+   or `ivf` (`Switch.moves`) is stamped with its start and, away from a graph that
+   serves, keeps the graph's figures (below).
 2. When the stored value changes, or the row is the upgrade's, it writes the `method`
    row: the method, or `default`. Setting the method the upgrade's row holds makes it
    the admin's, with no build.
@@ -206,13 +225,81 @@ search reads.
 
 The graph of the documents whole-namespace scope lives in that scope's partitions of
 `chunk_vectors`, which the index build drops when the method row turns to a scan or
-`default` (it writes the `build` row `off`). An `ivf` build owns the same `build` row and
-drops nothing, so a set refuses `ivf` while a graph may be in place
-(`domain.graph_in_place`: a `method` row other than `ivf` and a `build` row that is not
-`off`). A namespace moves from `hnsw` to `ivf` through a scan, once the build has
-dropped the graph. No `ivf` namespace then holds index rows, and an erasure's reset
+`default` (it writes the `build` row `off`).
+
+## Moves to a scan or to clusters
+
+A set of the documents whole-namespace scope to `exact`, `codes_first` or `ivf` from
+another method that serves is a move (`domain.move_of`): its `queued` `build` row names
+the target under `method` and what serves meanwhile under `serving`. A move away from a
+graph that serves keeps the graph's figures, its warm replicas and when it was last
+verified in that row (`domain.kept_graph`), but only for a graph of the namespace's
+current reset that a pass vouched for in the last ten minutes, with no erasure's drop to
+come; otherwise the scan serves meanwhile. `method_for` serves `serving` while the row is `queued`,
+`verifying` or `failed` (reason `moving`, or `failed`), a graph only while the row keeps
+its figures, and the target once it is `ready`. Every other class and scope moves at
+once. A scoped `build` row is read by no build, and the memory index build, which reads
+memory's namespace-wide `build` row, checks no move: it turns a method that asks for no
+graph `off`, whatever that row names (`methods.moves_checked`).
+
+The document index worker checks the move each pass, before the `ivf` builds
+(`server/knowledge/app/vector_method_move.py`). The check reads the row again, checks
+nothing while an erasure's drop is to come or once the `method` row configures another
+method, and measures recall@10 against the exact neighbours of a sample of the coded
+copy, as the `ivf` build's check samples them, through the read the target's searches
+take: `exact` is 1; `codes_first` reads the copy page a search reads at the default
+page of ten (`vector_index_read.copy_page`: 20 candidates, codes first at the
+deployment's multiplier); `ivf` under a `method` row that names it reads 160 candidates
+through the clusters of the generation the `generation` row names, at that generation's
+probes and multiplier, or with none the whole copy as one cluster, as the `ivf` build's
+check does. A cleared override whose class default is `ivf` routes by no cluster: its
+searches take the class's scan, so its check reads that scan's copy page, as for
+`codes_first`, or at full precision where the scan is `exact`. At the floor
+(`RECALL_FLOOR_METHOD`) it
+writes the row `ready` with the target serving and audits `vector_index.method_serving`;
+below it, `failed` with `recall_check_failed`, counted under the coded copy's table and
+audited `vector_index.build_failed`. The budget is checked between two exact scans and
+between two reads of the sample: a check it cut is written `verifying` with its sample,
+the exact neighbours and the reads so far, and goes on from them in the next pass. The
+check reads the row again before it writes, and writes nothing over a row that is no
+longer the move it checked (another target, a later start, or another method serving),
+so a set made while it read the copy stands.
+
+While a move keeps a graph serving, the writers keep writing its rows
+(`domain.indexed_namespaces`), the budget counts it (`budget.loads_graph`), and the
+graph's turn vouches for it as for a build (`build.advance`) until an audit period after
+the move began; a graph of another reset, model or width, a process below the migration
+live since the move began or since a pass last vouched for the graph (the stamp the row
+kept, which may predate the move), or every index turned off stops it serving at once. Once a
+move is `ready` the index build drops the namespace's partitions of `chunk_vectors` and
+writes the row `off` once every writer and search has read it (`build.end_move`); an
+`ivf` build begins only from no `build` row, `off` or its own. A failed move's
+partitions are dropped once its graph stopped serving, and its row stays `failed`,
+stamped `dropped_at`. No `ivf` namespace then holds index rows, and an erasure's reset
 after a write that raced it drops the namespace's partitions at once
-(`domain.drop_to_come` is false for `ivf`).
+(`domain.drop_to_come` is false for `ivf` once a move's partitions are dropped).
+
+While a move away from `ivf` keeps the clusters serving, until its check passes or, once
+it failed, until the next set, the writers keep filing rows into them
+(`ivf_routers.serving_value`) and the clusters' upkeep keeps re-centring, counting and
+splitting them (`vector_ivf_maintenance.settled`); no `ivf` build owns the namespace.
+
+A graph turn that read the state before a set may still write its row over the move's,
+up to a pass's budget later, and a set may write the move's row and fail before its
+`method` row. Each pass therefore reads a documents namespace whose `method` row
+configures `exact`, `codes_first` or `ivf` and whose `build` row names another method
+under `method` (a graph's row names none) as a lost move, and queues the move again from
+the `method` row, with the scan serving until its check passes (`build.lost_move`,
+`build.requeue_move`): no pass vouches for a graph the lost row names, and the writers
+may have stopped copying rows into it. A `queued` row younger than the state cache period
+and a write's time limit is left to the set whose `method` row may still be coming, and a
+`brute_force` row, which no set writes, is a method turned off. Until the next pass the
+target serves unchecked. The hourly sweep drops the index partitions of every namespace
+whose `build` row is an `ivf` build's own and older than that period, among those that
+hold rows, which the sweep's one read of the index table's namespaces finds beside the
+ones with no `method` row (`build.sweep`): a build that
+checks no move takes a queued move to `ivf` for its own build and leaves the graph's
+rows behind ([rolling upgrades](rolling-upgrades.md), rule 912).
 
 ## The upgrade
 

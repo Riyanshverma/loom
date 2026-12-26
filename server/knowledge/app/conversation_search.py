@@ -7,23 +7,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any
 
 from server.core import label_scope
-from server.core.repo_base import _default_client
+from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import BASES
+from server.core.vectors.index.methods import AGENT_SCOPE
 from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.knowledge.store.session_lexical import ms_text
-
-
-class _CHClient(Protocol):
-    async def query_all(
-        self,
-        sql: str,
-        params: dict[str, Any] | None = ...,
-    ) -> list[dict[str, Any]]: ...
 
 
 @dataclass(frozen=True)
@@ -81,12 +76,12 @@ async def vector_search(
         "org": q.org,
         "model": q.embedding_model,
         "q": q.query_vec,
-        "lim": int(q.top_k),
         "maxd": float(q.max_distance),
     }
+    labels = await label_scope.scope(q.org, [q.namespace])
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=q.org, targets=[q.namespace]),
+        label_scope.namespaces_sql(labels, params),
         "embedding_model = {model:String}",
         "embedding_dim > 0",
         "tombstoned_at IS NULL",
@@ -118,7 +113,8 @@ async def vector_search(
     if q.user_id is not None:
         where.append("user_id = {user_id:String}")
         params["user_id"] = q.user_id
-    where.extend(scope_where(q.scope, params))
+    scoped = scope_where(q.scope, params)
+    where.extend(scoped)
     if q.saved_only:
         where.append("is_saved")
     if q.named_session:
@@ -133,21 +129,50 @@ async def vector_search(
         where.append("(thread_id, msg_id) IN {keys:Array(Tuple(String, String))}")
         params["keys"] = q.keys
 
+    base = BASES["conversation_embeddings"]
+
     # Single bare-distance sort key, ASC: a two-key sort (`ORDER BY distance
     # ASC, ts DESC`) disqualifies the query from CH's vector-search rewrite, so
     # the recency tie-break runs in Python below, where it costs nothing (top_k
     # rows, already distance-ordered by CH, and Python's sort is stable).
-    rows = await ch.query_all(
-        f"""
-        SELECT thread_id, msg_id, role, ts, writer,
-               cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
-        FROM loom.conversation_embeddings FINAL
-        WHERE {" AND ".join(where)}
-        ORDER BY distance ASC
-        LIMIT {{lim:UInt32}}
-        {vector_search_settings(limit=params["lim"], table="loom.conversation_embeddings")}
-        """,
-        params=params,
+    async def conversation_rows(
+        keys: list[Any] | None, limit: int, *, codes: bool
+    ) -> list[dict[str, Any]]:
+        terms = [*where, base.key_restriction] if keys is not None else where
+        fragment = vector_search_settings(
+            limit=limit,
+            table="loom.conversation_embeddings",
+            quantized=None if codes else False,
+        )
+        return await ch.query_all(
+            f"""
+            SELECT thread_id, msg_id, role, ts, writer,
+                   cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+            FROM loom.conversation_embeddings FINAL
+            WHERE {" AND ".join(terms)}
+            ORDER BY distance ASC
+            LIMIT {{lim:UInt32}}
+            {fragment}
+            """,
+            params={**params, "lim": limit, **({"ck": keys} if keys is not None else {})},
+        )
+
+    agent = q.agent if q.agent and q.agent not in ("*", "-") else ""
+    rows = await class_index.nearest(
+        "conversation_embeddings",
+        q.org,
+        q.namespace,
+        model=q.embedding_model,
+        vector=q.query_vec,
+        limit=int(q.top_k),
+        run=conversation_rows,
+        scope=f"{AGENT_SCOPE}{agent}" if agent else "",
+        # The graph holds the namespace's own rows, of every reader: a read of a
+        # shadow's rows, under label removals, or narrowed by its own terms scans.
+        filtered=labels.narrows or bool(scoped) or _narrowed(q),
+        spans_scopes=not agent or label_scope.read_names(labels) != [q.namespace],
+        max_distance=q.max_distance if q.max_distance < 2.0 else None,
+        ch=ch,
     )
     hits = [
         ConversationHit(
@@ -163,6 +188,32 @@ async def vector_search(
     # Recency breaks exact distance ties (newest first).
     hits.sort(key=lambda h: (h.distance, _ts_desc_key(h.ts)))
     return hits
+
+
+def _narrowed(q: ConversationVectorQuery) -> bool:
+    """Whether the read keeps only a part of a scope's turns by a term of its own: a
+    thread, role, run, user, saved session, time window or set of keys, or the turns of
+    the caller's writer list alone, in a namespace where not every session is the
+    caller's to read or with the caller's own sessions asked for. A read of named
+    sessions alone counts as the whole scope: it leaves out only turns appended under
+    the thread id '' or '-', and a page they leave short falls to the scan. So does a
+    read that leaves out one thread (`exclude_thread`), most often the caller's current
+    session, which would otherwise always scan: a page that thread's turns leave short
+    asks for more candidates, then scans."""
+    reach = q.reach.by_ns.get(q.namespace)
+    return bool(
+        q.mine
+        or reach is None
+        or not reach.everyone
+        or q.thread_id
+        or q.role
+        or q.run_id is not None
+        or q.user_id is not None
+        or q.saved_only
+        or q.since is not None
+        or q.until is not None
+        or q.keys is not None
+    )
 
 
 def _ts_desc_key(ts: Any) -> float:

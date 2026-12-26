@@ -138,6 +138,59 @@ def test_a_passage_at_the_start_takes_the_separator_after_it() -> None:
     assert content[slice(*hidden_text.stored_span(s.cuts, 0, 5))] == "Alpha"
 
 
+def _kept(content: str, cuts: Sequence[tuple[int, int]], start: int, end: int) -> str:
+    """The characters of `content[start:end]` no cut holds: what a read serves of it."""
+    return "".join(c for i, c in enumerate(content[:end]) if i >= start and not _cut(cuts, i))
+
+
+def _cut(cuts: Sequence[tuple[int, int]], i: int) -> bool:
+    return any(a <= i < b for a, b in cuts)
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        (Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."), Part("Gone.", "vanish")),
+        (Part("Hidden.", "vanish"), Part("Alpha one."), Part("Beta two.")),
+        (Part("Alpha one."), Part("Hidden.", "vanish"), Part("Gone.", "vanish"), Part("Beta two.")),
+    ],
+    ids=["inside and last", "first, cut with the separator after it", "two in a row"],
+)
+def test_a_range_of_the_stored_text_maps_to_what_the_served_text_holds_of_it(
+    parts: tuple[Part, ...],
+) -> None:
+    """Fails when a range after a cut is not moved left by it, when one a cut passes
+    through does not shrink by the overlap, or when one the cuts hold whole is served at
+    all: every range of the stored text maps to the served text's slice of exactly the
+    characters no cut holds, or to None when that is nothing but the range was not."""
+    content, spans = _joined(*parts)
+    s = served(content, spans)
+    assert s.text == "Alpha one.\n\nBeta two."
+    pairs = [(a, b) for a in range(len(content) + 1) for b in range(a, len(content) + 1)]
+    for (a, b), at in zip(pairs, hidden_text.ranges_in_served(s.cuts, pairs), strict=True):
+        kept = _kept(content, s.cuts, a, b)
+        assert (at is None) == (a < b and kept == ""), (a, b)
+        if at is not None:
+            assert s.text[slice(*at)] == kept, (a, b)
+
+
+def test_a_range_moves_left_past_a_cut_and_one_inside_it_is_not_served() -> None:
+    content, spans = _joined(Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."))
+    s = served(content, spans)
+    beta = content.index("Beta")
+    assert hidden_text.ranges_in_served(s.cuts, [(beta, beta + 4)]) == [(12, 16)]
+    hidden = content.index("Hidden.")
+    assert hidden_text.ranges_in_served(s.cuts, [(hidden, hidden + 7)]) == [None]
+    assert hidden_text.ranges_in_served(s.cuts, [(hidden, hidden)]) == [(10, 10)]
+    # The inverse of `stored_span` on a range no cut touches.
+    assert hidden_text.stored_span(s.cuts, 12, 16) == (beta, beta + 4)
+
+
+def test_ranges_with_no_cut_are_served_as_they_are() -> None:
+    ranges = [(0, 4), (4, 4), (6, 10)]
+    assert hidden_text.ranges_in_served((), ranges) == ranges
+
+
 def test_served_spans_serves_verified_spans_as_served_does() -> None:
     content, spans = _joined(Part("A."), Part("Hidden.", "vanish"), Part("Slide.", "hidden_slide"))
     s = served(content, spans)

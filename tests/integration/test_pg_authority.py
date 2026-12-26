@@ -39,7 +39,12 @@ from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import from_outside, past_rate_limit, unique_org
 from tests.integration._review_rule import rules_off
-from tests.integration._stored_memory import seal_as_boot, stored_row, stored_rows
+from tests.integration._stored_memory import (
+    clickhouse_column,
+    seal_as_boot,
+    stored_row,
+    stored_rows,
+)
 
 if TYPE_CHECKING:
     from server.memory.store.pg_memory import Admission, Committed
@@ -9187,6 +9192,242 @@ async def test_a_restore_leaves_out_the_memories_an_erasure_removed_while_eviden
         "SELECT count(*) FROM loom.erased_memories WHERE org = $1 AND namespace = $2", org, ns
     )
     assert left == 0
+
+
+# An object ClickHouse's JSON column does not render as written: it keeps no null member and
+# no empty object, renders a whole float as an integer and nests a dotted key.
+_RENDERED_OTHERWISE = {
+    "claim": "refunds within thirty days",
+    "score": 1.0,
+    "note": None,
+    "meta": {},
+    "a.b": "x",
+}
+
+
+async def _clickhouse_payload(
+    call: Any, ch_client: Any, source: str = "", *, verified: bool = False
+) -> dict[str, Any]:
+    """The snapshot of a namespace (`source`, or a new one) holding `_RENDERED_OTHERWISE`
+    under `k`, as a deployment of the ClickHouse authority makes it: the object's JSON column
+    as ClickHouse renders it, and with `verified` the hash of that object, which a
+    verification there stores."""
+    source = source or f"pg-{uuid.uuid4().hex[:8]}"
+    wrote = await call("memory.set", {**_set(source, "k", ""), "value": _RENDERED_OTHERWISE})
+    assert wrote.status_code == 200, wrote.text
+    snapshot = await call("namespace.snapshot", {"namespace": source})
+    assert snapshot.status_code == 200, snapshot.text
+    payload: dict[str, Any] = snapshot.json()
+    [memory] = payload["memories"]
+    memory["value_json"] = clickhouse_column(ch_client, memory["value"])
+    assert json.loads(memory["value_json"]) != _RENDERED_OTHERWISE, memory["value_json"]
+    if verified:
+        sha = _rendered_sha(ch_client)
+        memory |= {
+            "content_sha256": sha,
+            "verified_by": "human:ann",
+            "verified_at": "2026-01-01T00:00:00",
+            "verified_sha256": sha,
+        }
+    return payload
+
+
+def _rendered_sha(ch_client: Any) -> str:
+    """The hash of `_RENDERED_OTHERWISE` as ClickHouse renders it."""
+    from server.core.hashing import sha256_value
+
+    return sha256_value(json.loads(clickhouse_column(ch_client, json.dumps(_RENDERED_OTHERWISE))))
+
+
+async def _past_the_journal(pg_conn: Any, org: str) -> None:
+    """Leave the org's versions in ClickHouse alone, as the journal's partitions past its
+    horizon drop."""
+    await _published(pg_conn, org)
+    await pg_conn.execute("DELETE FROM loom.memory_deliveries WHERE org = $1 AND settled", org)
+    await pg_conn.execute("DELETE FROM loom.memory_journal WHERE org = $1", org)
+
+
+async def _verified_on_clickhouse(
+    pg_conn: Any, ch_client: Any, org: str, ns: str, version: str
+) -> None:
+    """Leave `version` of `ns` as one verified while ClickHouse held memory, before the
+    journal's horizon: in ClickHouse alone, with the hash of the object it served."""
+    await _past_the_journal(pg_conn, org)
+    ch_client.command(
+        "ALTER TABLE loom.memory_versions UPDATE content_sha256 = {sha:String}, "
+        "verified_sha256 = {sha:String}, verified_by = 'human:ann', verified_at = now() "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND version = {v:UInt64} "
+        "SETTINGS mutations_sync = 2",
+        parameters={"sha": _rendered_sha(ch_client), "org": org, "ns": ns, "v": int(version)},
+    )
+
+
+def _time_of(version: str) -> str:
+    """The recorded time of `version`, rounded up to its microsecond."""
+    stamp = timedelta(microseconds=int(version) // 1_000 + 1)
+    return (datetime(1970, 1, 1, tzinfo=UTC) + stamp).isoformat()
+
+
+async def _restored(call: Any, payload: dict[str, Any], ns: str) -> dict[str, Any]:
+    """`memory.get` of `k` in `ns` once `payload` is restored there."""
+    body = {"target_namespace": ns, "payload": {**payload, "snapshot_id": str(uuid.uuid4())}}
+    restored = await call("namespace.restore", body)
+    assert restored.status_code == 200, restored.text
+    got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
+    assert got.status_code == 200, got.text
+    answer: dict[str, Any] = got.json()
+    return answer
+
+
+async def _head_hashes(pg_conn: Any, org: str, ns: str) -> tuple[str, str]:
+    """The hash the stored head of `k` in `ns` carries, and the one a commit's checks take
+    of the value it serves. Its JSON column holds the object as ClickHouse renders it."""
+    from server.memory.domain.proposal_review import served_sha256
+    from server.memory.store import pg_memory
+
+    found = await pg_conn.fetchrow(
+        f"SELECT {pg_memory.HEAD_COLUMNS} FROM loom.memory_current c "
+        "WHERE c.org = $1 AND c.namespace = $2 AND c.memory_key = 'k'",
+        org,
+        ns,
+    )
+    head = pg_memory.decode_head(dict(found))
+    assert json.loads(head["value_json"]) != _RENDERED_OTHERWISE, head["value_json"]
+    return str(head["content_sha256"]), served_sha256(head)
+
+
+@pytest.mark.parametrize("verified", [False, True], ids=["as written", "verified there"])
+async def test_a_restored_json_memory_hashes_as_the_text_it_serves(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, verified: bool
+) -> None:
+    """Fails when the head of a restored object is hashed from the JSON column its snapshot
+    carries: `memory.get` answers the hash of the text, and the commit's checks (the review
+    rule, a required suite) hash the stored head. The hash stored beside the text stays the
+    payload's: a verification made on ClickHouse is of the object as its column renders it,
+    so the restored memory reads stale."""
+    from server.core.hashing import sha256_value
+
+    payload = await _clickhouse_payload(call, ch_client, verified=verified)
+    text_sha = sha256_value(_RENDERED_OTHERWISE)
+    stored = _rendered_sha(ch_client) if verified else text_sha
+    state = "stale" if verified else "none"
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    got = await _restored(call, payload, ns)
+    assert (got["value"], got["content_sha256"]) == (_RENDERED_OTHERWISE, text_sha)
+    assert got["verification"] == state, got
+    assert await _head_hashes(pg_conn, org, ns) == (stored, text_sha)
+    # A snapshot of the restored namespace restores to the same hash and state.
+    again = await call("namespace.snapshot", {"namespace": ns})
+    assert again.status_code == 200, again.text
+    copy = await _restored(call, again.json(), f"pg-{uuid.uuid4().hex[:8]}")
+    fields = ("value", "content_sha256", "verification")
+    assert [copy[f] for f in fields] == [got[f] for f in fields]
+
+
+async def test_a_redaction_reaches_the_restored_copy_of_a_version_verified_on_clickhouse(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """Fails when a restore stores another content hash than the version it copies carries.
+    A redaction finds the later versions that hold the redacted text by that hash, and a read
+    at a past time tells by it whether the key's content changed."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    payload = await _clickhouse_payload(call, ch_client, ns, verified=True)
+    [memory] = payload["memories"]
+    first = str(memory["version"])
+    await _verified_on_clickhouse(pg_conn, ch_client, org, ns, first)
+    restored = await _restored(call, payload, ns)
+    assert restored["memory_id"] == memory["memory_id"] and str(restored["version"]) != first
+    key = {"namespace": ns, "agent": "a", "memory_key": "k"}
+    then = await call("memory.get", {**key, "known_as_of": _time_of(first)})
+    assert then.status_code == 200, then.text
+    assert (str(then.json()["version"]), then.json()["since"]) == (first, "current"), then.text
+
+    gone = await call("memory.delete", key)
+    assert gone.status_code == 200 and gone.json()["tombstoned"], gone.text
+    named = {"memory_id": memory["memory_id"], "version": first}
+    for _ in range(2):  # a retry, once the text is gone, names the same versions
+        redacted = await call("memory.redact", named)
+        assert redacted.status_code == 200 and redacted.json()["redacted"], redacted.text
+    await _published(pg_conn, org)
+    history = await call("memory.history", key)
+    assert history.status_code == 200, history.text
+    versions = history.json()["rows"]
+    assert len(versions) == 3 and all(v["redacted_at"] for v in versions), history.text
+    assert _RENDERED_OTHERWISE["claim"] not in history.text
+    [(held,)] = ch_client.query(
+        "SELECT count() FROM loom.memory_versions WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND position(value, {text:String}) > 0",
+        parameters={"org": org, "ns": ns, "text": _RENDERED_OTHERWISE["claim"]},
+    ).result_rows
+    assert held == 0
+
+
+@pytest.mark.parametrize("verified", [False, True], ids=["as written", "verified there"])
+async def test_a_json_memory_a_rollback_reinstates_hashes_as_the_text_it_serves(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, verified: bool
+) -> None:
+    """Fails when the head a rollback writes is hashed from the JSON column of the version
+    it reinstates: a version the journal has dropped is read from ClickHouse's history, as
+    the column renders it. The head keeps the hash stored with that version."""
+    from server.core.hashing import sha256_value
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await call("memory.set", {**_set(ns, "k", ""), "value": _RENDERED_OTHERWISE})
+    assert first.status_code == 200, first.text
+    await _published(pg_conn, org)
+    revised = await call(
+        "memory.set", {**_set(ns, "k", ""), "value": {**_RENDERED_OTHERWISE, "score": 2.0}}
+    )
+    assert revised.status_code == 200, revised.text
+    await _published(pg_conn, org)
+    version = str(first.json()["version"])
+    if verified:
+        await _verified_on_clickhouse(pg_conn, ch_client, org, ns, version)
+    else:
+        await _past_the_journal(pg_conn, org)
+    back = await call(
+        "namespace.rollback", {"namespace": ns, "as_of": _time_of(version), "dry_run": False}
+    )
+    assert back.status_code == 200 and back.json()["reinstate"] == 1, back.text
+    got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
+    text_sha = sha256_value(_RENDERED_OTHERWISE)
+    assert (got.json()["value"], got.json()["content_sha256"]) == (_RENDERED_OTHERWISE, text_sha)
+    assert got.json()["verification"] == ("stale" if verified else "none"), got.text
+    stored = _rendered_sha(ch_client) if verified else text_sha
+    assert await _head_hashes(pg_conn, org, ns) == (stored, text_sha)
+
+
+async def test_a_deleted_json_memory_stays_deleted_whichever_way_it_was_stored(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A deletion covers the text the memory served: a write and a restore of it are refused,
+    whether the memory was restored or written. That of a restored memory covers the object
+    as ClickHouse renders it too."""
+    payload = await _clickhouse_payload(call, ch_client)
+    restored, written = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    await _restored(call, payload, restored)
+    value = {"value": _RENDERED_OTHERWISE}
+    wrote = await call("memory.set", {**_set(written, "k", ""), **value})
+    assert wrote.status_code == 200, wrote.text
+    for ns in (restored, written):
+        gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "k"})
+        assert gone.status_code == 200 and gone.json()["tombstoned"], gone.text
+        refused = await call("memory.set", {**_set(ns, "k2", ""), **value})
+        assert refused.status_code == 422, (ns, refused.text)
+        assert refused.json()["detail"]["reason"] == "forgotten"
+        body = {"target_namespace": ns, "payload": {**payload, "snapshot_id": str(uuid.uuid4())}}
+        refused = await call("namespace.restore", body)
+        assert refused.status_code == 422, (ns, refused.text)
+        assert refused.json()["detail"]["reason"] == "forgotten"
+    rendered = json.loads(payload["memories"][0]["value_json"])
+    refused = await call("memory.set", {**_set(restored, "k3", ""), "value": rendered})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["reason"] == "forgotten"
+    # An object that only resembles it is another text.
+    other = await call(
+        "memory.set", {**_set(written, "k3", ""), "value": {**_RENDERED_OTHERWISE, "score": 2.0}}
+    )
+    assert other.status_code == 200, other.text
 
 
 async def test_deleting_a_decision_retires_its_record(call: Any, org: str, ch_client: Any) -> None:

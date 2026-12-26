@@ -508,12 +508,20 @@ class _Calls:
         return await self.post("conflicts.resolve", {**body, **more})
 
 
-def _pair_rows(ch_client: Any, org: str, ns: str, *, final: bool) -> list[tuple[Any, ...]]:
-    """The namespace's pair rows as stored, or its live ones as a read merges them."""
+async def _pair_rows(ch_client: Any, org: str, ns: str, *, final: bool) -> list[tuple[Any, ...]]:
+    """The namespace's pair rows where the server keeps them: under the Postgres authority
+    each pair's one row there, else ClickHouse's, as stored or its live ones as a read
+    merges them."""
+    columns = (
+        "memory_key_a, memory_key_b, content_sha256_a, content_sha256_b,"
+        " confirmed_sha256_a, confirmed_sha256_b, reason"
+    )
+    if pg.enabled():
+        sql = f"SELECT {columns} FROM loom.conflict_allowlist WHERE org = $1 AND namespace = $2"
+        return [tuple(row) for row in await pg.fetch(sql, org, ns)]
     live = "FINAL WHERE tombstoned_at IS NULL AND" if final else "WHERE"
     found = ch_client.query(
-        "SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b,"
-        f" confirmed_sha256_a, confirmed_sha256_b, reason FROM loom.conflict_allowlist {live}"
+        f"SELECT {columns} FROM loom.conflict_allowlist {live}"
         " org = {org:String} AND namespace = {ns:String}",
         parameters={"org": org, "ns": ns},
     )
@@ -550,7 +558,7 @@ async def test_confirm_then_edit_reopens_the_dispute(
             plain["content_sha256"],
             finance["content_sha256"],
         )
-        assert _pair_rows(ch_client, org, ns, final=False) == []
+        assert await _pair_rows(ch_client, org, ns, final=False) == []
 
         r = await a.confirm(plain, finance, resolved_by="somebody else")
         assert r.status_code == 200, r.text
@@ -559,7 +567,7 @@ async def test_confirm_then_edit_reopens_the_dispute(
         assert (out["affected_memory_ids"], out["total"]) == ([], None)
         assert out["resolved_at"] and out["ignored_args"] == ["resolved_by"]
         # The stored row, every field: both confirmed hashes in key order, no content hash.
-        assert _pair_rows(ch_client, org, ns, final=True) == [
+        assert await _pair_rows(ch_client, org, ns, final=True) == [
             (
                 FINANCE_KEY,
                 PLAIN_KEY,
@@ -651,7 +659,7 @@ async def test_twenty_rounds_of_a_confirm_racing_an_edit_never_confirm_text_the_
                 ), f"round {n}"
             else:
                 assert r.status_code == 200 and r.json()["resolved"] is True, f"round {n}: {r.text}"
-                (row,) = _pair_rows(ch_client, org, ns, final=True)
+                (row,) = await _pair_rows(ch_client, org, ns, final=True)
                 assert row[2:] == (
                     "",
                     "",
@@ -669,7 +677,7 @@ async def test_twenty_rounds_of_a_confirm_racing_an_edit_never_confirm_text_the_
         await a.define(FINANCE_KEY, {**NINETY, "body": "Signed in after the last round."})
         late = await a.confirm(by_key[PLAIN_KEY], by_key[FINANCE_KEY], reason="late")
         assert late.status_code == 409, late.text
-        assert all(row[6] != "late" for row in _pair_rows(ch_client, org, ns, final=False))
+        assert all(row[6] != "late" for row in await _pair_rows(ch_client, org, ns, final=False))
 
 
 @pytest.mark.asyncio
@@ -703,11 +711,11 @@ async def test_fifty_parallel_confirms_of_one_pair_leave_one_live_row(
         assert all(r.json()["resolved"] is True for r in answers)
 
         # Every row a call wrote, merged or not, holds each hash under its own key.
-        stored = _pair_rows(ch_client, org, ns, final=False)
+        stored = await _pair_rows(ch_client, org, ns, final=False)
         assert stored and {row[6] for row in stored} <= set(reasons)
         hashes = ("", "", finance["content_sha256"], plain["content_sha256"])
         assert {row[:6] for row in stored} == {(FINANCE_KEY, PLAIN_KEY, *hashes)}
-        assert len(_pair_rows(ch_client, org, ns, final=True)) == 1
+        assert len(await _pair_rows(ch_client, org, ns, final=True)) == 1
         dispute = await a.dispute()
         assert (dispute["state"], [c["current"] for c in dispute["confirmations"]]) == (
             "confirmed",

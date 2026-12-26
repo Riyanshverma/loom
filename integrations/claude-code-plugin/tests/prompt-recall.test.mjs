@@ -1721,11 +1721,11 @@ const OFFSET_PART =
   "offset=: how far into the recording the first cited turn starts, as m:ss, or as N/m:ss when it is " +
   "in recording file N of a meeting stopped and started, while link= opens the recording at its start";
 
-// The parts that explain an unconfirmed meeting or chat decision and a kept one whose
+// The parts that explain an unconfirmed discussion decision and a kept one whose
 // document was removed (server/memory/domain/served_label.py).
 const UNCONFIRMED_PART =
-  "unconfirmed meeting or chat: mined from a meeting or chat and confirmed by no person, so treat it " +
-  "as a lead and cite the speaker and time";
+  "unconfirmed meeting, chat, email or issue: mined from a discussion and confirmed by no person, " +
+  "so treat it as a lead and cite the speaker and time";
 const SOURCE_GONE_PART =
   "source_gone=true: the document it was mined from was removed, so its quote can no longer be checked";
 
@@ -1748,6 +1748,17 @@ test("the unconfirmed and source-gone parts stay only while a kept line carries 
     ["decision:app/store", plain],
   ]);
   assert.deepEqual(recalled(renderRecall(none, []).text), [legend(SPEAKER_PART), plain]);
+});
+
+test("the unconfirmed part stays for an email or issue decision that is the only unconfirmed line", () => {
+  for (const label of ["(unconfirmed email)", "(undecided, unconfirmed issue)"]) {
+    const line = `- [decision:app/store by=loom-decisions date=2026-11-03] ${label} pick a store`;
+    const pack = memories([
+      ["", legend(UNCONFIRMED_PART, SOURCE_GONE_PART)],
+      ["decision:app/store", line],
+    ]);
+    assert.deepEqual(recalled(renderRecall(pack, []).text), [legend(UNCONFIRMED_PART), line]);
+  }
 });
 
 test("the parts that explain who spoke and when stay while a kept line carries their labels", () => {

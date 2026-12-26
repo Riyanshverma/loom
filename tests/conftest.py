@@ -242,7 +242,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     keyring.sign_with_root_only()
 
 
-@pytest.fixture
+# Session-scoped, as it holds nothing: a module's fixture mints with it too.
+@pytest.fixture(scope="session")
 def mint_test_token():
     """A callable minting a JWT for the test's own org (a service account's unless
     `is_service_account=False`, a person's), for tests that construct `Agent(...)`

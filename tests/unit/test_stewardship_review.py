@@ -206,6 +206,21 @@ async def test_a_review_of_an_older_hash_is_refused_with_the_current_hash(
 
 
 @pytest.mark.usefixtures("as_ana")
+async def test_expired_content_cannot_be_marked_for_correction_before_verification(
+    world: _World,
+    memory: _Memory,
+) -> None:
+    await _assign()
+    assert memory.row is not None
+    memory.row = memory.row.model_copy(
+        update={"expires_at": naive_utc_now() - timedelta(seconds=1)}
+    )
+    with pytest.raises(ValidationError, match="unavailable for review"):
+        await _review(memory.sha, "correction_requested")
+    assert not _reviews(world)
+
+
+@pytest.mark.usefixtures("as_ana")
 @pytest.mark.parametrize("result", ["confirmed", "correction_requested"])
 async def test_a_review_that_would_write_to_a_memory_past_its_expiry_is_refused(
     world: _World, memory: _Memory, result: str

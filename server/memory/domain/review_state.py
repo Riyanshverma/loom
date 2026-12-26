@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain import trust
-from server.memory.domain.lineage import EXTRACTOR_ACTORS, LineageEdge
+from server.memory.domain.lineage import DISCUSSION_ORIGINS, EXTRACTOR_ACTORS, LineageEdge
 from server.memory.domain.protection import AGENT
 
 # Tied to the migration file by
@@ -33,7 +33,6 @@ REVIEW_ACTIONS = ("confirm", "correct", "reject", "withdraw")
 HASHED_ACTIONS = ("confirm", "correct", "reject")
 RECORD_ACTIONS = (*REVIEW_ACTIONS, "cleared", "process_checked", "needs_evidence")
 VIAS = ("decision.review", "memory.verify", "stewardship.review", "upgrade")
-DISCUSSION_ORIGINS = ("meeting", "chat")
 # The `detail.reason` values decision.review answers; their sentences are
 # review_copy.REFUSAL_COPY (by action and reason) and review_copy.ERROR_COPY.
 NOT_PARTICIPANT = "not_participant"
@@ -78,6 +77,9 @@ PERSON_ACTIONS = ("confirm", "correct")
 # The action of a caller's own standing review as reads serve it (`caller_review`): their
 # mark on a rejected decision, else their confirm or correct; '' when none stands.
 CallerReview = Literal["", "confirm", "correct", "reject"]
+# A decision's standing review by a person, whoever made it: confirmed or corrected at its
+# current content, marked wrong, or neither yet.
+ReviewOutcome = Literal["correct", "wrong", "pending"]
 CALLER_REVIEWS: tuple[CallerReview, ...] = ("confirm", "correct", "reject")
 _STANDING_ACTIONS = (*PERSON_ACTIONS, "process_checked")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -484,7 +486,7 @@ def derive_confirmation(
 
 
 def unconfirmed_kind(origin: str, state: str) -> str:
-    """`meeting` or `chat` for a decision mined from one that no person stands behind at its
+    """The origin of a decision mined from a discussion that no person stands behind at its
     current content (`state` unconfirmed): what an agent reads as a lead to check. ''
     for any other decision."""
     return origin if origin in DISCUSSION_ORIGINS and state == "unconfirmed" else ""
@@ -670,7 +672,6 @@ __all__ = [
     "CALLER_REVIEWS",
     "CORRECTABLE_FIELDS",
     "DECISION_REVIEW_MIGRATION",
-    "DISCUSSION_ORIGINS",
     "FIELDS",
     "HASH",
     "HASHED_ACTIONS",
@@ -697,6 +698,7 @@ __all__ = [
     "ConfirmedBy",
     "MarkedWrong",
     "Projection",
+    "ReviewOutcome",
     "ReviewRecord",
     "RowFacts",
     "adopted",

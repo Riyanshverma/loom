@@ -360,12 +360,15 @@ function fieldClassChoices(defined: readonly string[] | null | undefined, ...pro
  * key, edited as a copy of the stored profile the dialog's inspect answer holds, and of a
  * later answer whose profile differs. "Dry run" previews the keys that differ from it;
  * "Apply" writes exactly the body the last successful dry run previewed, and the profile
- * is read again after it, with no dry run until that read lands or the dialog passes a
- * later profile. A read that lands replaces the profile edited only when its profile
- * differs, so an edit of the same profile is kept. A read that fails is said under the
- * editor, beside what the apply answered, with a button that reads it again: a dry run
- * against the profile read before the apply would leave out a change that reverts the
- * apply. The Extractors list offers each of `extractorDefaults` the profile does not name.
+ * is read again after it, with no edit and no dry run until that read lands or the dialog
+ * passes a later profile: the read replaces the profile edited, and an edit of the one
+ * read before the apply would be lost. A read that lands replaces the profile edited only
+ * when its profile differs, so an edit of the same profile, made once a dialog answer
+ * settled the read, is kept. A read that fails is said under the editor, beside what the
+ * apply answered, with a button that reads it again: a dry run against the profile read
+ * before the apply would leave out a change that reverts the apply. A read that fails
+ * once a dialog answer settled it is not said. The Extractors list offers each of
+ * `extractorDefaults` the profile does not name.
  */
 export function SourceProfileSection({
   org,
@@ -411,13 +414,19 @@ export function SourceProfileSection({
   // from the one edited replaces the one edited.
   const givenText = canonicalJson(detail.profile ?? null);
   const [given, setGiven] = useState(givenText);
+  // Edit `profile` in place of the one edited: what a dry run previewed or refused was of
+  // the edits it drops.
+  const editAnew = (profile: SourceProfile | undefined) => {
+    setDraft(profile ?? {});
+    setSchemes(schemesText(profile));
+    setPreviewed(null);
+    setError(null);
+  };
   if (givenText !== given) {
     setGiven(givenText);
     if (givenText !== canonicalJson(read.profile ?? null)) {
       setRead(detail);
-      setDraft(detail.profile ?? {});
-      setSchemes(schemesText(detail.profile));
-      setPreviewed(null);
+      editAnew(detail.profile);
       // A stored profile read by the dialog settles a pending or failed apply's read.
       setReadFor(applies);
       setReadError(null);
@@ -428,11 +437,7 @@ export function SourceProfileSection({
     setRead(landed);
     // The profile edited may be the same one, a dialog answer adopted while the read was
     // pending: its edits are kept.
-    if (canonicalJson(landed.profile ?? null) !== canonicalJson(read.profile ?? null)) {
-      setDraft(landed.profile ?? {});
-      setSchemes(schemesText(landed.profile));
-      setPreviewed(null);
-    }
+    if (canonicalJson(landed.profile ?? null) !== canonicalJson(read.profile ?? null)) editAnew(landed.profile);
   }
 
   useAbortableEffect(
@@ -462,8 +467,12 @@ export function SourceProfileSection({
   const body = changedKeys(loaded, draft);
   const bodyText = canonicalJson(body);
   const differs = Object.keys(body).length > 0;
-  // A dry run compares with the stored profile: none while the apply's read is pending.
+  // A dry run compares with the stored profile, and the read replaces the profile edited:
+  // neither while the apply's read is pending or failed.
   const rereading = readFor !== applies;
+  const locked = busy !== null || rereading;
+  // A failure of a read a dialog answer settled since says nothing of the profile edited.
+  const unread = rereading ? readError : null;
   const refusals = rowRefusals(error);
   const edit = (next: SourceProfile) => {
     setDraft(next);
@@ -493,6 +502,9 @@ export function SourceProfileSection({
       const answer = await setSourceProfile({ org, namespace }, name, body);
       setApplied(answer);
       setPreviewed(null);
+      // Drop a failure of an earlier read that a dialog answer settled, so the read this
+      // apply starts is the only one shown.
+      setReadError(null);
       setApplies((n) => n + 1);
       if (answer.changed) onApplied?.();
     } catch (e) {
@@ -518,7 +530,7 @@ export function SourceProfileSection({
             <Switch
               label={s.label}
               checked={draft[s.key] === true}
-              disabled={busy !== null}
+              disabled={locked}
               onCheckedChange={(on) => edit({ ...draft, [s.key]: on === true })}
               aria-describedby={`${headingId}-${s.key}`}
             />
@@ -547,7 +559,7 @@ export function SourceProfileSection({
             rules={rules}
             onChange={(next) => edit(withRules(draft, kind, next))}
             refusals={refusals.get(kind.key)}
-            disabled={busy !== null}
+            disabled={locked}
             presets={kind.presets?.(rules, extractorDefaults ?? undefined)}
             fieldClasses={kind.key === "facets" ? fieldClassChoices(fieldClasses, loaded, draft) : undefined}
           />
@@ -560,7 +572,7 @@ export function SourceProfileSection({
             label="Unresolvable schemes"
             rows={3}
             value={schemes}
-            disabled={busy !== null}
+            disabled={locked}
             onChange={(v) => {
               setSchemes(v);
               edit({ ...draft, [SCHEMES]: schemesOf(v) });
@@ -602,9 +614,9 @@ export function SourceProfileSection({
             : "Nothing changed: the profile sent equals the stored one."}
         </p>
       )}
-      {readError !== null && (
+      {unread !== null && (
         <div className="space-y-2">
-          <Alert role="alert" state="danger" text={humanizeError(readError, { read: true })} />
+          <Alert role="alert" state="danger" text={humanizeError(unread, { read: true })} />
           <Button
             type="secondary"
             htmlType="button"
@@ -619,12 +631,7 @@ export function SourceProfileSection({
         </div>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button
-          type="secondary"
-          htmlType="button"
-          disabled={!differs || busy !== null || rereading}
-          onClick={() => void dryRun()}
-        >
+        <Button type="secondary" htmlType="button" disabled={!differs || locked} onClick={() => void dryRun()}>
           Dry run
         </Button>
         <Button

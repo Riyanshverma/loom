@@ -188,6 +188,15 @@ def ch_target_required() -> None:
     ch_target()
 
 
+@pytest_asyncio.fixture
+async def erasure_history(ch_target_required: None) -> AsyncIterator[None]:
+    """A user erasure under Postgres reads names from ClickHouse history too."""
+    from tests.integration._in_process import stores
+
+    async with stores():
+        yield
+
+
 @pytest.fixture
 def require_real_llm(control_plane_url: str) -> None:
     """Skip unless the server under test runs a real LLM (its /v1/health says

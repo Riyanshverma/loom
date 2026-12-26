@@ -38,6 +38,11 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
     "server.insights.app.compliance_sections": (_NONE, "each client's ORIGIN, a host a pack names"),
     "server.knowledge.app.archive_leg": (_NONE, "the turn's error classes; its judge's turn"),
+    "server.knowledge.app.boilerplate": (
+        _NONE,
+        "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "
+        "upstream",
+    ),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
@@ -47,6 +52,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
     "server.knowledge.app.dependency_checks": (_UNDER, "the upstream probe: the sync turn's"),
+    "server.knowledge.app.github_boards": (_UNDER, "source_sync_github's board step: the turn's"),
     "server.knowledge.app.ingest_run": (
         _NONE,
         "dependency_checks.down with no source to probe; _vendor's errors",

@@ -50,7 +50,8 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
     Member = a live grant on the namespace (the subject's own, or a service account's
     creator's — a join writes one; an org-readable read alone is not membership) AND the
     ordinary read gate passes on the namespace itself (a restricted namespace also needs a
-    token that names it; a read the branch's trunk admits does not count).
+    token that names it or the person's own sign-in; a read the branch's trunk admits does
+    not count).
     Any other namespace kind or a missing identity is False. No widening for reads:
     `authorize_op` asks it only after the ordinary gate refused one of the member's
     writes, and a member writes only where the token's own write ceiling

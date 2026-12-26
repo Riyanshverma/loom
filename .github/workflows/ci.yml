@@ -159,6 +159,10 @@ jobs:
           python scripts/codegen/settings_schema.py --check
           python scripts/codegen/docs_reference.py --check
           python scripts/codegen/op_reach_census.py --check
+      # The stable-op vectors every SDK's tests read are generated from the pinned ops'
+      # models; the unit suite checks them, this step fails faster.
+      - name: stable-op vectors are current
+        run: python scripts/codegen/contract_vectors.py --check
       # The content census of the op outputs is reviewed by hand: a field nobody
       # classified, or an entry whose field is gone or tagged, fails it.
       - name: content census is current
@@ -198,12 +202,16 @@ jobs:
     name: pytest unit part ${{ matrix.part }}
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # tests/unit/test_test_shards.py holds a part's files to the minutes of the seconds in
+    # tests/shard_weights.json that end inside this limit (`_FIT`, with its arithmetic).
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        # Patch coverage and the unit test instructions also use this part count.
-        part: [1, 2, 3, 4, 5, 6]
+        # The part count, 16, is also in patch coverage's list of the parts' coverage data,
+        # the docs row of this job (docs/development/testing.md) and the loom-investigate-ci
+        # row.
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
     # No ClickHouse service: unit tests skip cleanly when env config is absent.
@@ -400,7 +408,7 @@ jobs:
           merge-multiple: true
       - name: Combine and export the Python coverage data
         run: |
-          parts=(.coverage.unit-{1..6})
+          parts=(.coverage.unit-{1..16})
           for part in "${parts[@]}"; do
             test -s "$part"
           done
@@ -1070,7 +1078,8 @@ jobs:
     if: github.event_name == 'pull_request'
     name: Dashboard changed-line coverage (report only)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The coverage run of the whole vitest suite takes over 19 minutes.
+    timeout-minutes: 40
     continue-on-error: true
     defaults:
       run:
@@ -1100,7 +1109,8 @@ jobs:
     needs: validate-ref
     name: frontend playwright part ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Part 1 takes from 13 to over 20 minutes; parts 2 and 3 take 6 to 11.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -1138,24 +1148,49 @@ jobs:
 
   # Each part is its own runner and ClickHouse. The numbered parts each run their
   # share of tests/integration (LOOM_TEST_SHARD, whole files: tests/_shards.py)
-  # against an auth-off server; the isolation gates part runs the provider staging
-  # tests, the tenant-isolation gates against an auth-on server, the usage meter's
-  # cases against a server enforcing the history policy, and the analyzer corpus.
+  # against an auth-off server; the unlatched part runs the native framework clients
+  # and the cases marked `undeclared` against a server with mirrored sources off; the
+  # isolation gates part runs the provider staging tests, the tenant-isolation gates
+  # against an auth-on server, the usage meter's cases against a server enforcing the
+  # history policy, and the analyzer corpus.
   integration:
-    name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 8', matrix.part) }}
+    name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || matrix.part == 'unlatched' && 'unlatched' || format('part {0} of 20', matrix.part) }}
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # A numbered part's files weigh about 32 minutes in tests/shard_weights.json, before
-    # the setup, in part 1 the native client steps and in part 2 the governance outbox's
-    # run with originals in the bucket; a part runs up to a quarter over its weight. The
-    # isolation part runs its named files against its servers in turn, about 50 minutes.
-    timeout-minutes: ${{ matrix.part == 'isolation' && 60 || 45 }}
+    # tests/unit/test_test_shards.py holds a numbered part's files to the minutes of the
+    # seconds in tests/shard_weights.json that end inside this limit (`_FIT`, with its
+    # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
+    # isolation part runs its named files against its servers in turn, about 56 minutes
+    # with its setup, and then the analyzer corpus and the steps after it.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        # The part count, 8, is also in this job's name, its LOOM_TEST_SHARD, the docs
+        # The part count, 20, is also in this job's name, its LOOM_TEST_SHARD, the docs
         # bullet on parts (docs/development/testing.md) and the loom-investigate-ci row.
-        part: ["1", "2", "3", "4", "5", "6", "7", "8", isolation]
+        part:
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+          - "5"
+          - "6"
+          - "7"
+          - "8"
+          - "9"
+          - "10"
+          - "11"
+          - "12"
+          - "13"
+          - "14"
+          - "15"
+          - "16"
+          - "17"
+          - "18"
+          - "19"
+          - "20"
+          - unlatched
+          - isolation
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       LOOM_CH_HOST: localhost
@@ -1257,7 +1292,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
       - name: Install native framework clients
-        if: matrix.part == '1'
+        if: matrix.part == 'unlatched'
         run: |
           uv pip install --python "$PWD/.venv/bin/python" --target "$RUNNER_TEMP/loom-adk-client" './sdk/python[google-adk]'
           npm --prefix sdk/typescript ci --no-audit --no-fund
@@ -1310,12 +1345,13 @@ jobs:
       # framework client, the agent setup page's check script) is refused session content
       # once the deployment's mirror latch is set (docs/architecture/document-sources.md,
       # The session rule), and the first mirror or a server with mirrored sources on sets
-      # it. Part 1 runs those clients first, against a server with mirrored sources off,
-      # before anything makes a mirror; its last case makes one and checks the latch. Such
-      # a case or file is marked `undeclared` (tests/integration/_session_protection.py).
+      # it. The unlatched part runs those clients against a server with mirrored sources
+      # off, on a database that holds no mirror; its last case makes one and checks the
+      # latch. Such a case or file is marked `undeclared`
+      # (tests/integration/_session_protection.py).
       # A failure of one of these steps skips none of the next (`!cancelled()`).
       - name: Boot control plane with mirrored sources off
-        if: matrix.part == '1'
+        if: matrix.part == 'unlatched'
         env:
           LOOM_INSTANCE_LABEL: "ci:integration-unlatched"
         run: |
@@ -1328,7 +1364,7 @@ jobs:
           tail -100 server-unlatched.log
           exit 1
       - name: Mastra native memory against the control plane
-        if: ${{ !cancelled() && matrix.part == '1' }}
+        if: ${{ !cancelled() && matrix.part == 'unlatched' }}
         env:
           LOOM_BASE_URL: http://localhost:7781
         run: |
@@ -1336,12 +1372,12 @@ jobs:
           echo "::add-mask::$token"
           LOOM_API_KEY="$token" LOOM_ORG=mastra-memory-ci LOOM_NAMESPACE=native make test-sdk-mastra-memory-live
       - name: Native Google ADK live tests (Python and TypeScript)
-        if: ${{ !cancelled() && matrix.part == '1' }}
+        if: ${{ !cancelled() && matrix.part == 'unlatched' }}
         env:
           LOOM_BASE_URL: http://localhost:7781
         run: python -m tests.integration._google_adk_ci "$RUNNER_TEMP/loom-adk-client"
       - name: pytest the cases that need a deployment without the latch
-        if: ${{ !cancelled() && matrix.part == '1' }}
+        if: ${{ !cancelled() && matrix.part == 'unlatched' }}
         env:
           LOOM_BASE_URL: http://localhost:7781
         run: >-
@@ -1351,7 +1387,7 @@ jobs:
           --ignore=tests/integration/test_read_scope_isolation.py
       # It makes a mirror, which sets the latch: it runs after every case above.
       - name: pytest the mirror that sets the latch
-        if: ${{ !cancelled() && matrix.part == '1' }}
+        if: ${{ !cancelled() && matrix.part == 'unlatched' }}
         env:
           LOOM_BASE_URL: http://localhost:7781
         run: pytest -q tests/integration/test_mirror_latch_at_creation.py
@@ -1359,7 +1395,7 @@ jobs:
       # bind every process (rate limits, budgets, schema caches) is tested. Mirrored
       # sources are on, as a mirrored assignment needs, so the latch is set from its boot.
       - name: Boot control plane
-        if: ${{ !cancelled() && matrix.part != 'isolation' }}
+        if: ${{ !cancelled() && matrix.part != 'isolation' && matrix.part != 'unlatched' }}
         env:
           LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED: "true"
         run: |
@@ -1375,7 +1411,7 @@ jobs:
       # (tests/integration/test_document_object_store_live.py).
       - name: Start a local S3-compatible store
         id: s3
-        if: ${{ !cancelled() && matrix.part != 'isolation' }}
+        if: ${{ !cancelled() && matrix.part != 'isolation' && matrix.part != 'unlatched' }}
         run: |
           docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
             motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde
@@ -1390,12 +1426,12 @@ jobs:
       # answers for any caller as for a platform admin, run in the authenticated isolation
       # step below on every pull request, the two tenant-isolation files in the
       # tenant-isolation job, and the cases marked `undeclared`, which need a deployment
-      # without the latch, in part 1's steps above.
+      # without the latch, in the unlatched part's steps above.
       - name: pytest (this part of tests/integration)
-        if: ${{ !cancelled() && matrix.part != 'isolation' }}
+        if: ${{ !cancelled() && matrix.part != 'isolation' && matrix.part != 'unlatched' }}
         env:
           SHARD_PART: ${{ matrix.part }}
-          LOOM_TEST_SHARD: ${{ matrix.part }}/8
+          LOOM_TEST_SHARD: ${{ matrix.part }}/20
         run: >-
           pytest tests/integration -q --durations=20 -m "not undeclared"
           --ignore=tests/integration/test_mirror_checked_search_http.py
@@ -1412,7 +1448,7 @@ jobs:
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
-        if: always() && matrix.part != 'isolation'
+        if: always() && matrix.part != 'isolation' && matrix.part != 'unlatched'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-integration-${{ matrix.part }}
@@ -1551,6 +1587,7 @@ jobs:
           tests/integration/test_label_shadow_reads.py
           tests/integration/test_label_lapse.py
           tests/integration/test_labelled_audit_rows.py
+          tests/integration/test_label_ingest.py
           tests/integration/test_stewardship_labels.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
@@ -1689,8 +1726,8 @@ jobs:
           tests/integration/test_policy.py::test_an_mcp_call_that_names_no_agent_is_recorded_and_judged_under_its_connections_agent
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
-      # with the builders. ~10 s; a rejection here is a statement that would
-      # fail on a deployed server.
+      # with the builders. It takes minutes; a rejection here is a statement
+      # that would fail on a deployed server.
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
@@ -1862,23 +1899,23 @@ jobs:
   # tests/_shards.py, dealt by the Postgres seconds in tests/shard_weights_postgres.json),
   # then the reconcile drills over its own database. The isolation profile runs whole.
   integration-postgres:
-    name: pytest integration (Postgres ${{ matrix.postgres }}, ${{ matrix.profile == 'storage' && format('storage part {0} of 4', matrix.part) || matrix.profile }})
+    name: pytest integration (Postgres ${{ matrix.postgres }}, ${{ matrix.profile == 'storage' && format('storage part {0} of 8', matrix.part) || matrix.profile }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The isolation profile takes about half of it. A storage part's files weigh about
-    # 27 minutes in tests/shard_weights_postgres.json, before the setup, the reconcile
-    # drills and, in part 1, the durability drills.
-    timeout-minutes: 90
+    # tests/unit/test_test_shards.py holds a storage part's files to the minutes of the
+    # seconds in tests/shard_weights_postgres.json that end inside this limit (`_FIT`, with
+    # its arithmetic). The isolation profile shares the job and its limit.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         # The oldest supported major and the newest.
         postgres: ["16", "18"]
         profile: [storage]
-        # The storage part count, 4, is also in this job's name, the storage step's
+        # The storage part count, 8, is also in this job's name, the storage step's
         # LOOM_TEST_SHARD, the docs bullet on parts and this job's row
         # (docs/development/testing.md) and the loom-investigate-ci row.
-        part: ["1", "2", "3", "4"]
+        part: ["1", "2", "3", "4", "5", "6", "7", "8"]
         include:
           - postgres: "16"
             profile: isolation
@@ -2021,7 +2058,7 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
-      # `loom import` declares no session protection, and the latch case checks the server
+      # The `loom import` cases run undeclared, and the latch case checks the server
       # under test while its latch is absent: both need a deployment before its first
       # mirror, which a storage file makes and which sets the latch. Part 1 runs them before
       # its storage files (tests/integration/_session_protection.py), then makes the first
@@ -2045,7 +2082,7 @@ jobs:
         env:
           NATIVE_BOT_BOOTSTRAP_RECEIPT: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
           NATIVE_PREPARED_BOT_PROOF: ${{ runner.temp }}/native-prepared-bot-proof.json
-          LOOM_TEST_SHARD: ${{ matrix.part }}/4
+          LOOM_TEST_SHARD: ${{ matrix.part }}/8
           LOOM_TEST_SHARD_WEIGHTS: tests/shard_weights_postgres.json
           REPORT: junit-postgres-${{ matrix.postgres }}-storage-${{ matrix.part }}.xml
         run: >-
@@ -2120,6 +2157,7 @@ jobs:
           tests/integration/test_decision_related.py
           tests/integration/test_decision_origin.py
           tests/integration/test_decision_time.py
+          tests/integration/test_decision_people_mining_ch.py
           tests/integration/test_store_check.py
           tests/integration/test_kind_reads.py
           tests/integration/test_kind_records.py
@@ -2218,6 +2256,7 @@ jobs:
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
           tests/integration/test_memory_unicode_excerpt.py
+          tests/integration/test_unspaced_words.py
           tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
           tests/integration/test_names_replaced.py
@@ -2260,6 +2299,7 @@ jobs:
           tests/integration/test_source_states_postgres.py
           tests/integration/test_erasure.py
           tests/integration/test_erasure_memory_principals.py
+          tests/integration/test_erasure_proven_queries.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py
           tests/integration/test_erasure_compaction_pass_ch.py
@@ -2334,15 +2374,18 @@ jobs:
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
+          tests/integration/test_pg_upgrade_floor.py
           tests/integration/test_supervisor_election_pg.py
           tests/integration/test_election_fence_pg.py
           tests/integration/test_cache_generations_pg.py
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
+          tests/integration/test_content_directory_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
           tests/integration/test_org_admin_administers_access.py
+          tests/integration/test_sign_in_reaches_restricted.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
@@ -2399,6 +2442,8 @@ jobs:
           tests/integration/test_record_schemas_pg.py
           tests/integration/test_pg_records.py
           tests/integration/test_decision_records_pg.py
+          tests/integration/test_decision_maker_backfill_pg.py
+          tests/integration/test_decision_lineage_pg.py
           tests/integration/test_records_writers_pg.py
           tests/integration/test_pg_reports_erasure.py
           tests/integration/test_pg_reports_writes.py
@@ -2444,8 +2489,8 @@ jobs:
           tests/integration/test_corrections_apply.py::test_an_accept_killed_after_the_resolve_reads_the_report_as_resolved
           tests/integration/test_knowledge_reports_reads.py
           tests/integration/test_curator_status.py::test_a_reported_document_is_listed_only_while_the_namespace_holds_it
-          tests/integration/test_definition_disputes.py::test_two_hundred_requests_on_one_claim_do_not_hide_another_claims
-          tests/integration/test_definition_disputes.py::test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_report_statement
+          tests/integration/test_definition_disputes.py
+          tests/integration/test_structured_profile.py
           tests/integration/test_dispute_mark_rows.py::test_under_the_postgres_authority_a_listed_definition_serves_a_trailing_claim_at_its_head
           tests/integration/test_schema_check_runs.py::test_a_report_cites_a_drift_result_and_a_second_tenant_cannot_resolve_it
           tests/integration/test_namespace_worklist.py::test_open_reports_are_listed_to_an_admin_oldest_first
@@ -2754,6 +2799,7 @@ jobs:
           tests/integration/test_answer_feedback.py::test_a_persons_wrong_files_a_draft_on_each_cited_item_still_at_its_version
           tests/integration/test_run_begin_claims.py
           tests/integration/test_labelled_audit_rows.py
+          tests/integration/test_stewardship_labels.py
           tests/integration/test_tenant_quota_routes.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
@@ -2792,8 +2838,8 @@ jobs:
     name: tenant isolation (${{ matrix.mode }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The two files take about 20 minutes in each mode, before the setup.
-    timeout-minutes: 45
+    # The two files take from 35 to over 43 minutes in a mode, before the setup.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -2922,7 +2968,8 @@ jobs:
     name: tenant isolation (chdb)
     needs: validate-ref
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The two files take from 35 to over 43 minutes, as in a mode of tenant-isolation.
+    timeout-minutes: 75
     steps:
       - *integration_checkout
       - *integration_python
@@ -3054,7 +3101,8 @@ jobs:
     needs: validate-ref
     name: rust sdk (${{ matrix.rust }}, ${{ matrix.mode }}, fmt, tests, clippy, docs, package)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The steps take over 15 minutes in a blocking job and in some async ones.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

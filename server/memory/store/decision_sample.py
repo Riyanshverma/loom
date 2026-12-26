@@ -1,15 +1,17 @@
-"""The mined decisions a deployment decision stratum draws its precision sample from, read
-from the lineage edges (`loom.decision_sources`, docs/architecture/decision-lineage.md):
-one statement, so each origin's sample is fixed by the edges and by what the drawer's
-read serves of the documents they name."""
+"""The mined decisions a deployment decision stratum reads from the lineage edges
+(`loom.decision_sources`, docs/architecture/decision-lineage.md): the candidates its
+precision sample is drawn from, one statement, so each origin's sample is fixed by the
+edges and by what the drawer's read serves of the documents they name; and the edges on
+the documents it labelled, which its report scores."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import label_scope
+from server.core import ch_params, label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 
@@ -98,3 +100,46 @@ async def mined_candidates(
         "/*served*/", f" AND {served}" if served else ""
     )
     return await (ch or _default_client()).query_all(sql, params)
+
+
+# The live edges of the extractor's decisions of the namespaces on each document address at
+# one revision, with their quotes; `source_uri` narrows the read by its bloom index.
+_ON_ITEMS: Final = f"""
+SELECT namespace, memory_key, doc_namespace, source_uri, quotes
+FROM loom.decision_sources FINAL
+WHERE org = {{org:String}} AND namespace IN {{namespaces:Array(String)}}
+  AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'
+  AND state = 'live' AND source_uri IN {{uris:Array(String)}}
+  AND (doc_namespace, source_uri, doc_revision) IN {{items:Array(Tuple(String, String, UInt64))}}
+ORDER BY namespace, memory_key, doc_namespace, source_uri"""
+
+
+async def edges_on_items(
+    org: str,
+    namespaces: Sequence[str],
+    items: Sequence[tuple[str, str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live edges of the extractor's decisions of `namespaces` on each of `items`
+    (doc_namespace, source_uri, revision) at that revision: rows of `namespace`,
+    `memory_key`, `doc_namespace`, `source_uri` and `quotes`, one read for each slice of
+    the items that fits one form field (`ch_params.chunks`), every read made together."""
+    if not namespaces or not items:
+        return []
+    client = ch or _default_client()
+    found = await asyncio.gather(
+        *(
+            client.query_all(
+                _ON_ITEMS,
+                {
+                    "org": org,
+                    "namespaces": list(namespaces),
+                    "uris": sorted({uri for _, uri, _ in part}),
+                    "items": part,
+                },
+            )
+            for part in ch_params.chunks(sorted(set(items)))
+        )
+    )
+    return [row for rows in found for row in rows]

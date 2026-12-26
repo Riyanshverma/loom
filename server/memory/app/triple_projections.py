@@ -149,8 +149,9 @@ async def _kept_types(
 ) -> tuple[dict[str, str], datetime | None]:
     """The typing the value hashed `previous` of `row`'s memory row gave each of `names`,
     of the types the namespace accepts, and the latest typing of those names in the row
-    (`entity_type_rows.typing_of`). None while the namespace accepts no entity type or its
-    vocabulary is unread: a revision that sent no types then has nothing to carry over."""
+    (`entity_type_rows.typing_of`). `({}, None)` with no names, while the vocabulary is
+    unread, or while the namespace accepts no entity type (`typing_of` reads nothing then):
+    a revision that sent no types then has nothing to carry over."""
     if not names:
         return {}, None
     snapshot = await namespace_ontology.snapshot_or_none(row["org"], row["namespace"])

@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import itertools
 import json
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -266,7 +267,7 @@ async def test_a_type_that_names_no_accepted_one_is_refused(
 @pytest.mark.parametrize(
     ("field", "message"),
     [
-        ({"scope": "shared"}, "entity_type filters private memories"),
+        ({"scope": "shared"}, "entity_type filters the namespace's own memories"),
         ({"recent_first": 3}, "^entity_type cannot be combined with recent_first$"),
         ({"anchor_first": 2}, "^entity_type cannot be combined with anchor_first$"),
     ],
@@ -749,20 +750,39 @@ def test_each_arm_reads_only_the_types_entities_and_only_under_a_type(
     assert "etype" not in params
 
 
-def test_the_key_match_component_reads_the_entities_its_filter_tests() -> None:
-    """Fails when the component's inner read leaves out the column the type term reads,
-    which ClickHouse refuses as an unknown identifier."""
-    import re
+def _selected_names(select_list: str) -> set[str]:
+    """The name each top-level item of `select_list` gives its column: its alias, or the
+    bare column. A `--` comment names nothing."""
+    body = re.sub(r"--[^\n]*", "", select_list)
+    items, depth, start = [], 0, 0
+    for i, c in enumerate(body):
+        depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(c, 0)
+        if c == "," and depth == 0:
+            items.append(body[start:i])
+            start = i + 1
+    return {item.split()[-1] for item in [*items, body[start:]] if item.strip()}
 
+
+@pytest.mark.parametrize("hiding", [False, True], ids=["plain", "hiding"])
+def test_the_key_match_component_reads_the_entities_its_filter_tests(hiding: bool) -> None:
+    """Fails when the component's inner read, filled as the search fills it, leaves out a
+    column its outer filter reads (the type term's `entities`, or the label columns of a
+    scope that leaves rows out), which ClickHouse refuses as an unknown identifier."""
+    from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory.app.search.sql import _key_match_where, key_match_component_sql
 
+    label = LabelScope(targets=(HOME,), unheld={HOME: ("r#1:public",)} if hiding else {})
     params: dict[str, Any] = {}
-    where = _key_match_where(_arm_input(), params, LabelScope(targets=(HOME,)), ETYPE)
-    sql = key_match_component_sql(" AND ".join(where), "namespace = {ns:String}")
-    inner = sql.split("FROM (", 1)[1].split(") AS e", 1)[0]
-    assert re.search(r"^\s*entities,$", inner, re.M)
-    assert "hasAny(e.entities, {etype:Array(String)})" in sql.split(") AS e", 1)[1]
+    where = _key_match_where(_arm_input(), params, label, ETYPE)
+    statement = key_match_component_sql(" AND ".join(where), "namespace = {ns:String}")
+    sql = label_scope.fill(statement, label, params)
+    inner, outer = sql.split("FROM (", 1)[1].split(") AS e", 1)
+    selected = _selected_names(inner.split("SELECT", 1)[1].split("FROM loom.", 1)[0])
+    read = set(re.findall(r"\be\.(\w+)", outer))
+    assert "hasAny(e.entities, {etype:Array(String)})" in outer
+    assert "entities" in read and ("reach_removed" in read) is hiding
+    assert read <= selected, read - selected
 
 
 async def test_a_pools_entities_at_the_bound_list_cap_are_read_in_slices() -> None:
@@ -1003,6 +1023,57 @@ async def test_a_page_names_a_dropped_taken_up_namespace_only_to_its_reader(
     later = await _search(page=parked.arguments["page"])
     assert _keys(later) == ["globex-contract"]
     assert (dropped in later.degraded) is reads
+
+
+@pytest.mark.parametrize("scope", ["all_mine", "taken_up"])
+async def test_a_page_whose_readers_fan_out_is_unread_names_the_addressed_namespace_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """A page a reply budget cut from a typed search, read while the reader's fan-out cannot
+    be read: an `all_mine` search whose `type_check` names `ops`, which the type is not one
+    of, and a `taken_up` search whose read of `billing` did not answer. Fails when the page
+    names any namespace but the addressed one in `type_check`, or restores the note that
+    names `billing`, instead of narrowing to the addressed namespace and saying so."""
+    from server.auth.fanout import Fanout
+    from server.memory.app import search_pages
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=(HOME, "ops"), cap=32)
+
+    async def unread(org: str, *_: object) -> Fanout:
+        raise RuntimeError("the directory did not answer")
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", fanout)
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.ch)
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    world.trees["ops"] = type_tree.build([TypeEntry("ticket", "accepted")])
+    _billing_taken_up(world, monkeypatch)
+    world.ch.fail["set:billing"] = RuntimeError("the read did not answer")
+    first = await _search(entity_type="account", namespace_scope=scope)
+    dropped = "memory.search: taken_up_namespace_dropped (billing)"
+    assert first.type_check is not None
+    if scope == "all_mine":
+        assert first.type_check.skipped == ["ops"]
+    else:
+        assert dropped in degradations.current()
+    asked = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        agent="a",
+        query="q",
+        auto_touch=False,
+        entity_type="account",
+        namespace_scope=scope,
+    )
+    park = search_pages.memory_search_parker(first, None, asked)
+    parked = await park([first.results[1].model_dump()], 1)
+    assert parked is not None
+    monkeypatch.setattr("server.auth.fanout.resolve_fanout", unread)
+    later = await _search(page=parked.arguments["page"])
+    assert _keys(later) == ["globex-contract"]
+    assert later.type_check == TypeCheck(ranked_only=[HOME], skipped=[], partial=False)
+    assert dropped not in later.degraded
+    assert [n for n in later.degraded if n.startswith("memory.search: page_narrowed")]
 
 
 async def _with_private_notes(world: _World, monkeypatch: pytest.MonkeyPatch, **more: Any) -> Any:
@@ -1250,3 +1321,197 @@ async def test_a_search_query_page_answers_the_passs_check_less_the_callers_home
         assert memory["type_check"] == checked
         assert (out._team_part or out).memory["type_check"] == checked
         assert memory["cut"].next.arguments["entity_type"] == "account"
+
+
+async def test_a_page_a_reply_cut_parks_from_either_op_answers_the_passs_check(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A typed `all_mine` search whose fan-out holds `ops`, which the type is not one of,
+    and whose rows were checked on their ranked hits alone, cut by a reply budget after its
+    first hit: a `search.query` answer, whose cut parks its rows as refs, and a
+    `memory.search` answer. Fails when the `search.query` page leaves out the check of the
+    memory search's own pass, names `ops` once its reader no longer reads it, or answers
+    another check than the `memory.search` page."""
+    from server.auth.fanout import Fanout
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app import search_pages
+    from server.memory.app.loom_search import handler as search_query
+    from server.memory.app.loom_search import parked
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=(HOME, "ops"), cap=32)
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", fanout)
+    monkeypatch.setattr(parked, "get_client", lambda: world.ch)
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.ch)
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    world.trees["ops"] = type_tree.build([TypeEntry("ticket", "accepted")])
+    readers = ((("ops",), ["ops"]), ((), []))
+    query = "what did we agree with the customer"
+    asked = SearchInput(
+        org="o",
+        namespace=HOME,
+        query=query,
+        sections=["memory"],
+        entity_type="account",
+        namespace_scope="all_mine",
+        # No lead holds a row back.
+        explain=True,
+    )
+    _reader_reads(monkeypatch, "ops")
+    first = await search_query.handle_search(asked)
+    rows = first.memory["results"]
+    assert [h["memory_key"] for h in rows] == ["acme-renewal", "globex-contract"]
+    call = await parked.parker("search.query")(first, None, asked)(rows[1:], 1)
+    assert call is not None
+    refs_checks = []
+    for reads, _ in readers:
+        _reader_reads(monkeypatch, *reads)
+        page = await search_query.handle_search(SearchInput.model_validate(call.arguments))
+        assert [h["memory_key"] for h in page.memory["results"]] == ["globex-contract"]
+        refs_checks.append(page.memory.get("type_check"))
+    # One fake blob store: the `memory.search` answer is cut once the refs are read.
+    _reader_reads(monkeypatch, "ops")
+    answer = await _search(entity_type="account", namespace_scope="all_mine")
+    assert _keys(answer) == ["acme-renewal", "globex-contract"]
+    memory_asked = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        agent="a",
+        query=query,
+        auto_touch=False,
+        entity_type="account",
+        namespace_scope="all_mine",
+    )
+    park = search_pages.memory_search_parker(answer, None, memory_asked)
+    cut = await park([answer.results[1].model_dump()], 1)
+    assert cut is not None
+    for (reads, skipped), refs_check in zip(readers, refs_checks, strict=True):
+        _reader_reads(monkeypatch, *reads)
+        later = await _search(page=cut.arguments["page"])
+        assert _keys(later) == ["globex-contract"]
+        checked = TypeCheck(ranked_only=[HOME], skipped=skipped)
+        assert later.type_check == checked and refs_check == checked.model_dump()
+
+
+async def test_a_type_that_names_no_accepted_one_is_refused_before_the_embedding(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a type that resolves nowhere is refused only after the query's embedding:
+    a typo would pay for a provider call and wait for it before its 422."""
+    embedded: list[str] = []
+
+    class _Embedder(_FakeEmbedder):
+        async def embed(self, text: str) -> list[float]:
+            embedded.append(text)
+            return await super().embed(text)
+
+    patch_handler_name(monkeypatch, "get_embedder", lambda: _Embedder())
+    with pytest.raises(ValidationError) as e:
+        await _search(entity_type="supplier")
+    assert e.value.extra["reason"] == "entity_type_unknown"
+    assert embedded == []
+
+
+async def test_a_namespace_the_type_names_none_in_is_neither_counted_nor_read_for_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An `all_mine` search whose fan-out holds `ops`, whose tree names no such type. Fails
+    when the identity read of the asked names covers `ops`, which is not searched, or the
+    namespace count names it."""
+    from server.auth.fanout import Fanout
+    from server.identity.app import namespace_ontology
+    from server.memory.app.search import scope
+
+    trees = {HOME: TYPES, "ops": type_tree.build([TypeEntry("ticket", "accepted")])}
+
+    async def snapshot(org: str, namespace: str) -> Any:
+        return SimpleNamespace(types=trees[namespace])
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=(HOME, "ops"), cap=32)
+
+    read: list[list[str]] = []
+
+    async def names(org: str, namespaces: list[str], *_: Any, **__: Any) -> Any:
+        read.append(list(namespaces))
+        return {}, {}
+
+    async def no_sets(input: Any, resolved: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", snapshot)
+    monkeypatch.setattr(scope, "resolve_fanout", fanout)
+    monkeypatch.setattr(scope.identity_app, "search_names", names)
+    monkeypatch.setattr(type_check, "settle", no_sets)
+    input = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        agent="a",
+        query="acme",
+        entity_type="account",
+        entity_filter=["acme"],
+        namespace_scope="all_mine",
+    )
+    run, work = scope._launch_scope_reads(input), dict[str, Any]()
+    async with run:
+        await scope._prelaunch_canonical_lookup(input, run, [], work)
+        await scope._resolve_entity_scope(input, run, [], work)
+    assert run.namespaces == [HOME] and work["namespace_count"] == 1
+    assert read == [[HOME]]
+
+
+async def test_the_retry_passs_type_check_reaches_the_answer() -> None:
+    """Fails when the iterative judge's retry merges hits whose type check was capped, or
+    whose namespace was checked on its ranked hits alone, while the answer still reports a
+    whole check."""
+    import server.memory.app.search as search_pkg
+    from server.memory.app import search_llm
+    from server.memory.app.search import fallbacks
+
+    resolved = type_filter.SearchTypeFilter(
+        {HOME: type_filter.resolve(TYPES, HOME, "account")}, {}, ()
+    )
+    scope = type_check.TypeScope("account", resolved, {HOME: TypeNames(("acme",))}, ([], {}))
+    hit = _MemorySearchHit(
+        memory_key="acme-renewal",
+        memory_type="semantic",
+        content_excerpt="we renewed acme",
+        distance=0.5,
+        similarity=0.5,
+        rank_score=0.5,
+        source="fact",
+        namespace=HOME,
+    )
+
+    async def judge(query: str, excerpts: list[str]) -> tuple[bool, str]:
+        return False, "when did acme renew"
+
+    async def retry(_input: Any) -> Any:
+        checked = TypeCheck(ranked_only=[HOME], partial=True)
+        return SimpleNamespace(results=[], type_check=checked)
+
+    budget = SimpleNamespace(
+        fallback_affordable=lambda **_k: True,
+        try_spend_llm=lambda _n: True,
+        note_llm_call=lambda _n: None,
+        try_spend_fallback=lambda **_k: True,
+        remaining_wall_s=lambda: 5.0,
+    )
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(
+            org="o", namespace=HOME, query="q", recipe="quality", top_k=5, entity_type="account"
+        ),
+        final_hits=[hit],
+        chronological_intent=None,
+        llm_free=False,
+        search_budget=budget,
+        namespaces=[HOME],
+        actual_work={},
+        type_scope=scope,
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(search_llm, "judge_results_iteratively", judge)
+        mp.setattr(search_pkg, "handle_memory_search", retry)
+        await fallbacks._maybe_iterative_retry(ctx)  # type: ignore[arg-type]
+    assert scope.answer() == TypeCheck(ranked_only=[HOME], skipped=[], partial=True)

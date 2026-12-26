@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from server.auth import alias_rows, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -41,11 +41,14 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
+    BUILD,
     CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
     IVF,
+    METHOD,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
     VERIFYING,
@@ -79,15 +82,19 @@ from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
+from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
+    MutationsAhead,
     completed,
     current_doc_filter,
     current_saga,
     doc_filter_scope,
+    find_pending_mutation,
     namespaces_of,
     recorded,
     recorded_at,
     step_scope,
+    step_tag,
     wait_for_saga_mutations,
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
@@ -110,6 +117,7 @@ from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import (
+    decision_purge,
     entity_key,
     entity_person_erasure,
     graph_write_marks,
@@ -117,8 +125,9 @@ from server.memory.app import (
     run_feedback,
 )
 from server.memory.app.code_links import queue_lease
+from server.memory.domain.lineage import ERASURE_CAUSE
 from server.memory.domain.run_reads import ERASED_KIND
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
@@ -658,6 +667,69 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_decision_reviews_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+# The identity of a shared proven-query record: agent, user and session `-`.
+_PROVEN_IDENTITY: Final = ("-", "-", "-")
+
+
+async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
+    """The shared proven-query records the user alone wrote, found by the principal their
+    actor names under every spelling the directory ties to them, in ClickHouse's rows and
+    history and in the Postgres authority, as the census counts them
+    (`steps_proven.proven_records`), purged with every version, copy and search row
+    (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
+    version at, in either store, stays. A key a purge leaves unconfirmed is purged again
+    once the purge's own mutations, which carry the step's tag, finish, each waited for up
+    to `erasure_mutation_wait_s` (`_own_mutations_waited`). With none of them left, a
+    mutation another writer runs on a purge table holds the rest back (`MutationsAhead`,
+    whose attempt the saga gives back); with none of those either, the step purges once
+    more, then fails, and the saga runs it again, which finds the key by its history."""
+    own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
+    every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
+    if not every:
+        return 0
+    saga, _ = current_saga()
+    tag = step_tag()
+    left, idle = every, False
+    while True:
+        done = await decision_purge.purge_keys(
+            org,
+            left,
+            identity=_PROVEN_IDENTITY,
+            lineage=False,
+            cause=ERASURE_CAUSE,
+            pass_id=saga,
+            vectors="now",
+            saga=saga,
+            tag=tag,
+        )
+        left = sorted(set(left) - set(done))
+        if not left:
+            return len(every)
+        if await _own_mutations_waited(tag):
+            idle = False
+            continue
+        unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
+        if await decision_purge.mutations_running():
+            raise MutationsAhead(f"{unconfirmed}: another writer's mutation runs first")
+        if idle:
+            raise RuntimeError(unconfirmed)
+        idle = True
+
+
+async def _own_mutations_waited(tag: str) -> bool:
+    """Whether a mutation carrying the step's `tag` was pending on a purge table; each
+    such table's is waited out (`wait_for_saga_mutations`). Outside a saga a mutation
+    carries no tag, so none is the step's."""
+    if not tag:
+        return False
+    waited = False
+    for table in decision_purge.MUTATION_TABLES:
+        if await find_pending_mutation(table, tag) is not None:
+            await wait_for_saga_mutations(table)
+            waited = True
+    return waited
 
 
 async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:
@@ -1597,6 +1669,11 @@ async def _step_delete_pg_document_catalog_by_ns(org: str, namespace: _NS) -> in
     return gone + await pg_steps.delete_pg_document_catalog_by_namespace(org, namespace)
 
 
+# The state tables of the class indexes, whose `build` row's cursor and recall sample are
+# keys of base rows: they encode key columns such as a user id or an entity's text.
+_CLASS_STATE_TABLES = frozenset(spec.state_table for spec in CLASS_INDEXES.values())
+
+
 async def wait_out_fill(
     spec: IndexSpec, org: str, namespaces: Sequence[str] | None, sleep: _Sleep
 ) -> None:
@@ -1630,21 +1707,36 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
     request may still read the index, and a dropped partition would answer it with none
     of the other users' rows. The user's own rows are retired by then, so no search
     returns one meanwhile."""
-    table = spec.index_table
     await wait_out_fill(spec, org, None, sleep)
     namespaces = sorted(
         {
-            *await index_vector_steps.namespaces_of_user(org, user_id, table=table),
+            *await index_vector_steps.namespaces_of_user(org, user_id, table=spec.index_table),
             *await index_state.pending_drops(spec, org),
         }
     )
+    return await _drop_and_rebuild(spec, org, namespaces, sleep)
+
+
+async def _drop_and_rebuild(
+    spec: IndexSpec, org: str, namespaces: Sequence[str], sleep: _Sleep
+) -> int:
+    """Drop the index of `namespaces` and have it built again, keeping its state: a reset
+    request marking the drop, `SEARCH_HOLD_SECONDS`, the partition drop, then the request
+    that makes an overlapping build one no search uses (`_drop_index_by_user`). A class
+    index's `build` row leaves with the partitions, before that request: its cursor and
+    recall sample may be keys of the erased rows, and the build the request starts
+    begins with no row."""
     if not namespaces:
         return 0
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
     )
     await sleep(SEARCH_HOLD_SECONDS)
-    dropped = await index_vector_steps.drop_index_by_namespace(org, namespaces, table=table)
+    dropped = await index_vector_steps.drop_index_by_namespace(
+        org, namespaces, table=spec.index_table
+    )
+    if spec.state_table in _CLASS_STATE_TABLES:
+        await ledger_steps.delete_index_build_row(org, namespaces, table=spec.state_table)
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
     )
@@ -1877,24 +1969,14 @@ async def rebuild_document_index(
     org: str, namespaces: Sequence[str], *, sleep: _Sleep = asyncio.sleep
 ) -> int:
     """Drop the document index of `namespaces` and have it built again from their live
-    chunks, keeping its state: the sequence `_drop_index_by_user` runs (a fill wait, a
-    reset request marking the drop, `SEARCH_HOLD_SECONDS`, the partition drop, the
-    request that makes an overlapping build one no search uses). For a namespace whose
-    held documents stay while the erasure or a release deletes the others."""
+    chunks, keeping its state: the sequence `_drop_index_by_user` runs (a fill wait, then
+    `_drop_and_rebuild`). For a namespace whose held documents stay while the erasure or
+    a release deletes the others."""
     names = sorted(set(namespaces))
     if not names:
         return 0
-    spec = DOCUMENT_INDEX
-    await wait_out_fill(spec, org, names, sleep)
-    await index_state.request_reset(
-        spec, org, names, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
-    )
-    await sleep(SEARCH_HOLD_SECONDS)
-    dropped = await index_vector_steps.drop_index_by_namespace(org, names, table=spec.index_table)
-    await index_state.request_reset(
-        spec, org, names, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
-    )
-    return dropped
+    await wait_out_fill(DOCUMENT_INDEX, org, names, sleep)
+    return await _drop_and_rebuild(DOCUMENT_INDEX, org, names, sleep)
 
 
 # The steps that delete rows of a document table (`mutations.DOC_FILTER_KINDS`) or
@@ -2092,6 +2174,117 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_drop_memory_chunk_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The memory chunk index of every namespace that holds a chunk vector or a memory
+    row of the user (`_drop_index_by_user`): the chunks of no user under the user's
+    memories and of a summary of them leave with the user's own."""
+    return await _drop_index_by_user(MEMORY_CHUNK_INDEX, org, user_id, sleep)
+
+
+async def _step_drop_memory_chunk_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's memory chunk index and its staging rows, after the wait of
+    `_drop_index_by_ns`, which reads the chunk index's own `build` row. Its state is the
+    memory index's table, which `memory_vectors.drop` deletes after this step."""
+    await wait_out_fill(MEMORY_CHUNK_INDEX, org, namespaces_of(namespace), sleep)
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+    )
+
+
+async def _step_drop_entity_class_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The entity index of every namespace that holds a vector or a memory row of the
+    user (`_drop_index_by_user`): an entity row of another user can name a memory key of
+    the user. After `entity_vectors.delete` and `summaries.tombstone`, which remove the
+    rows it copies, and before `memory.retire`, which deletes the memory rows that name
+    those namespaces. The code, tracker and other classes copy no row of a person."""
+    return await _drop_index_by_user(CLASS_INDEXES["entities"], org, user_id, sleep)
+
+
+async def _step_mark_conversation_class_vectors_by_user(org: str, user_id: str) -> int:
+    """Ask for the conversation index of each namespace that may hold a copy of a turn
+    of the user to be built again, its drop to come: one whose graph holds a row of the
+    user, or a turn of the user (`steps_index_vectors.CONVERSATIONS_USER_NAMESPACES`), or
+    where the user saved a message (`steps_pg.erased_messages`) and the state holds a
+    `method` or `build` row: no graph is built or kept without them. A save writes no
+    index row, so the copy of a turn written unowned and saved by the user names no
+    user, and only the turn's own row names its namespace. Before
+    `conversations.tombstone`, which deletes those rows; `class_vectors.drop_conversations`
+    finds the namespaces by this request (`index_state.pending_drops`). Deletes nothing."""
+    spec = CLASS_INDEXES["conversations"]
+    found = await index_vector_steps.namespaces_of_user(org, user_id, table=spec.index_table)
+    saved = {namespace for namespace, *_ in (await pg_steps.erased_messages(org)).saved}
+    if saved:
+        # Read now, as a decision read: a short answer would keep a graph that holds a
+        # copy of a saved turn. A state that cannot be read keeps every saved namespace.
+        with decision_reads():
+            rows = await index_state.state_rows(spec, org, fresh=True)
+        if rows is not None:
+            saved &= {str(r["namespace"]) for r in rows if r.get("slot") in (METHOD, BUILD)}
+    namespaces = sorted({*found, *saved})
+    if namespaces:
+        await index_state.request_reset(
+            spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
+        )
+    return 0
+
+
+async def _step_drop_conversation_class_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The conversation index of every namespace `class_vectors.mark_conversations` asked
+    to drop or that holds a vector of the user (`_drop_index_by_user`), after
+    `conversations.tombstone` and `summaries.tombstone`, which remove the turns and
+    digests it copies."""
+    return await _drop_index_by_user(CLASS_INDEXES["conversations"], org, user_id, sleep)
+
+
+async def _step_drop_conversation_class_vectors_by_session(
+    org: str, namespace: str, session_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's conversation index, built again from its live turns, when its
+    graph or staging table holds a turn of the session, or an earlier run of the step
+    left its drop to come: after `conversations.tombstone`, which deletes the turns it
+    copies. No row leaves a graph one by one, so every partition of the namespace goes
+    (`_drop_and_rebuild`), and its reads scan until the build is ready again."""
+    spec = CLASS_INDEXES["conversations"]
+    await wait_out_fill(spec, org, [namespace], sleep)
+    held = await index_vector_steps.holds_session_turns(org, namespace, session_id)
+    if not held and namespace not in await index_state.pending_drops(spec, org):
+        return 0
+    return await _drop_and_rebuild(spec, org, [namespace], sleep)
+
+
+async def _step_drop_class_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's index of each class with a shared graph table, and its state
+    (`_drop_index_by_ns`)."""
+    dropped = 0
+    for spec in CLASS_INDEXES.values():
+        dropped += await _drop_index_by_ns(spec, org, namespace, sleep)
+    return dropped
+
+
+async def drop_class_vectors_of_build(cls: VectorClass, org: str, namespace: str) -> int:
+    """Every partition of the namespace in the class's graph table and its staging table,
+    for the class's index build, as `drop_chunk_vectors_of_build` is for the document
+    index: the rows are copies of vectors the class's base tables still hold."""
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=CLASS_INDEXES[cls].index_table
+    )
+
+
+async def delete_class_vector_build_row(cls: VectorClass, org: str, namespace: str) -> None:
+    """The class index's `build` row of a namespace that holds no `method` row."""
+    await ledger_steps.delete_index_build_row(org, namespace, table=CLASS_INDEXES[cls].state_table)
+
+
 async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
     """`entity_names.prune`, once the graph projections recorded in flight in the user's
     namespaces have ended. A projection a `memory.set` left running checks its row once,
@@ -2164,6 +2357,25 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
 async def delete_memory_vector_build_row(org: str, namespace: str) -> None:
     """The memory index's `build` row of a namespace that holds no `method` row."""
     await ledger_steps.delete_index_build_row(org, namespace, table=MEMORY_INDEX.state_table)
+
+
+async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
+    """Every partition of the namespace in `loom.memory_chunk_vectors` and its staging
+    table, for the memory chunk index build: the rows are copies of vectors
+    `loom.memory_chunks` still holds."""
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+    )
+
+
+async def delete_memory_chunk_vector_build_row(org: str, namespace: str) -> None:
+    """The memory chunk index's `build` row of a namespace that holds no `method` row."""
+    await ledger_steps.delete_index_build_row(
+        org,
+        namespace,
+        table=MEMORY_CHUNK_INDEX.state_table,
+        slot=MEMORY_CHUNK_INDEX.slot(BUILD),
+    )
 
 
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
@@ -2389,6 +2601,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # deletes ClickHouse's.
     ("pg_tasks.delete", _step_delete_pg_tasks_by_user),
     ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_user),
+    # The shared proven-query records the user wrote (agent, user and session `-`), found
+    # by their actor: no step below matches them by user id, and `memory_principals.scrub`
+    # rewrites the actor the step finds them by.
+    ("memory.proven_query_by_actor", _step_purge_proven_queries_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
@@ -2418,6 +2634,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
     ("change_requests.delete", _step_delete_change_requests_by_user),
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
+    # The memory chunk index's partitions, after the step that removes the chunks they
+    # are copies of, and before `memory.retire`, whose rows name the namespaces.
+    ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
     ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
@@ -2437,6 +2656,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("summaries.tombstone", graph_steps.delete_summaries_by_user),
     ("records.tombstone", graph_steps.delete_records_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
+    # The entity index's partitions of every namespace that holds a vector or a memory row
+    # of the user, once its entity rows and summaries are gone, while the memory rows
+    # still name their namespaces.
+    ("class_vectors.drop_entities", _step_drop_entity_class_vectors_by_user),
     # Last of the steps that find rows by the user's memory keys: the memory rows are
     # deleted here, not in `memory.tombstone`, so those steps can read them. It also deletes
     # the search rows and shared copies written since, the user's included, then rebuilds
@@ -2547,7 +2770,14 @@ USER_STEPS: tuple[UserStep, ...] = (
     # That is a bound in time, not an order: one still running could write the
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
+    # While the user's turns still name the namespaces whose conversation index copies
+    # them: before `conversations.tombstone`, the late steps' first delete of a turn.
+    ("class_vectors.mark_conversations", _step_mark_conversation_class_vectors_by_user),
     *_LATE_STEPS_USER,
+    # The conversation index's partitions of every namespace that holds a vector of the
+    # user or that `class_vectors.mark_conversations` named, after `conversations.tombstone`
+    # above removes the turns they are copies of.
+    ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_user),
     ("label_state.delete", _step_delete_label_sets_by_user),
     ("pg_label_state.delete", _step_delete_pg_label_sets_by_user),
     # The saga runs it after the external backends too: it fails while a read after its
@@ -2654,6 +2884,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
+    # Before the memory index's drop, which deletes the state both indexes keep: the
+    # chunk index's wait reads its `build` row.
+    ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),
@@ -2667,6 +2900,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("label_state.delete", _step_delete_label_state_by_ns),
     ("pg_label_state.delete", pg_steps.delete_pg_label_state_by_namespace),
     *_LATE_STEPS_NS,
+    # The class indexes and their state, after the steps that delete the rows they are
+    # copies of (`conversations.tombstone` and `code_index.purge` above).
+    ("class_vectors.drop", _step_drop_class_vectors_by_ns),
     # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
     # namespace's ClickHouse rows: its results, and the definitions the first
     # Postgres-mode boot copied and left there.
@@ -2713,6 +2949,8 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_session),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_session),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
+    # The namespace's conversation index, once the turns it copies are gone.
+    ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),
     ("change_requests.delete", memory_steps.delete_change_requests_by_session),

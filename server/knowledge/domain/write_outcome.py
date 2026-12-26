@@ -210,6 +210,9 @@ class Settled:
     live: Live
     # With `conflict`: the live document it names.
     current: DocumentCurrent | None
+    # A `conflict` over a head the read of the document leaves out: reading the document
+    # again answers the same row, so the write's note says what ends it.
+    unpublished: bool = False
 
 
 def settle(expected_revision: int | None, live: Live, *, unchanged: bool) -> Settled | None:

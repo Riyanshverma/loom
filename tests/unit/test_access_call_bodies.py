@@ -25,12 +25,13 @@ CALL = re.compile(r"^\s*loom call (code\.repo\.set_access|grants\.create) (.+)$"
 
 def _documented() -> set[tuple[str, tuple[str, ...]]]:
     """(op, tokens) of each `loom call` line of PAGES that sets a repository's audience
-    grants or grants a collection to public, its continuation lines joined."""
+    grants or grants a collection to public, its continuation lines joined and a trailing
+    `# comment` left out, as the shell reads it."""
     found = set()
     for page in PAGES:
         text = (ROOT / page).read_text().replace("\\\n", " ")
         for op, rest in CALL.findall(text):
-            tokens = tuple(shlex.split(rest))
+            tokens = tuple(shlex.split(rest, comments=True))
             if (
                 op == "code.repo.set_access"
                 and any(t.startswith("audience_grants") for t in tokens)

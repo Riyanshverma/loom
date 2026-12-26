@@ -1261,11 +1261,13 @@ def request_work_columns(work: Any) -> dict[str, str]:
     trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
     how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
     `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
-    `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`); each of an
-    assistant answer's facts as `out_<key>` (`_answer_fact_columns`); and, when the handler
-    marked stages of its own and the result carries no `retrieval_work` partition
-    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure; anything
-    odd yields nothing; a bag that recorded nothing yields nothing."""
+    `out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound screen
+    it ran (never its text or a term); `reply_chars` and `cut`, the reply budget and its cut
+    (`_reply_columns`); each of an assistant answer's facts as `out_<key>`
+    (`_answer_fact_columns`); and, when the handler marked stages of its own and the result
+    carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns
+    from the bag's partition. Pure; anything odd yields nothing; a bag that recorded
+    nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1305,7 +1307,12 @@ def request_work_columns(work: Any) -> dict[str, str]:
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
-        out.update(_writer_columns(work) | _reply_columns(work) | _answer_fact_columns(work))
+        out.update(
+            _writer_columns(work)
+            | _screen_columns(work)
+            | _reply_columns(work)
+            | _answer_fact_columns(work)
+        )
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
@@ -1361,6 +1368,13 @@ def _trail_columns(work: Any) -> dict[str, str]:
     if not isinstance(trail, dict):
         return {}
     return {str(k): str(v) for k, v in trail.items()}
+
+
+def _screen_columns(work: Any) -> dict[str, str]:
+    """`out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound
+    screen the request ran (`request_work.note_screen`); none when it ran none."""
+    names = ("screen_verdict", "screen_spans", "screen_revision")
+    return {RESULT_PREFIX + n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:

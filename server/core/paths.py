@@ -21,6 +21,8 @@ SHIPPED_ROOT = _WHEEL_FILES if _WHEEL_FILES.is_dir() else REPO_ROOT
 MIGRATIONS_DIR = SHIPPED_ROOT / "schemas" / "migrations"
 PG_MIGRATIONS_DIR = SHIPPED_ROOT / "schemas" / "pg_migrations"
 ROUTER_MIGRATIONS_DIR = SHIPPED_ROOT / "schemas" / "router_migrations"
+# The content-shard schema, applied to each content shard's database.
+CONTENT_MIGRATIONS_DIR = SHIPPED_ROOT / "schemas" / "content_migrations"
 SCHEMA_SQL = SHIPPED_ROOT / "schemas" / "schema.sql"
 FRONTEND_DIST = SHIPPED_ROOT / "frontend" / "dist"
 SCIP_HARNESS_DIR = SHIPPED_ROOT / "scripts" / "scip_harness"

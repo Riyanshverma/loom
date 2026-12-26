@@ -104,6 +104,12 @@ Batched ingestion: many documents in one CH round-trip.
 | `replace` | `bool` | `False` | True skips an entry whose live document has the same title, description, content, tags and metadata and names it in `unchanged`; with or without it an entry replaces the document at its `source_uri`. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `all` | `loom_knowledge_bulk_add` | `agent`, `audience`, `include_per_item`, `org`, `session_id` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
@@ -154,6 +160,12 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 | `lint` | `bool` | `False` | Namespace admins only: add the stored card's lint findings to each card. |
 | `cursor` | `str \| None` | `None` | The `cursor` of an earlier answer's `next`: reads on after the last entry it served. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `all` | `loom_knowledge_catalog` | `audience`, `include_per_item`, `org`, `reply_chars` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -726,6 +738,13 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `links` | `LinksRequest \| None` | `None` | Linked items, hop by hop: relations, direction, depth, limit per node and cursor; strong links unless authority says otherwise; derived: links computed at read from the namespace's rules. |
 | `explain` | `Literal['facets'] \| None` | `None` | `facets`: each of the item's facet values also names its rule and where it came from (a metadata path, the title or the text with its span, a map entry, a template generation or the facets it was derived from), in `facet_explain`. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all` | `loom_fetch` | `audience`, `include_hidden`, `include_per_item`, `known_as_of`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set`, `reply_unit`, `revision` |
+| `context`, `core+context`, `coding+context` | `loom_fetch` | `audience`, `draft`, `draft_id`, `explain`, `include_hidden`, `include_per_item`, `include_superseded`, `include_turns`, `known_as_of`, `machine_authored`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set`, `reply_unit`, `turns_cursor` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1340,6 +1359,13 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 | `limit` | `int` | `100` | The result rows returned at most; `truncated` says when more matched. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `all` | `loom_knowledge_query` | `audience`, `include_per_item`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
+| `assistant` | `loom_knowledge_query` | `audience`, `include_per_item`, `limit`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
@@ -1750,7 +1776,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by their last change, one unscored hit per document; it reads by words alone, so it serves `search_mode` as lexical with no reranker and no `narrow_spans`, each named in… |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
 | `page` | `str` | `''` | The handle a reply cut by its budget names in `cut.next` for the hits it left out. |
-| `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
+| `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits, or a word ICU's dictionaries find in Chinese, Japanese, Thai, Lao, Khmer or Myanmar text, of three bytes or more), in every mode; a… |
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
 | `literal` | `Literal['auto', 'off']` | `'off'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents in hybrid mode, and their hits rank first; off: no such passes. |
@@ -3248,7 +3274,7 @@ Claim, read, label, adjudicate or give back the sampled items of a namespace's d
 
 ## `knowledge.suites.decision_sample`
 
-Draw, read or close a namespace's measurement task of mined decisions.
+Draw, read, report on or close a namespace's measurement task of mined decisions.
 
 `POST /v1/knowledge.suites.decision_sample` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -3256,8 +3282,8 @@ Draw, read or close a namespace's measurement task of mined decisions.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `action` | `Literal['draw', 'get', 'close']` | required | `draw` a new task (refused while one is open), `get` a task, `close` it. |
-| `task_id` | `str` | `''` | With `get` or `close`, the task; '' names the open task, else the newest closed one. |
+| `action` | `Literal['draw', 'get', 'report', 'close']` | required | `draw` a new task (refused while one is open), `get` a task with its stored report, `report` to compute and store the task's figures, `close` it. |
+| `task_id` | `str` | `''` | With `get`, `report` or `close`, the task; '' names the open task, else the newest closed one. |
 | `rule` | `SampleRuleIn \| None` | `None` | With `draw` only: the rule the task is drawn by; unset takes every default. |
 | `include_items` | `bool` | `False` | With `get`: also list the sampled items your own read admits, a page at a time. |
 | `limit` | `int` | `50` | Items per page (1-100). |
@@ -3274,6 +3300,11 @@ Draw, read or close a namespace's measurement task of mined decisions.
 | `items` | `list[SampledItemOut]` | With `include_items`: the page's items your own read admits, by reference. |
 | `hidden_items` | `int` | The page's items your read does not admit. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
+| `figures` | `dict[str, OriginFigures]` | The task's latest report, as `report` computed it: every figure per drawn origin with its interval and state; empty before the first report. |
+| `by_source` | `dict[str, SourceFigures]` | The latest report's decision precision and recall per source. |
+| `below_gate` | `list[str]` | The origins with a figure below the gate in the latest report. |
+| `reported_at` | `datetime \| None` | When the latest report was computed (UTC); null before the first. |
+| `public_default_origins` | `list[str]` | The origins Loom ships decision mining on for, whose public stratum passed the gate. |
 
 ## `knowledge.suites.dismiss_drafts`
 

@@ -109,8 +109,10 @@ class _Server:
         # runs.
         self.busy = 0
         self.extra: dict[str, Any] = {}
-        # The requests, by their order from 0, a replica a release behind answers.
+        # The requests, by their order from 0, a replica a release behind answers, and the
+        # fields of an entry it drops without naming them.
         self.older: Container[int] = ()
+        self.drops: tuple[str, ...] = PROVED
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and request.url.path == "/v1/memory.import"
@@ -144,7 +146,7 @@ class _Server:
         ended = labelled = 0
         for i, entry in enumerate(body["entries"]):
             if older:
-                entry = {k: v for k, v in entry.items() if k not in PROVED}
+                entry = {k: v for k, v in entry.items() if k not in self.drops}
             labelled += "labels" in entry
             key = import_key(entry["value"])
             outcome, reason = "written", ""
@@ -158,14 +160,16 @@ class _Server:
             totals[outcome] += 1
             ended += outcome == "written" and "valid_to" in entry
             results.append({"index": i, "key": key, "outcome": outcome, "reason": reason})
-        answer = {
+        answer: dict[str, Any] = {
             "totals": {o: totals[o] for o in OUTCOMES},
             "results": results,
             "dry_run": dry_run,
         }
-        return (
-            answer if older else {**answer, "valid_to_written": ended, "labels_applied": labelled}
-        )
+        if not older or "valid_to" not in self.drops:
+            answer["valid_to_written"] = ended
+        if not older or "labels" not in self.drops:
+            answer["labels_applied"] = labelled
+        return answer
 
     def writes(self) -> list[tuple[dict[str, Any], str]]:
         return [(body, key) for body, key in self.sent if not body.get("dry_run")]
@@ -1209,7 +1213,7 @@ def test_a_replica_that_drops_valid_to_stops_the_import_unrecorded(
     lines = ", ".join(map(str, range(301, 401)))
     checkpoint = f"{path}.loom-import.json"
     assert err.splitlines()[-2:] == [
-        f"stored without the field: lines {lines}; once every server applies it, set each "
+        f"stored without valid_to: lines {lines}; once every server applies it, set each "
         "again with memory.set",
         f"to import the rest once every server applies it, delete the checkpoint {checkpoint} "
         "and run the import again: the rows already stored answer skipped",
@@ -1220,6 +1224,27 @@ def test_a_replica_that_drops_valid_to_stops_the_import_unrecorded(
     code, out, _ = _import(capsys, path)
     assert code == 0 and "written 50" in out.splitlines()
     assert set(server.stored.values()) == {1} and len(server.stored) == 450
+
+
+def test_a_replica_that_applies_labels_lists_the_rows_that_sent_the_field_it_dropped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a batch stored without `valid_to` alone lists the rows that sent only a
+    label, which the replica applied: those are not to be set again."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.older, server.drops = {2}, ("valid_to",)
+    end = {"valid_to": "2030-01-01T00:00:00Z"}
+    rows = [
+        {**row, "labels": []} if 300 <= i < 350 else {**row, **end} if i >= 350 else row
+        for i, row in enumerate(_plain(450))
+    ]
+    code, _, err = _import(capsys, _write(tmp_path / "store.jsonl", rows))
+    assert code == 1
+    lines = ", ".join(map(str, range(351, 401)))
+    assert err.splitlines()[-2] == (
+        f"stored without valid_to: lines {lines}; once every server applies it, set each "
+        "again with memory.set"
+    )
 
 
 def test_a_viewer_is_refused_and_the_checkpoint_does_not_advance(

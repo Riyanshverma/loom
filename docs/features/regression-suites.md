@@ -335,6 +335,10 @@ From a terminal, `loom suites list --namespace <ns>` lists the suites and
 dismisses draft cases and `loom suites retire` retires a suite. `publish`,
 `drafts dismiss` and `retire` are dry runs until `--apply`
 ([regression suites from a terminal](../guides/without-the-dashboard.md#regression-suites)).
+`loom suites decisions` measures decision mining on the namespace's own data instead: it
+draws a [deployment decision stratum](memory/decision-strata.md#from-a-terminal), labels
+its sampled items and reports its figures against the decision quality gate. Its `label`
+action takes the writer role.
 
 **New suite** creates a suite from a name, at least one memory key, key prefix, document
 address or address prefix, and a first case. The name cannot be changed afterwards. A name the namespace already uses is

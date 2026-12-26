@@ -43,6 +43,8 @@ from tests.unit.speaker_world import BEN, DEMO, NS, ORG, SHIP, World
 PLANNING = "zoom://acme/meetings/planning"
 STANDUP = "zoom://acme/meetings/standup"
 ENTRY = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
+# The hold read by address itself, kept before the world stands it in.
+_HELD_DOCUMENTS = legal_holds.held_documents
 
 
 @pytest.fixture
@@ -294,16 +296,23 @@ async def test_a_second_conflict_leaves_that_document_and_erases_the_other(
 
 
 def _written_as_the_rewrite_runs(
-    world: World, monkeypatch: pytest.MonkeyPatch, read: Any, written: Any
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    read: Any,
+    written: Any,
+    hold: tuple[int, ...] = (),
 ) -> None:
     """The first rewrite of `read` answers a conflict: its source writes `written` at the
-    address as that rewrite runs."""
+    address as that rewrite runs, and with `hold` a hold of those numbers is placed on the
+    address then."""
     rewrite = speaker_documents.rewrite_document
 
     async def written_since(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
         if d == read:
             world.below_head(world.live.pop((NS, PLANNING)))
             world.add(written)
+            if hold:
+                world.holds[(NS, PLANNING)] = hold
             return Rewritten(False, True, d.row.revision, 0, 0, False)
         return await rewrite(org, ns, d, *args, **kw)
 
@@ -345,6 +354,26 @@ async def test_a_head_written_as_the_rewrite_ran_that_a_hold_covers_waits(
     assert loads_at_each_read == [1, 2]
     # The page's read is handed the held set it read; the second try reads its own.
     assert handed_a_set == [True, False]
+
+
+async def test_a_head_written_as_the_rewrite_ran_under_a_hold_placed_since_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second try asks for the holds as they are once it has loaded the head: a hold
+    placed on the document after the page's read is in the answer, and the document is
+    left waiting, unwritten, with the row below its head kept."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    first = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(first)
+    # The hold read by address itself: a held set handed to it holds only what that set read.
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    written = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], revision=3)
+    _written_as_the_rewrite_runs(world, monkeypatch, first, written, hold=(7,))
+    assert await _release(world, PLANNING) == [PLANNING]
+    assert world.rewritten == []
+    assert SHIP in world.head(PLANNING).text
+    assert world.below[(NS, PLANNING)] == 1
+    assert not [c for c in world.calls if c.startswith("purge_below:") and PLANNING in c]
 
 
 async def test_a_head_written_as_the_rewrite_ran_with_nothing_to_change_that_a_hold_covers_waits(

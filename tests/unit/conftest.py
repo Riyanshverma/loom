@@ -361,16 +361,23 @@ def _person_identities_closed() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...]]:
-    """The decision lineage, people and revision marks read unset, with no fleet read; a
-    test of a write after them sets them with `monkeypatch.setattr(decision_gates, ...)`.
-    Yields the real `lineage_ready`, `people_ready` and `revision_ready`, for the test of
-    the gates themselves. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    """The decision lineage, people, revision, maker backfill and versions marks read
+    unset, with no fleet read; a test of a write after them sets them with
+    `monkeypatch.setattr(decision_gates, ...)`. Yields the real `lineage_ready`,
+    `people_ready`, `revision_ready`, `maker_backfill_ready` and `versions_ready`, for the
+    test of the gates themselves. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.memory.app import decision_gates
 
     async def unset() -> bool:
         return False
 
-    names = ("lineage_ready", "people_ready", "revision_ready")
+    names = (
+        "lineage_ready",
+        "people_ready",
+        "revision_ready",
+        "maker_backfill_ready",
+        "versions_ready",
+    )
     real = tuple(getattr(decision_gates, name) for name in names)
     for name in names:
         setattr(decision_gates, name, unset)
@@ -455,6 +462,25 @@ def _no_lifecycle_read() -> Iterator[None]:
     lifecycle.read = unread  # type: ignore[assignment]
     yield
     lifecycle.read = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_stored_advice() -> Iterator[Any]:
+    """context.pack's advice is stored nowhere: the process that asks computes it, with no
+    lease. A test of the store asks for this fixture, whose value is the real `read` and
+    `write`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.memory.store import stored_advice as store
+
+    async def unread(key: Any) -> None:
+        return None
+
+    async def unwritten(key: Any, computed_at: Any, body: Any) -> None:
+        return None
+
+    real = (store.read, store.write)
+    store.read, store.write = unread, unwritten  # type: ignore[assignment]
+    yield real
+    store.read, store.write = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

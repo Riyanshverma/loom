@@ -1073,6 +1073,56 @@ def test_an_unknown_operation_prints_each_suggestion_as_a_command_that_runs(
     assert cli_live.parse_params(args.params) == example["params"]
 
 
+def test_a_refused_statement_prints_each_proven_query_and_its_example(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refusal's proven queries are not printed after its text, in order, each
+    statement a line at a time and its example's values on one line."""
+    text = "The statement reads a table outside the source."
+    proven = [
+        {
+            "statement": "SELECT count()\nFROM shop.orders\nWHERE status = {p1:String}",
+            "params": [{"name": "p1", "type": "String"}],
+            "example": {"p1": "paid"},
+            "tables": ["shop.orders"],
+            "as_of": "2026-11-02T10:00:00Z",
+            "memory_key": "proven_query:shop:0a1b2c3d4e5f:6a7b8c9d0e1f",
+        },
+        {
+            "statement": "SELECT sku FROM shop.orders WHERE qty > {p1:Int64} LIMIT 10",
+            "params": [{"name": "p1", "type": "Int64"}],
+            "example": {"p1": 3},
+            "tables": ["shop.orders"],
+            "as_of": None,
+            "memory_key": "proven_query:shop:1a1b2c3d4e5f:6a7b8c9d0e1f",
+        },
+    ]
+    refused = _call(
+        status="refused",
+        reason="sql_refused",
+        columns=None,
+        rows=None,
+        row_count=0,
+        estimate=None,
+        rewrite={"text": text, "proven_queries": proven},
+    )
+    wired(ScriptedServer(live_query=[_answer(refused)]))
+    code, out, err = _live(capsys, "query", ADDRESS)
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        "loom live query: refused (sql_refused)",
+        text,
+        "  proven query (as of 2026-11-02T10:00:00Z):",
+        "    SELECT count()",
+        "    FROM shop.orders",
+        "    WHERE status = {p1:String}",
+        "    example: p1=paid",
+        "  proven query:",
+        "    SELECT sku FROM shop.orders WHERE qty > {p1:Int64} LIMIT 10",
+        "    example: p1=3",
+    ]
+
+
 def test_suggested_command_needs_an_operation() -> None:
     for entry in (None, {"op": "a/b/c"}, {"example": {"params": {"a": 1}}}):
         assert cli_live.suggested_command(entry) is None

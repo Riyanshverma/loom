@@ -959,6 +959,29 @@ def test_ontology_write_recording_never_raises(monkeypatch) -> None:
     m.record_ontology_fold(1)
 
 
+def test_an_ontology_apply_counts_its_written_terms_and_never_raises(monkeypatch) -> None:
+    written = _Recorder()
+    monkeypatch.setattr(m, "_ontology_apply_terms_written", written)
+    m.record_ontology_apply_terms_written(3)
+    m.record_ontology_apply_terms_written(0)
+    assert written.calls == [(3, {})]
+
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_ontology_apply_terms_written", Broken())
+    m.record_ontology_apply_terms_written(1)
+
+
+def test_the_lease_wait_buckets_reach_the_longest_claim_wait() -> None:
+    """Fails when a wait the vocabulary claim allows lands past the last bucket."""
+    from server.identity.app import ontology_lease
+
+    longest = max(ontology_lease.REGISTER_WAIT_S, ontology_lease.APPLY_WAIT_S)
+    assert m._LEASE_WAIT_BOUNDS[-1] >= longest
+
+
 def test_source_qualification_counts_by_stage_word_and_outcome_only(monkeypatch) -> None:
     counter = _Recorder()
     monkeypatch.setattr(m, "_source_qualification", counter)

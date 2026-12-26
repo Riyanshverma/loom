@@ -28,6 +28,7 @@ from server.core.errors import OverloadedError
 from server.core.key_range import after_key_params, after_key_sql, upto_key_params, upto_key_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors import codes_state
+from server.core.vectors.index import class_index
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.knowledge.domain import turn_liveness, turn_saves
 from server.knowledge.domain.conversations import (
@@ -1072,6 +1073,7 @@ async def insert_embedding(
     """Insert one loom.conversation_embeddings row: a turn conversation.append
     embeds, or the summary conversation.compact writes."""
     ch = ch or _default_client()
+    await class_index.write_rows("conversation_embeddings", [cast(dict[str, Any], row)], ch=ch)
     insert_settings = embedding_insert_settings(row["embedding"])
     batched = insert_settings.get("async_insert") == 1
     try:

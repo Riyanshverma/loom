@@ -367,8 +367,15 @@ class _Gen:
     def record_content(self, **kw: Any) -> None:
         pass
 
-    def note_attempt(self) -> None:
-        pass
+    async def send(self, request: Any) -> Any:
+        return await request
+
+
+class _Requests(list[dict[str, Any]]):
+    """The usage recorded on each request span, in the order the replies were read."""
+
+    def record_usage(self, tokens_in: int, tokens_out: int, **kw: Any) -> None:
+        self.append({"tokens_in": tokens_in, "tokens_out": tokens_out, **kw})
 
 
 async def test_anthropic_client_passes_the_split_to_the_ledger(
@@ -394,7 +401,7 @@ async def test_anthropic_client_passes_the_split_to_the_ledger(
     def _span(**kw: Any):
         yield _Gen(span)
 
-    monkeypatch.setattr("server.observability.genai.generation_span", _span)
+    monkeypatch.setattr("server.observability.genai.provider_call", _span)
     acc = cost.begin_op()
     result = await anthropic_mod.AnthropicLLMClient(model="claude-opus-4-8").complete(
         "be terse", "say hello", max_tokens=64
@@ -472,7 +479,7 @@ async def test_openai_client_passes_the_cached_share_to_the_ledger(
     def _span(**kw: Any):
         yield _Gen(span)
 
-    monkeypatch.setattr("server.observability.genai.generation_span", _span)
+    monkeypatch.setattr("server.observability.genai.provider_call", _span)
     acc = cost.begin_op()
     result = await openai_mod.OpenAILLMClient(model="gpt-4o-mini").complete(
         "sys", "user", max_tokens=64
@@ -485,31 +492,33 @@ async def test_openai_client_passes_the_cached_share_to_the_ledger(
 
 def test_each_request_of_a_re_sent_call_is_priced_on_its_own_prompt() -> None:
     """A starved reply and its re-send are two requests: each 200,000-token prompt bills at
-    gpt-5.4's base rate, not the long-context rate their sum would cross, and the span
-    counts both."""
+    gpt-5.4's base rate, not the long-context rate their sum would cross, and each
+    request's span carries its own tokens and its entry's cost."""
     from server.llm import openai as openai_mod
     from server.llm.billing import Billed
 
     starved = openai_mod.Reply("", 200_000, 1_000, 0, 1_000, "length")
     answer = openai_mod.Reply("hi", 200_000, 2_000, 0, 500, "stop")
-    span: dict = {}
+    requests = _Requests()
     acc = cost.begin_op()
-    billed = Billed("gpt-5.4")
+    billed = Billed("gpt-5.4", requests)
     billed.add(starved.usage)
     billed.add(answer.usage)
-    billed.record(_Gen(span))
     base_in, base_out = cost.price_per_1k_tokens("gpt-5.4")
     assert acc.llm_calls == 2
     assert acc.cost_usd == pytest.approx(400 * base_in + 3 * base_out)
-    assert (span["tokens_in"], span["tokens_out"]) == (400_000, 3_000)
-    assert span["cost_usd"] == pytest.approx(acc.cost_usd)
+    sent = [(r["tokens_in"], r["tokens_out"], r["reasoning_tokens"]) for r in requests]
+    assert sent == [(200_000, 1_000, 1_000), (200_000, 2_000, 500)]
+    assert [r["cost_usd"] for r in requests] == pytest.approx(
+        [200 * base_in + base_out, 200 * base_in + 2 * base_out]
+    )
 
 
 def test_a_reply_whose_ledger_entry_failed_costs_the_span_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`report_llm` books the ledger last, so one that raises booked nothing, and the span's
-    cost leaves that reply out too: the two agree."""
+    """`report_llm` books the ledger last, so one that raises booked nothing, and that
+    reply's span costs nothing too: the two agree."""
     from server.llm.billing import Billed, Usage
     from server.observability import provider_budget
 
@@ -523,15 +532,14 @@ def test_a_reply_whose_ledger_entry_failed_costs_the_span_nothing(
         observed(model, dollars)
 
     monkeypatch.setattr(provider_budget, "observed", fails_once)
-    span: dict = {}
+    requests = _Requests()
     acc = cost.begin_op()
-    billed = Billed("gpt-4o-mini")
+    billed = Billed("gpt-4o-mini", requests)
     billed.add(Usage(1_000, 100))
     billed.add(Usage(2_000, 200))
-    billed.record(_Gen(span))
     assert len(calls) == 2 and acc.llm_calls == 1
     assert acc.cost_usd == pytest.approx(2 * MINI_IN + 0.2 * MINI_OUT)
-    assert span["cost_usd"] == pytest.approx(acc.cost_usd)
+    assert [r["cost_usd"] for r in requests] == pytest.approx([0.0, acc.cost_usd])
 
 
 @pytest.mark.parametrize(
@@ -550,17 +558,15 @@ def test_span_cost_agrees_with_the_ledger(monkeypatch: pytest.MonkeyPatch, model
         def set_attribute(self, k: str, v: Any) -> None:
             self.attrs[k] = v
 
-    g = genai._Generation.__new__(genai._Generation)
-    g._span = _Span()
-    g._model = model
-    g._attempts = 0
+    span = _Span()
+    g = genai._Attempt(span, model)
     g.record_accounting(usage_status="reported", price_model=model)
     g.record_usage(7400, 300, priced=cost.is_priced(model), cached_input_tokens=1400)
     acc = cost.begin_op()
     cost.report_llm(model, 6000, 300, cache_read=1400)
-    assert g._span.attrs["gen_ai.usage.cost"] == pytest.approx(acc.cost_usd)
-    assert g._span.attrs["gen_ai.usage.input_tokens"] == 7400
-    assert g._span.attrs["loom.llm.price_model"] == model
+    assert span.attrs["gen_ai.usage.cost"] == pytest.approx(acc.cost_usd)
+    assert span.attrs["gen_ai.usage.input_tokens"] == 7400
+    assert span.attrs["loom.llm.price_model"] == model
     assert list(acc.by_model) == [model]
     event = _worker_event(
         acc, org="example", namespace="test", operation="worker.test", started=time.monotonic()

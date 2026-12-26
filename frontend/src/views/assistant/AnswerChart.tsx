@@ -310,21 +310,36 @@ interface XAxis {
   title: string;
 }
 
-/** The k for which every k-th of `count` labels about `chars` long shows: at most
- *  MAX_X_LABELS, and only as many as fit side by side in `plotW`. */
-function labelStep(count: number, chars: number, plotW: number): number {
-  const fit = Math.max(1, Math.floor(plotW / (Math.min(chars, LABEL_CHARS) * CHAR_W + 8)));
-  return Math.ceil(count / Math.min(MAX_X_LABELS, fit));
-}
-
-/** Every k-th label, so at most MAX_X_LABELS show and they fit side by side in `plotW`. */
-function thinned(labels: Label[], plotW: number): Label[] {
-  const k = labelStep(
-    labels.length,
-    labels.reduce((n, l) => Math.max(n, l.text.length), 1),
-    plotW,
-  );
-  return labels.filter((_, i) => i % k === 0);
+/** The labels to show of those at the ascending x positions `at` on a plot `plotW` wide,
+ *  the i-th written by `write(i)` and about `chars(i)` characters long. Walking from the
+ *  left, a label shows when it starts 8 px past the end of the last one shown, so no two
+ *  overlap however the positions bunch. Past MAX_X_LABELS positions, it must also lie
+ *  1/(MAX_X_LABELS - 1) of the span past the last one shown, so at most MAX_X_LABELS show.
+ *  A label that would cross the drawing's right edge moves inside it; the left margin
+ *  already holds the widest. Given `chars`, only the labels shown are written. */
+function placeLabels(
+  at: readonly number[],
+  plotW: number,
+  write: (i: number) => string,
+  chars: (i: number) => number = (i) => write(i).length,
+): Label[] {
+  const right = LEFT + plotW + RIGHT;
+  // Rounded as positions are drawn, so labels a step apart are not lost to float error.
+  const step = at.length > MAX_X_LABELS ? round((at[at.length - 1] - at[0]) / (MAX_X_LABELS - 1)) : 0;
+  const labels: Label[] = [];
+  let last = Number.NEGATIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < at.length; i++) {
+    const half = (Math.min(chars(i), LABEL_CHARS) * CHAR_W) / 2;
+    const x = Math.min(at[i], right - half);
+    // The step is measured between the labels' own positions, so moving one in from the
+    // edge cannot drop it.
+    if (x - half < end + 8 || round(at[i] - last) < step) continue;
+    labels.push({ at: x, text: write(i) });
+    last = at[i];
+    end = x + half;
+  }
+  return labels;
 }
 
 /** How a time axis writes its labels, all in UTC as the dashboard writes a server's time:
@@ -332,14 +347,13 @@ function thinned(labels: Label[], plotW: number): Label[] {
  *  else the time of day (to the second when one falls between minutes), after its day when
  *  the times span more than one. */
 function timeWords(times: number[]): { written: (t: number) => string; clock: boolean } {
-  const iso = (t: number) => new Date(t).toISOString();
   if (times.every((t) => t % DAY_MS === 0)) {
     const write = times.every((t) => new Date(t).getUTCDate() === 1) ? monthYear : utcDate;
-    return { written: (t) => write(iso(t)), clock: false };
+    return { written: (t) => write(new Date(t)), clock: false };
   }
   const day = Math.floor(times[0] / DAY_MS) !== Math.floor(times[times.length - 1] / DAY_MS);
   const seconds = times.some((t) => t % 60_000 !== 0);
-  return { written: (t) => utcTime(iso(t), { day, seconds }), clock: true };
+  return { written: (t) => utcTime(new Date(t), { day, seconds }), clock: true };
 }
 
 /** A time as the dashboard reads a server's (UTC unless it names a zone), in ms. */
@@ -365,9 +379,10 @@ function xAxis(model: ChartModel, plotW: number): XAxis {
     const centre = (i: number) => LEFT + band * (i + 0.5);
     return {
       at: (r) => centre(index.get(JSON.stringify(r.x)) ?? 0),
-      labels: thinned(
-        names.map((name, i) => ({ at: centre(i), text: name })),
+      labels: placeLabels(
+        names.map((_, i) => centre(i)),
         plotW,
+        (i) => names[i],
       ),
       band,
       title: model.xTitle,
@@ -389,10 +404,7 @@ function xAxis(model: ChartModel, plotW: number): XAxis {
     const words = tickLabels(ticks, !(whole && values.every((v) => Math.abs(v) < 10_000)));
     return {
       at: placed(scale),
-      labels: thinned(
-        ticks.map((t, i) => ({ at: scale(t), text: words[i] })),
-        plotW,
-      ),
+      labels: placeLabels(ticks.map(scale), plotW, (i) => words[i]),
       band: 0,
       title: model.xTitle,
     };
@@ -403,12 +415,20 @@ function xAxis(model: ChartModel, plotW: number): XAxis {
   const hi = values[values.length - 1];
   const scale = (t: number) => (lo === hi ? LEFT + plotW / 2 : LEFT + ((t - lo) / (hi - lo)) * plotW);
   const { written, clock } = timeWords(values);
-  // Labels of one form are about as long, so one of them sets the step, and only the times
-  // labelled are written.
-  const k = labelStep(values.length, written(lo).length, plotW);
-  const labels: Label[] = [];
-  for (let i = 0; i < values.length; i += k) labels.push({ at: scale(values[i]), text: written(values[i]) });
-  return { at: placed(scale), labels, band: 0, title: clock ? `${model.xTitle} (UTC)` : model.xTitle };
+  // Labels of one form are about as long, so the first and the last time's stand for every
+  // label's length, and only the times labelled are written.
+  const chars = Math.max(written(lo).length, written(hi).length);
+  return {
+    at: placed(scale),
+    labels: placeLabels(
+      values.map(scale),
+      plotW,
+      (i) => written(values[i]),
+      () => chars,
+    ),
+    band: 0,
+    title: clock ? `${model.xTitle} (UTC)` : model.xTitle,
+  };
 }
 
 /** The y scale: a domain from the lowest value or 0 to the highest or 0, on nice ticks. */
@@ -656,11 +676,43 @@ function slicePath(cx: number, cy: number, r: number, from: number, to: number):
   return `M${cx},${cy}L${edge(from)}A${r},${r} 0 ${to - from > 0.5 ? 1 : 0} 1 ${edge(to)}Z`;
 }
 
-const pieTotal = (rows: ChartRow[]) => rows.reduce((n, r) => n + (r.y ?? 0), 0);
+/** A pie's categories in first-seen order, each with the sum of its rows' values (null when
+ *  none of them has one), each row's category and the rows' total. */
+interface PieModel {
+  categories: { name: string; value: number | null }[];
+  /** Each row's index in `categories`. */
+  of: number[];
+  total: number;
+}
 
-/** A pie of the rows in data order, centred; a slice of no value or 0 is listed, not drawn. */
-const Pie = memo(function Pie({ model, label, width }: PlotProps) {
-  const total = pieTotal(model.rows);
+/** The pie of `rows`. The server's series bound counts an arc's distinct categories, so its
+ *  rows can repeat one: each row stays its own slice, painted as its category, and the
+ *  legend lists the category once. */
+function pieOf(rows: readonly ChartRow[]): PieModel {
+  const index = new Map<string, number>();
+  const categories: PieModel["categories"] = [];
+  let total = 0;
+  const of = rows.map((r) => {
+    const key = JSON.stringify(r.x);
+    let k = index.get(key);
+    if (k === undefined) {
+      k = categories.push({ name: text(r.x), value: null }) - 1;
+      index.set(key, k);
+    }
+    if (r.y !== null) {
+      categories[k].value = (categories[k].value ?? 0) + r.y;
+      total += r.y;
+    }
+    return k;
+  });
+  return { categories, of, total };
+}
+
+const categoryPaint = (k: number) => areaPaint(k, seriesColor(k));
+
+/** A pie of the rows in data order, centred, each slice in its category's paint; a slice of
+ *  no value or 0 is listed, not drawn. */
+const Pie = memo(function Pie({ model, pie, label, width }: PlotProps & { pie: PieModel }) {
   const cx = width / 2;
   const cy = H / 2;
   const r = Math.min(cx, cy) - 8;
@@ -668,9 +720,9 @@ const Pie = memo(function Pie({ model, label, width }: PlotProps) {
   return (
     <Frame label={label} width={width}>
       {model.rows.map((row, i) => {
-        if (!row.y || total <= 0) return null;
+        if (!row.y || pie.total <= 0) return null;
         const from = turned;
-        turned += row.y / total;
+        turned += row.y / pie.total;
         return (
           <path
             key={i}
@@ -678,7 +730,7 @@ const Pie = memo(function Pie({ model, label, width }: PlotProps) {
             {...rowData(row)}
             d={slicePath(cx, cy, r, from, turned)}
             stroke="var(--color-surface)"
-            {...areaPaint(i, seriesColor(i))}
+            {...categoryPaint(pie.of[i])}
           />
         );
       })}
@@ -687,17 +739,16 @@ const Pie = memo(function Pie({ model, label, width }: PlotProps) {
 });
 
 /** The series of bars, lines or points, or a pie's categories with each value and share. */
-function Legend({ model }: { model: ChartModel }) {
+function Legend({ model, pie }: { model: ChartModel; pie: PieModel | null }) {
   const list = "flex flex-wrap gap-x-3 gap-y-1 text-xs";
   const item = "inline-flex items-center gap-1";
-  if (model.mark === "arc") {
-    const total = pieTotal(model.rows);
+  if (pie) {
     return (
       <ul aria-label={model.xTitle} className={list}>
-        {model.rows.map((r, i) => (
-          <li key={i} className={item}>
-            <AreaSwatch paint={areaPaint(i, seriesColor(i))} />
-            {`${text(r.x)}: ${r.y === null ? "no value" : `${valueLabel(r.y)} (${percent.format(total > 0 ? r.y / total : 0)})`}`}
+        {pie.categories.map(({ name, value }, k) => (
+          <li key={k} className={item}>
+            <AreaSwatch paint={categoryPaint(k)} />
+            {`${name}: ${value === null ? "no value" : `${valueLabel(value)} (${percent.format(pie.total > 0 ? value / pie.total : 0)})`}`}
           </li>
         ))}
       </ul>
@@ -764,18 +815,22 @@ function DataTable({ model }: { model: ChartModel }) {
  *  identity while later answers stream, so an open table is not drawn again per token. */
 export const AnswerChart = memo(function AnswerChart({ chart }: { chart: Chart }) {
   const model = useMemo(() => chartModel(chart.spec), [chart.spec]);
+  const pie = useMemo(() => (model?.mark === "arc" ? pieOf(model.rows) : null), [model]);
   const [table, setTable] = useState(false);
   const [figure, setFigure] = useState<HTMLElement | null>(null);
   const width = useWidth(figure);
   const tableId = useId();
   if (!model) return <p className="mt-2 text-xs text-text-muted">This chart could not be shown.</p>;
   const label = chartLabel(model, chart.points);
-  const Plot = model.mark === "arc" ? Pie : XYPlot;
   return (
     <figure ref={setFigure} className="mt-3 space-y-1">
       <figcaption className="text-sm text-text">{model.title}</figcaption>
-      <Plot model={model} label={label} width={width} />
-      <Legend model={model} />
+      {pie ? (
+        <Pie model={model} pie={pie} label={label} width={width} />
+      ) : (
+        <XYPlot model={model} label={label} width={width} />
+      )}
+      <Legend model={model} pie={pie} />
       {/* Named with its chart's title: an answer holds several charts, a transcript many. */}
       <Button
         type="empty"
@@ -794,7 +849,7 @@ export const AnswerChart = memo(function AnswerChart({ chart }: { chart: Chart }
   );
 });
 
-/** Why the server left a chart out, in words (server/assistant/app/charts.py's reasons). */
+/** Why the server left a chart out, in words (`DropReason` in server/assistant/api/models.py). */
 export const REASON_WORDS: Readonly<Record<string, string>> = {
   unknown_receipt: "it named a query this answer did not run",
   missing_column: "it named a column the query did not return",
@@ -803,6 +858,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   too_many_series: "it had more series than one chart may draw",
   too_many_charts: "the answer already had its most charts",
   rows_cut: "the query's rows were cut, so it would have missed some",
+  screened: "it showed something your organization keeps out of shared conversations",
 };
 
 /** One muted line per chart the answer left out, with its reason in words. */

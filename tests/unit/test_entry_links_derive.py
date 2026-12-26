@@ -182,8 +182,9 @@ async def test_the_put_keeps_every_link_the_registry_takes(
     keywords = [AttributeDef(f"k{n:02}", "keyword") for n in range(RELATION_ATTRIBUTES_CEILING - 1)]
     wide = RelationDef("cites_widely", attributes=(*keywords, AttributeDef("origin", "address")))
     registry = relations.index([wide])
+    spelled = relations.spelled_by(registry.relations.values())
     assert (
-        relations.check_definition(wide, registry, attributes_max=RELATION_ATTRIBUTES_CEILING)
+        relations.check_definition(wide, spelled, attributes_max=RELATION_ATTRIBUTES_CEILING)
         is None
     )
 

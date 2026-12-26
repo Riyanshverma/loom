@@ -419,6 +419,9 @@ class _Src:
     async def reads_loom(self) -> bool:
         return False
 
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
+
     async def similar_item(self, org, ns, number):
         self.calls.append(("item", {"number": number}))
         self._maybe_down("item")
@@ -553,6 +556,7 @@ class _Src:
         components=None,
         repo=None,
         extra=None,
+        model="",
     ):
         self.calls.append(
             (

@@ -40,12 +40,14 @@ from server.knowledge.app import decision_strata as strata_app
 from server.knowledge.app import record_writes
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import decision_strata as ds
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.store import decision_strata as strata_store
 from server.knowledge.store import documents
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
-from server.memory.domain.review_state import ReviewRecord
+from server.memory.app.decision_sample import Review
+from server.memory.domain.review_state import ReviewOutcome, ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
 
 ORG, NS, TASK = "acme", "policies", "t1"
@@ -404,7 +406,9 @@ class World:
     unread: dict[str, set[str]] = field(default_factory=dict)  # labeller -> items they lost
     maps: dict[tuple[str, str, int], TurnMap] = field(default_factory=dict)
     texts: dict[tuple[str, str], str] = field(default_factory=dict)
-    reviews: dict[tuple[str, str], str] = field(default_factory=dict)
+    hidden: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> hidden_json
+    withheld: set[tuple[str, str]] = field(default_factory=set)  # copies the reads withhold
+    reviews: dict[tuple[str, str], ReviewOutcome] = field(default_factory=dict)
     statements: list[str] = field(default_factory=list)
     texts_read: list[tuple[str, str]] = field(default_factory=list)
     maps_read: list[tuple[str, str, int]] = field(default_factory=list)
@@ -550,27 +554,33 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         lost = w.unread.get(_WHO.get(), set())
         return {str(r["item_id"]) for r in items if r["item_id"] not in lost}
 
-    async def live_heads(org: str, rows: Iterable[Mapping[str, Any]]) -> dict:
-        return {
-            (r["namespace"], r["source_uri"]): RevisionHead(w.live[key], 1, 100)
-            for r in rows
-            if (key := (r["namespace"], r["source_uri"])) in w.live
-        }
+    async def live_heads(org: str, at: Iterable[tuple[str, str]]) -> dict:
+        return {a: RevisionHead(w.live[a], 1, 100) for a in at if a in w.live}
 
     async def turn_maps_many(org: str, keys: Sequence[tuple[str, str, int]]) -> dict:
         w.maps_read += keys
         return {k: w.maps[k] for k in keys if k in w.maps}
 
+    async def kept_at(org: str, pairs: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [pair for pair in pairs if pair not in w.withheld]
+
     async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
         w.texts_read += [(ns, u) for u in uris]
         return [
-            SimpleNamespace(namespace=ns, source_uri=u, content=w.texts[(ns, u)])
+            SimpleNamespace(
+                namespace=ns,
+                source_uri=u,
+                revision=w.live.get((ns, u), 0),
+                content=w.texts[(ns, u)],
+                hidden_json=w.hidden.get((ns, u), ""),
+                hidden_visible=[],
+            )
             for u in uris
             if (ns, u) in w.texts
         ]
 
-    async def review_outcomes(org: str, refs: Iterable[tuple[str, str]]) -> dict:
-        return {ref: w.reviews.get(ref, "pending") for ref in refs}
+    async def reviews(org: str, refs: Iterable[tuple[str, str]]) -> dict:
+        return {ref: Review(w.reviews.get(ref, "pending")) for ref in refs}
 
     async def require_fleet() -> None:
         w.statements.append("fleet")
@@ -598,11 +608,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     }.items():
         monkeypatch.setattr(app.store, name, fake)
     monkeypatch.setattr(app, "admitted", admitted)
-    monkeypatch.setattr(app, "live_heads", live_heads)
+    monkeypatch.setattr(strata_app, "live_heads", live_heads)
     monkeypatch.setattr(app, "turn_maps_many", turn_maps_many)
-    monkeypatch.setattr(app, "review_outcomes", review_outcomes)
+    monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "labeller_of", labeller_of)
+    monkeypatch.setattr(strata_app.copy_freshness, "kept_at", kept_at)
     monkeypatch.setattr(documents, "get_many_by_uris", get_many_by_uris)
     monkeypatch.setattr(record_writes, "claim", claim)
     monkeypatch.setattr(record_writes, "refuse_erased", refuse_erased)
@@ -1394,6 +1405,158 @@ async def test_two_labels_naming_both_people_at_other_spans_agree(linked: World)
     assert _states(await _call(ANA, "list"))["s1"] == "agreed"
 
 
+async def test_a_withheld_copys_text_is_never_read_for_a_label(linked: World) -> None:
+    """The plain document d3's copy is withheld after the recheck admitted it (the
+    case's `admitted` reads no withhold): its text is not read, so a label holds no span
+    of it."""
+    linked.withheld.add((NS, "doc://d3"))
+    linked.texts_read.clear()
+    plain = {"ref": "d1", "support": [{"start": 0, "end": 5}]}
+    with pytest.raises(ValidationError) as e:
+        await _call(ANA, "label", item_id="d3", decisions=[plain])
+    assert e.value.extra["lines"] == ["gold d1: characters 0-5 are outside the item"]
+    assert linked.texts_read == []
+
+
+@pytest.mark.parametrize("target", ["d3", "s1"], ids=["plain document", "meeting"])
+async def test_a_pointer_to_a_drifted_item_answers_item_changed_naming_it(
+    linked: World, target: str
+) -> None:
+    """Ana labelled the plain document d3 and the meeting s1 before both moved to revision
+    4, so they drift at their pinned 3, which no read serves: a pointer to either is
+    refused as changed, naming it, whatever its turn map."""
+    await _call(
+        ANA, "label", item_id="d3", decisions=[{"ref": "d1", "support": [{"start": 0, "end": 5}]}]
+    )
+    await _call(ANA, "label", item_id="s1", decisions=[_decision()])
+    linked.live |= {(NS, "doc://d3"): 4, (NS, "doc://s1"): 4}
+    assert _states(await _call(ANA, "list")) == {
+        "s1": "drifted",
+        "c2": "claimed",
+        "d3": "drifted",
+    }
+    span = {"turn": 1, "start": 0, "end": 5} if target == "s1" else {"start": 2, "end": 9}
+    pointer = {"item_id": target, "span": span}
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(ANA, "label", item_id="c2", decisions=[_decision(same_as=[pointer])])
+    assert (e.value.extra["reason"], e.value.extra["items"]) == ("item_changed", [target])
+    assert linked.of("label", "c2", ANA) == []
+
+
+def _pointing(target: str) -> dict[str, Any]:
+    """A decision with a pointer to `target`, the meeting s1 or the plain document d3."""
+    span = {"turn": 1, "start": 0, "end": 5} if target == "s1" else {"start": 2, "end": 9}
+    return _decision(same_as=[{"item_id": target, "span": span}])
+
+
+@pytest.mark.parametrize("action", ["label", "adjudicate"])
+@pytest.mark.parametrize("target", ["d3", "s1"], ids=["plain document", "meeting"])
+async def test_a_pointer_to_a_gone_item_answers_item_changed_naming_it(
+    linked: World, target: str, action: str
+) -> None:
+    """The plain document d3 or the meeting s1 is gone, so no read serves it: a pointer to
+    it is refused as changed, naming it, not checked against no text (d3) nor accepted by
+    its pinned turn map (s1) to count in no figure for good."""
+    who = ANA
+    if action == "adjudicate":  # Ana's and Bo's labels of c2 name other owners
+        await _call(BO, "claim")
+        await _call(ANA, "label", item_id="c2", decisions=[_decision()])
+        await _call(BO, "label", item_id="c2", decisions=[_decision(owner={"turn": 1})])
+        await _call(CY, "claim")
+        who = CY
+    del linked.live[(NS, f"doc://{target}")]
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(who, action, item_id="c2", decisions=[_pointing(target)])
+    assert (e.value.extra["reason"], e.value.extra["items"]) == ("item_changed", [target])
+    assert linked.of("adjudication") == []
+    assert [r["labeller"] for r in linked.of("label", "c2")] == ([] if who == ANA else [ANA, BO])
+
+
+def test_the_refusal_of_a_pointer_to_a_gone_item_serves_its_items(
+    linked: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from server.main import app as server
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    del linked.live[(NS, "doc://d3")]
+    body = {
+        "org": ORG,
+        "namespace": NS,
+        "action": "label",
+        "item_id": "c2",
+        "decisions": [_pointing("d3")],
+        "revisions": linked.pinned("c2", "d3"),
+    }
+    r = TestClient(server, base_url="http://localhost").post(
+        "/v1/knowledge.suites.decision_label", json=body
+    )
+    assert r.status_code == 409, r.text
+    assert (r.json()["detail"]["reason"], r.json()["detail"]["items"]) == ("item_changed", ["d3"])
+
+
+async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> None:
+    """A hidden passage stands between the two places the plain document names Ana. A
+    span counts the served text, without the passage: one to its end is checked in, one
+    past it refused. Ana marks the owner at the first place, Bo at the second, each where
+    the served text holds it, so the stored text holds the passage's "Cy," there."""
+    stored = "Ana ships.\n\nCy, quietly.\n\nAna owns it."
+    passage = "Cy, quietly."
+    start = stored.index(passage)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(passage), "vanish", "", start, start + len(passage)
+    )
+    world.add(_item_row("i1"))
+    world.texts[(NS, "doc://i1")] = stored
+    world.hidden[(NS, "doc://i1")] = hidden_text.spans_json([span], checked=True)
+    served = "Ana ships.\n\nAna owns it."
+    for who in (ANA, BO):
+        await _call(who, "claim")
+    past = {"ref": "d1", "support": [{"start": 0, "end": len(served) + 1}]}
+    with pytest.raises(ValidationError) as e:
+        await _call(ANA, "label", item_id="i1", decisions=[past])
+    assert e.value.extra["lines"] == [
+        f"gold d1: characters 0-{len(served) + 1} are outside the item"
+    ]
+    for who, at in ((ANA, 0), (BO, served.rindex("Ana"))):
+        owner = {"start": at, "end": at + 3}
+        decision = {"ref": "d1", "support": [{"start": 0, "end": len(served)}], "owner": owner}
+        out = await _call(who, "label", item_id="i1", decisions=[decision])
+    assert _states(out) == {"i1": "agreed"}
+
+
+async def test_a_name_in_a_turn_is_read_at_the_turn_maps_offsets(world: World) -> None:
+    """Two chats store one text: a hidden comment in Ana's turn, which names Ana, comes
+    before Bo's turn. The turn map's offsets index the stored text, so a name is read
+    there, with the comment read as blanks. In i1 Ana marks the owner at the first "Ana"
+    of Bo's turn and Bo at the second: they agree. In i2 Ana marks the one in the comment,
+    which names no one, and Bo the first of Bo's turn: they disagree."""
+    stored = "Ana: see <!-- Ana --> plan\nBo: Ana owns it. Ana ships."
+    comment = "<!-- Ana -->"
+    start = stored.index(comment)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(comment), "markup_comment", "", start, start + len(comment)
+    )
+    world.add(_item_row("i1", origin="chat"), _item_row("i2", "i1", origin="chat"))
+    for item in ("i1", "i2"):
+        world.maps[(NS, f"doc://{item}", 3)] = _turn_map(
+            _turn(1, "Ana", 0, 26), _turn(2, "Bo", 27, 54)
+        )
+        world.texts[(NS, f"doc://{item}")] = stored
+        world.hidden[(NS, f"doc://{item}")] = hidden_text.spans_json([span], checked=True)
+    for who in (ANA, BO):
+        await _call(who, "claim")
+    marks = {"i1": ((ANA, 2, 4), (BO, 2, 17)), "i2": ((ANA, 1, start + 5), (BO, 2, 4))}
+    for item, owners in marks.items():
+        for who, turn, at in owners:
+            owner = {"turn": turn, "start": at, "end": at + 3}
+            decision = {"ref": "d1", "support": [{"turn": 2}], "owner": owner}
+            await _call(who, "label", item_id=item, decisions=[decision])
+    assert _states(await _call(ANA, "list")) == {"i1": "agreed", "i2": "needs_adjudication"}
+
+
 async def test_an_adjudication_needs_two_labels_that_disagree(linked: World) -> None:
     await _call(BO, "claim")
     await _call(ANA, "label", item_id="s1", decisions=[_decision()])
@@ -1521,6 +1684,8 @@ async def test_a_sampled_decisions_review_reads_from_its_standing_records(
     monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
     monkeypatch.setattr(decision_sample.decision_reviews, "records_of", records_of)
     refs = [(stored[m], m) for m in ids]
-    out = await decision_sample.review_outcomes(ORG, refs)
-    assert out == {(stored[m], m): outcome for m, outcome in ids.items()}
+    out = await decision_sample.reviews(ORG, refs)
+    assert {ref: r.outcome for ref, r in out.items()} == {
+        (stored[m], m): outcome for m, outcome in ids.items()
+    }
     assert read == [refs], "one read of the records, whichever namespace stores each"

@@ -42,6 +42,8 @@ CALL_HINT_OPS = mentor_rules.CALL_HINT_OPS
 # dashboard's own traffic. A brief about them describes the UI's polling.
 ANONYMOUS_AGENTS = frozenset({"", "-", "*", "loom-ui"})
 TOP_WRITERS_LIMIT = 8
+# The `skipped` entry of a brief told from no read of the agent.
+PROFILE_UNAVAILABLE = "profile: unavailable"
 
 
 def _caller_agent(inp: MentorBriefInput) -> str:
@@ -336,7 +338,7 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
             usage_evidence=ladder.rungs,
             ledger_from=ladder.ledger_from,
             ledger_retention_days=ladder.retention_days,
-            skipped=["profile: unavailable", *ladder.skipped],
+            skipped=[PROFILE_UNAVAILABLE, *ladder.skipped],
             healthy=True,
         )
     named = await _named_keys(profile, scope)
@@ -383,11 +385,13 @@ def _defaulted_note(out: MentorBriefOutput) -> str:
 
 def render_table(out: MentorBriefOutput) -> str:
     """The CLI's view: usage, planes, hints, adoption, the usage evidence ladder."""
+    read = "-" if PROFILE_UNAVAILABLE in out.skipped else f"{out.computed_at:%Y-%m-%dT%H:%M}Z"
     lines = [
         f"mentor.brief {out.org}/{out.namespace} agent={out.agent}"
         f"{_defaulted_note(out)} "
         f"window={out.window_seconds // 86400}d "
-        f"sessions={out.sessions} healthy={'yes' if out.healthy else 'no'}",
+        f"sessions={out.sessions} healthy={'yes' if out.healthy else 'no'} "
+        f"read={read}",
         "",
         "plane            calls  available  when",
     ]

@@ -76,12 +76,23 @@ describe("ExportDialog", () => {
   });
 
   it("words one term, one hidden ref and the terms this server cannot read", () => {
-    expect(exportedWords({ terms: 1, partial: { code_refs_hidden: 1, unreadable: ["relation_verb/owns"] } })).toBe(
+    const one = { document: DOCUMENT, terms: 1, partial: { code_refs_hidden: 1, unreadable: ["relation_verb/owns"] } };
+    expect(exportedWords(one)).toBe(
       "Exported 1 term. 1 code ref in a repository you cannot read was left out. " +
         "1 term this server cannot read was left out (relation_verb/owns).",
     );
-    expect(exportedWords({ terms: 2, partial: { code_refs_hidden: 0, unreadable: ["a/x", "b/y"] } })).toBe(
-      "Exported 2 terms. 2 terms this server cannot read were left out (a/x, b/y).",
+    const two = { document: DOCUMENT, terms: 2, partial: { code_refs_hidden: 0, unreadable: ["a/x", "b/y"] } };
+    expect(exportedWords(two)).toBe("Exported 2 terms. 2 terms this server cannot read were left out (a/x, b/y).");
+  });
+
+  it("says a file past the 2 MiB a plan reads applies in parts, counting UTF-8 bytes", () => {
+    const partial = { code_refs_hidden: 0, unreadable: [] };
+    // at the bound in bytes, one character short of it: é takes two bytes
+    const at = DOCUMENT + "#".repeat(2 * 1024 * 1024 - DOCUMENT.length - 2) + "é";
+    expect(exportedWords({ document: at, terms: 40, partial })).toBe("Exported 40 terms.");
+    // one byte past the bound never reads as the bound
+    expect(exportedWords({ document: `${at}#`, terms: 40, partial })).toBe(
+      "Exported 40 terms. The file is 2.1 MiB, past the 2 MiB a plan reads: apply it in parts.",
     );
   });
 

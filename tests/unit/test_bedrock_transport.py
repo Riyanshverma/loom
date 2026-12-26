@@ -201,7 +201,12 @@ async def test_retryable_failure_signs_each_attempt(monkeypatch):
     sign = Mock(return_value=("https://bedrock.example/model/m/converse", b"{}", {}))
     monkeypatch.setattr(bedrock, "get_model_client", lambda: client)
     monkeypatch.setattr(bedrock, "_signed", sign)
-    note = Mock()
+    sends = []
+
+    async def send(request):
+        sends.append(request)
+        return await request
+
     async with client:
         result = await bedrock.call(
             "converse",
@@ -210,10 +215,10 @@ async def test_retryable_failure_signs_each_attempt(monkeypatch):
             request_timeout_s=1,
             total_s=60,
             upstream="bedrock",
-            on_attempt=note,
+            send=send,
         )
     assert result == {"ok": True}
-    assert sign.call_count == note.call_count == 2
+    assert sign.call_count == len(sends) == 2
     assert [call.args[3] for call in sign.call_args_list] == ["us-west-2", "us-west-2"]
 
 

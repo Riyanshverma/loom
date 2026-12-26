@@ -698,8 +698,13 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # a mirrored copy under its namespace's field classes, the item derivation's catch-up that
 # leaves a mirror's copies to their sources' laps, the write labels that refuse a write
 # made from a mirror's items and a label on a source's upload into a mirror, the audience
-# label that serves a mirror's items as read through their own access lists, and the
-# helpers themselves. Any other module that reads a name's form reads both forms.
+# label that serves a mirror's items as read through their own access lists, the person
+# erasure's per-item rows, which a mirror stores or a copy behind a mirror line is a
+# source of, and its export, which serves no row a mirror stores, the vector copy that
+# leaves a mirror's chunks the vectors its per-item read ranks, the evidence check that
+# reads a mirrored copy's turns as private work, the read notes and run records that keep
+# a mirrored document as a served item and a mirror read with its run, and the helpers
+# themselves. Any other module that reads a name's form reads both forms.
 _MIRROR_ONLY = {
     # a document is labelled by the namespace that stores it; a code store holds code
     # chunks and no document, so no label is asked for one
@@ -707,10 +712,24 @@ _MIRROR_ONLY = {
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
+    # an export serves no derived row or decision stored in a mirror, whose access lists it
+    # does not check; one stored elsewhere is served only from a namespace the export
+    # authorized or the gate's admin check admits, and neither admits a code store
+    "server/erasure/app/person_export.py",
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",
     "server/erasure/app/saga_steps.py",
+    # a derived row's sources are the person's listed items or their copies behind a mirror
+    # line, and a row stored in a mirror is per-item by its mirror alone, whatever its
+    # label or its record carries
+    "server/erasure/app/speaker_derived.py",
+    # a person erasure's per-item rule: a row stored in a mirror has its mirror for its one
+    # item, and a copy behind a mirror line among a row's sources is an item of the row; a
+    # code store holds code chunks and no document or memory, so no derived row or source
+    # of one is stored there
+    "server/erasure/domain/per_item_rows.py",
     "server/erasure/domain/scopes.py",  # a speaker scope's mirror choices name a mirror each
+    "server/erasure/store/outside_rows.py",  # a row left in a mirror is per-item whatever its flag, so no preview lists or counts it
     "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
     "server/insights/app/reads.py",  # a private receipt names a mirror `mirror`, any other name `private`
     "server/insights/app/security_canary.py",  # the canary's probe that a fresh mirror name is refused
@@ -733,13 +752,19 @@ _MIRROR_ONLY = {
     "server/knowledge/app/source_worker_turns.py",
     "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
     "server/knowledge/domain/legal_holds.py",
+    # a mirror's document chunks keep their vectors, which its per-item read ranks; a code
+    # store holds no document chunk
+    "server/knowledge/domain/vector_copy.py",
     "server/knowledge/store/documents.py",  # an access list is stored only in a mirror
     "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
+    "server/memory/app/decision_evidence.py",  # a mirrored copy's turns are read as private work, with sequential consistency
     "server/memory/app/labels.py",  # a write made from a mirror's items is refused: each item has its own readers, which no label holds
+    "server/memory/app/read_receipts.py",  # a mirrored document a read holds is noted as a served item, by its mirror and address
+    "server/memory/app/run_reads.py",  # a run's read of a mirror is kept with the run that read it, for a write label's item evidence
     "server/observability/events.py",  # `write_private_event`
     "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror
 }

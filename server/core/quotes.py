@@ -4,8 +4,16 @@ which text a quote is checked against."""
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
+from typing import Final
+
+# A citation's quote verifies only at this folded length: long enough to say something,
+# short enough to be a passage rather than a copy.
+QUOTE_MIN_CHARS: Final = 20
+# not a setting: the prompt, the correction message and the docs state it
+QUOTE_MAX_CHARS: Final = 600
 
 # An HTML tag, a run of Markdown emphasis, heading, quote or table marks, or a Markdown
 # link, whose label (group 1) is kept.
@@ -26,4 +34,31 @@ def quote_in(quote: str, text: str) -> bool:
     return bool(folded) and folded in fold(text)
 
 
-__all__ = ["fold", "quote_in"]
+def unescaped(quote: str) -> str:
+    r"""The text `quote` encodes when it reads as the body of a JSON string, where a line
+    break is `\n` and a backslash `\\`; any other quote, one with a backslash no JSON
+    escape starts, as written."""
+    try:
+        text: str = json.loads(f'"{quote}"', strict=False)
+    except ValueError:
+        return quote
+    return text
+
+
+def quote_forms(quote: str) -> set[str]:
+    """`quote` folded as written and as the text it encodes (`unescaped`), each kept when it
+    is QUOTE_MIN_CHARS to QUOTE_MAX_CHARS long; empty when neither is. A model reads most
+    tool results as JSON and a search result's text as it is, so it may copy a quote from
+    either."""
+    forms = {fold(quote), fold(unescaped(quote))}
+    return {f for f in forms if QUOTE_MIN_CHARS <= len(f) <= QUOTE_MAX_CHARS}
+
+
+__all__ = [
+    "QUOTE_MAX_CHARS",
+    "QUOTE_MIN_CHARS",
+    "fold",
+    "quote_forms",
+    "quote_in",
+    "unescaped",
+]

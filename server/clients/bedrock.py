@@ -7,7 +7,7 @@ import json
 import math
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from functools import lru_cache
 from typing import Any, NamedTuple
 from urllib.parse import quote
@@ -198,8 +198,10 @@ async def call(
     request_timeout_s: float,
     total_s: float,
     upstream: str,
-    on_attempt: Callable[[], None] | None = None,
+    send: Callable[[Awaitable[_Reply]], Awaitable[_Reply]] | None = None,
 ) -> dict[str, Any]:
+    """The operation's reply after the retries. `send` awaits each signed request (a
+    model call's `ProviderCall.send`, which gives each request its own span)."""
     if settings.gateway_required():
         raise GatewayRequiredError(
             "Native Bedrock cannot bypass the required inference gateway; "
@@ -219,9 +221,8 @@ async def call(
                     customer.headers(who),
                     settings.bedrock_region,
                 )
-                if on_attempt is not None:
-                    on_attempt()
-                reply = await _post(url, body, headers, request_timeout_s)
+                request = _post(url, body, headers, request_timeout_s)
+                reply = await (send(request) if send is not None else request)
                 if operation == "invoke_model":
                     return {"body": reply.data, "ResponseMetadata": {"HTTPHeaders": reply.headers}}
                 return reply.data

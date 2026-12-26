@@ -73,6 +73,7 @@ from server.core.schema import (
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
+    migration_number,
     sorted_migrations,
     split_statements,
     through_target,
@@ -326,7 +327,10 @@ def _recorded_by(ch: Client, filename: str) -> str | None:
     return str(rows[0][0]) if rows else None
 
 
-def _record(ch: Client, filename: str, checksum: str) -> None:
+def _record(ch: Client, filename: str, checksum: str, *, aim: int | None = None) -> None:
+    """Record `filename` in the ledger. `aim`, given for the first file of a run that found
+    the ledger empty, is the last migration that run applies, and the row carries it
+    (`upgrade_floor.new_deployment`)."""
     # The belt under the lease: re-read the ledger for this filename first. Two appliers
     # that both ran the file (the lease table absent) write one row, not two.
     try:
@@ -341,7 +345,14 @@ def _record(ch: Client, filename: str, checksum: str) -> None:
     # the schema exactly, which it doesn't (no applied_at in our payload).
     ch.insert(
         "loom._migrations",
-        [[filename, checksum, socket.gethostname()[:128]]],
+        [
+            [
+                filename,
+                checksum,
+                socket.gethostname()[:128]
+                + ("" if aim is None else upgrade_floor.new_deployment(aim)),
+            ]
+        ],
         column_names=["filename", "checksum", "applied_by"],
     )
 
@@ -942,10 +953,12 @@ def _apply_pending(
     replicated: bool = False,
     baselined: frozenset[str] = frozenset(),
     renamed: frozenset[str] = frozenset(),
+    aim: int | None = None,
 ) -> int:
     """Apply `to_apply` in order, recording each; 1 on the first failure. A
     file in `baselined` or `renamed` (its text already ran under an older
-    name) is recorded without running."""
+    name) is recorded without running. On a run that found the ledger empty,
+    `aim` is its last migration, which the first file's row carries."""
     from server.core import pg
     from server.core.schema.vector_codec_ddl import creates_coded_table
 
@@ -972,7 +985,7 @@ def _apply_pending(
         )
 
     def record(f: Path) -> None:
-        _record(ch, f.name, _checksum(f.read_text()))
+        _record(ch, f.name, _checksum(f.read_text()), aim=aim if f is to_apply[0] else None)
 
     def apply(f: Path) -> None:
         if precheck := PRECHECKS.get(_unnumbered(f.name)):
@@ -1037,17 +1050,21 @@ def _migration_uses_replicated_mergetree(ch: Client) -> bool:
     return replicated
 
 
+def _lease_wait_refusal(lease: Lease) -> str:
+    """Why a run stops when the lease stayed with another process past its wait."""
+    return (
+        f"migration lease still held by another process after {lease.waited_s:.0f} s; "
+        "giving up so the boot retries"
+    )
+
+
 def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> int:
     """The non-dry apply path: take the lease, re-read the ledger under it —
     a sibling container may have applied the same files while this process
     waited — then apply what is still pending and release."""
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
-        print(
-            f"  ✗ migration lease still held by another process after "
-            f"{lease.waited_s:.0f} s; giving up so the boot retries",
-            file=sys.stderr,
-        )
+        print(f"  ✗ {_lease_wait_refusal(lease)}", file=sys.stderr)
         lease.release()
         return 1
     try:
@@ -1082,6 +1099,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             replicated=replicated,
             baselined=frozenset(report.baselined),
             renamed=frozenset(new for _old, new in report.renamed),
+            aim=None if applied else migration_number(to_apply[-1].name),
         )
         if rc == 0:
             # Migration statements use the same CH client whose schema guard
@@ -1105,11 +1123,7 @@ def _views_under_lease(ch: Client, files: list[Path]) -> int:
     lease = _acquire_lease(ch)
     try:
         if lease.outcome == "timeout":
-            print(
-                f"  ✗ migration lease still held by another process after "
-                f"{lease.waited_s:.0f} s; giving up so the boot retries",
-                file=sys.stderr,
-            )
+            print(f"  ✗ {_lease_wait_refusal(lease)}", file=sys.stderr)
             return 1
         return _finish_views(ch, ledger_report(applied_migrations(ch), files))
     finally:
@@ -1176,6 +1190,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _ledger_refused(
+    ch: Client,
     args: argparse.Namespace,
     mig_dir: Path,
     applied: dict[str, str],
@@ -1183,8 +1198,9 @@ def _ledger_refused(
     report: LedgerReport,
 ) -> bool:
     """Print the ledger report on a dry run or a stranded ledger; whether the ledger
-    refuses the run: files it is stranded on, or a deployment older than the release this
-    build upgrades from."""
+    refuses the run: files it is stranded on, a deployment older than the release this
+    build upgrades from, or a floor the run cannot judge under the lock (`_floor_refusal`).
+    """
     if args.dry_run or report.stranded:
         print_ledger_report(report, applied_count=len(applied), file_count=len(files))
     if report.stranded:
@@ -1192,11 +1208,51 @@ def _ledger_refused(
         # database lacks, and recording it would claim their schema.
         return True
     if mig_dir.resolve() == MIGRATIONS_DIR.resolve() and (
-        older := upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
+        older := _floor_refusal(ch, applied, files[0].name, dry=args.dry_run)
     ):
         print(f"  ✗ {older}", file=sys.stderr)
         return True
     return False
+
+
+def _floor_refusal(ch: Client, applied: dict[str, str], first: str, *, dry: bool) -> str | None:
+    """Why the upgrade floor refuses this run, or None. The ledger read before the lease
+    can be one another process is writing: every process of a new deployment boots this
+    step at once, and the one holding the lease records the first files while the others
+    read a ledger that stops below the floor. So a run that applies judges a refusal again
+    on the ledger read under the lease, which it takes only then, once that process has
+    finished; a dry run takes no lease and judges the ledger it read."""
+    older = _ledger_floor_refusal(ch, applied, first)
+    if older is None or dry:
+        return older
+    print(
+        f"  · the ledger stops below migration {upgrade_floor.CLICKHOUSE}: judging it again "
+        "under the migration lock"
+    )
+    try:
+        lease = _acquire_lease(ch)
+    except KeeperRequired as e:
+        return str(e)
+    try:
+        if lease.outcome == "timeout":
+            return _lease_wait_refusal(lease)
+        return _ledger_floor_refusal(ch, applied_migrations(ch), first)
+    finally:
+        lease.release()
+
+
+def _ledger_floor_refusal(ch: Client, applied: dict[str, str], first: str) -> str | None:
+    """The floor's refusal of the ledger `applied`, or None. None too when the row of its
+    first file, `first`, names the aim of the new deployment's run that began it and the
+    ledger stops short of that aim (`upgrade_floor.stopped_short`)."""
+    older = upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
+    if older is None:
+        return None
+    aim = upgrade_floor.marked_aim(_recorded_by(ch, first))
+    if not upgrade_floor.stopped_short(aim, applied):
+        return older
+    print(f"  · the ledger is a new deployment's first run, stopped short of migration {aim}")
+    return None
 
 
 def main(
@@ -1244,7 +1300,7 @@ def main(
         _print_status(files, applied, report)
         return 0 if (report.clean or not args.strict) else 1
 
-    if _ledger_refused(args, mig_dir, applied, files, report):
+    if _ledger_refused(ch, args, mig_dir, applied, files, report):
         return 1
 
     if _plain_install_refused(ch):
@@ -1272,8 +1328,8 @@ def main(
             return rc
         print(f"  dry-run — {len(to_apply)} pending, nothing applied")
         return 0 if (report.clean or not args.strict) else 1
-    # The apply path is serialised across containers by the KeeperMap lock; the file lock in
-    # server/main.py stays the intra-container fast path.
+    # The KeeperMap lock serialises the apply path across every process of the deployment,
+    # the web processes of one container among them.
     try:
         rc = fence(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:

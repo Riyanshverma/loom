@@ -11,7 +11,6 @@ no TTL merge reads.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -111,7 +110,7 @@ _MOVED = (
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_a_part_the_build_moves_in_keeps_the_ttl_it_was_written_under(tmp_path: Path) -> None:
+def test_a_part_the_build_moves_in_keeps_the_ttl_it_was_written_under() -> None:
     """A part keeps the TTL facts it was written with when `REPLACE PARTITION` moves it,
     and a TTL merge selects a part by them: one written into a staging table with no TTL
     would hold an expired row until some other merge. One row is 60 days old, past the
@@ -119,10 +118,22 @@ def test_a_part_the_build_moves_in_keeps_the_ttl_it_was_written_under(tmp_path: 
     alters = _alters(_Settings(retention_memory_embeddings_days=30), [])
     ttl = [alters["loom.memory_vectors"], alters[_STAGING]]
     tables = [ddl("memory_vectors"), ddl("memory_vectors_staging")]
-    run(["SET enable_quantized_codec = 1", *tables, *ttl, _ROW], "SELECT 1", path=tmp_path)
+    codec = "SET enable_quantized_codec = 1"
     scope = {"org": "o", "ns": "n", "model": "m"}
-    (pid,) = run([], repo.PARTITION_IDS_STAGING, scope, path=tmp_path)
-    run([], staging.replace_sql(MEMORY_INDEX), {"pid": pid["partition_id"]}, path=tmp_path)
-
-    (moved,) = run([], _MOVED, path=tmp_path)
+    # Resolve the partition ID in a scratch table. Keep the expiring rows and the
+    # move in one session so no TTL merge can consume the evidence before the read.
+    (pid,) = run([codec, tables[1], _ROW], repo.PARTITION_IDS_STAGING, scope)
+    (moved,) = run(
+        [
+            codec,
+            *tables,
+            *ttl,
+            "SYSTEM STOP TTL MERGES loom.memory_vectors_staging",
+            "SYSTEM STOP TTL MERGES loom.memory_vectors",
+            _ROW,
+            staging.replace_sql(MEMORY_INDEX),
+        ],
+        _MOVED,
+        {"pid": pid["partition_id"]},
+    )
     assert (int(moved["n"]), int(moved["due"])) == (2, 1)

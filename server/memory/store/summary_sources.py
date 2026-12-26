@@ -14,6 +14,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import class_index
 from server.memory.domain.labels import derivable
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.provenance import copied_of
@@ -329,6 +330,7 @@ async def _send_fenced(
         if not admitted:
             return 0
         mark(True)
+        await class_index.write_rows("session_summaries", admitted, ch=ch)
         await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
         mark(False)
     return len(admitted)
@@ -388,6 +390,7 @@ async def _send_delivered(
     # On a replicated ClickHouse the insert commits its unconfirmed markers before it
     # returns, as any direct write does (`unconfirmed.mark_direct`).
     with rmt_carry.under_lease(deadline):
+        await class_index.write_rows("session_summaries", admitted, ch=ch)
         await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
     await pg.execute(_CLOSE_DELIVERY, org, namespace, token)
     return len(admitted)

@@ -201,6 +201,20 @@ without it. `machine_authored: true` marks text a program wrote: a host that quo
 so. Reads outside search, such as `memory.get_by_id` and the list ops, carry no label per
 item, so a bot posts from search results.
 
+Then, before posting a reply the host drafted itself, it checks the text with
+`content.screen`, naming the destination. The screen finds email addresses, phone numbers,
+payment card numbers and the terms the org's admins keep out of shared conversations
+([outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)). It
+answers `pass` (post the text), `redact` (post `redacted`, where each span reads
+`[removed: <kind>]`) or `block` (post nothing). A 503 `screen_unavailable` means the
+screen could not run: post nothing, and retry after `retry_after_s`.
+
+```python
+check = await reader.call("content.screen", {"text": reply, "destination": "group:support"})
+if check["verdict"] != "block":
+    await post(check["redacted"])
+```
+
 ## A bot before and after the person consents
 
 A bot registered to read as people with their consent reads for a person who has not
@@ -255,6 +269,12 @@ Under an audience that narrows the read, the answer reads no mirrored document, 
 personal collection and no one user's rows, and offers its model no tool the audience's
 gate refuses. Each answer echoes `audience`, `namespaces_read` and
 `namespaces_unread_count` ([answer sets](../architecture/answer-sets.md#audiences)).
+
+With `outbound_screen_enabled`, an answer whose audience reaches past its asker is
+screened before its first byte leaves, and withheld, with `screen_withheld` set, when the
+screen blocks it or cannot run
+([outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)). Such an
+answer needs no `content.screen` call of its own.
 
 `ops.capabilities.assistant_audience` reads `enforced` on a replica that answers under
 an audience. During an upgrade, a replica of the previous release reads `unsupported`

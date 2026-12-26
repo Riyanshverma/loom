@@ -106,12 +106,21 @@ label of the row it replaced. This fails closed: after a rollback both names can
 live version of a key, and when a caller who reads only the version under the namespace
 deletes the key, the hidden shadow version is tombstoned after it with a later stamp, so
 the newest tombstone is the labelled one and only a reader of the label can end that
-item. Only an admitted live head under the namespace's own name is one ClickHouse
-trails.
+item.
 
-Under the Postgres authority `live_revisions` judges each row against the authority's
-head under the namespace's own name, so a memory stored in the shadow reads `missing`
-there even to a reader of its label, and is not read again as trailed.
+Under Postgres the read waits for publication in the namespace and each derived
+shadow the caller can read. A summary drawn from a second namespace can be assigned
+and confirmed by people who have the required role and can read its sources.
+`live_revisions` checks the id, version and redaction state against the live head
+that a read by key would serve. A write that stopped before retiring the other
+copy can leave two live rows. The Postgres check reads both candidates before it
+chooses. On ClickHouse the read selects one row per key in the order used by the
+keyed read. A review or assignment also records the selected row’s label for its
+audit entry, even when that row arrived after the first label check.
+
+When ClickHouse still trails after a second read,
+the queue asks the caller to retry. A deleted target still reads `missing` to
+people who can see its label.
 
 A document is judged the same way, by its address under the namespace and under its
 shadow (`documents.label_split`): the newest row under each name, a deleted one

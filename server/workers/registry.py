@@ -1156,14 +1156,59 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Builds, verifies and drops the memory vector index of each namespace whose
-    # method is `hnsw`; one read of the state table when there is none.
+    # Builds, verifies and drops the memory vector index and the memory chunk index of
+    # each namespace whose method is `hnsw`; two reads of the state table, one for each
+    # index, when there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Builds, verifies and drops the index of each vector class with a shared graph
+    # table, one worker per class, for each namespace whose method for the class is
+    # `hnsw`; one read of the class's state table when there is none. The work a pass
+    # starts stays inside its budget, as the memory index's.
+    _Worker(
+        "code_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_code_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "conversations_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_conversations_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "entities_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_entities_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "tracker_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_tracker_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "other_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_other_pass",
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
@@ -1640,10 +1685,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.store.decision_sources.edge_namespaces",
             "server.memory.store.decision_sources.extractor_namespaces",
             "server.memory.store.decision_reviews.reviewed_orgs",
+            "server.memory.store.records.next_maker_org",
         ),
         (
             "server.memory.app.decision_cascade.sweep_namespace",
             "server.memory.app.decision_review.review_records_leg",
+            "server.memory.app.decision_backfill.maker_leg",
         ),
     ),
     "copy_rule_runs": _picks(
@@ -1825,6 +1872,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "code_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "conversations_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "entities_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "tracker_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "other_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
     "code_embed_recovery": _picks(
         "server.code.workers.embed_recovery._run",
@@ -1927,8 +1979,8 @@ NOT_PICKS: dict[str, str] = {
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
-    "server.memory.store.run_reads_pg.sweep_expired": (
-        "deletes runs' read records past their expiry"
+    "server.memory.store.run_reads_pg._sweep_expired_rows": (
+        "deletes runs' read records and item entries past their expiry"
     ),
     "server.memory.store.summary_sources._OPEN_DELIVERY": (
         "deletes a namespace's digest deliveries past their lease as a send opens its own"
@@ -2061,7 +2113,7 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.identity.store.pg_invites.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
-    "server.memory.store.run_reads_pg.sweep_expired": (
+    "server.memory.store.run_reads_pg._sweep_expired_rows": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.knowledge.store.pg_conversation_states.delete_older": (

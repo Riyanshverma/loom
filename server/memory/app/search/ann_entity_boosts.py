@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import BASES
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
 from server.embedding.bound import bounded_embed
@@ -15,6 +17,8 @@ from server.observability import degradations
 from server.observability.otel import traced
 
 log = logging.getLogger(__name__)
+
+_BASE = BASES["entity_vectors"]
 
 
 async def _ann_entity_boosts(
@@ -63,18 +67,42 @@ async def _ann_entity_boosts(
         # Stage 1 ranks DISTINCT entities by their best distance; stage 2
         # expands the winners to their edges. `max_pairs` bounds the expansion,
         # since a hub entity can carry hundreds of edges.
-        # This deliberately forfeits CH's vector-search index rewrite: the
-        # GROUP BY breaks the required plan shape (see the note in
-        # search_sql.py). That is the right trade here — the table is one row
-        # per entity-edge in one namespace, small enough that no index is
-        # warranted, and correctness of the candidate set matters more than a
-        # rewrite that would never fire on this table anyway.
-        codes = vector_search_settings(
-            limit=max_pairs, table="loom.entity_vectors", column="entity_embedding"
-        )
-        sql = f"""
-            WITH top_ents AS (
-                SELECT entity_text
+        # The GROUP BY forfeits ClickHouse's vector-search rewrite (the plan-shape
+        # note in search_sql.py). With the entities class on `hnsw`, a read of one
+        # namespace ranks only the edges its graph proposes (`class_index.nearest`):
+        # stage 1 over those keys, stage 2 still over every edge of the winners.
+
+        async def edge_rows(
+            keys: list[Any] | None, limit: int, *, codes: bool
+        ) -> list[dict[str, Any]]:
+            keyed = f"AND {_BASE.key_restriction}" if keys is not None else ""
+            fragment = vector_search_settings(
+                limit=max_pairs,
+                table="loom.entity_vectors",
+                column="entity_embedding",
+                quantized=None if codes else False,
+            )
+            sql = f"""
+                WITH top_ents AS (
+                    SELECT entity_text
+                    FROM loom.entity_vectors FINAL
+                    WHERE org = {{org:String}}
+                      AND namespace IN {{namespaces:Array(String)}}
+                      AND agent = {{agent:String}}
+                      AND user_id = {{uid:String}}
+                      AND embedding_dim > 0
+                      AND tombstoned_at IS NULL
+                      {keyed}
+                    GROUP BY entity_text
+                    ORDER BY min(
+                        cosineDistance(entity_embedding, {{q:Array(Float32)}})
+                    ) ASC
+                    LIMIT {int(limit)}
+                )
+                SELECT namespace,
+                       memory_key,
+                       entity_text,
+                       cosineDistance(entity_embedding, {{q:Array(Float32)}}) AS distance
                 FROM loom.entity_vectors FINAL
                 WHERE org = {{org:String}}
                   AND namespace IN {{namespaces:Array(String)}}
@@ -82,27 +110,30 @@ async def _ann_entity_boosts(
                   AND user_id = {{uid:String}}
                   AND embedding_dim > 0
                   AND tombstoned_at IS NULL
-                GROUP BY entity_text
-                ORDER BY min(
-                    cosineDistance(entity_embedding, {{q:Array(Float32)}})
-                ) ASC
-                LIMIT {top_entities}
-            )
-            SELECT namespace,
-                   memory_key,
-                   cosineDistance(entity_embedding, {{q:Array(Float32)}}) AS distance
-            FROM loom.entity_vectors FINAL
-            WHERE org = {{org:String}}
-              AND namespace IN {{namespaces:Array(String)}}
-              AND agent = {{agent:String}}
-              AND user_id = {{uid:String}}
-              AND embedding_dim > 0
-              AND tombstoned_at IS NULL
-              AND entity_text IN (SELECT entity_text FROM top_ents)
-            ORDER BY distance ASC
-            LIMIT {max_pairs}
-            {codes}
-        """
+                  AND entity_text IN (SELECT entity_text FROM top_ents)
+                ORDER BY distance ASC
+                LIMIT {max_pairs}
+                {fragment}
+            """
+            params = {
+                "q": emb,
+                "org": org,
+                "namespaces": list(scoped),
+                "agent": agent,
+                "uid": user_id or "-",
+                **({"ck": keys} if keys is not None else {}),
+            }
+            rows: list[dict[str, Any]] = await ch.query_all(sql, params=params)
+            return rows
+
+        def entities(rows: list[dict[str, Any]]) -> int:
+            # A page's rows are edges, and `top_entities` counts entities.
+            return len({r.get("entity_text") for r in rows})
+
+        def enough(rows: list[dict[str, Any]]) -> bool:
+            # A page is whole once it holds `top_entities` entities or `max_pairs` edges.
+            return len(rows) >= max_pairs or entities(rows) >= top_entities
+
         # The boost runs as a task beside the vector legs, so it is charged to no `stage_ms`
         # stage; this span is the only place its wall is attributable.
         try:
@@ -113,16 +144,21 @@ async def _ann_entity_boosts(
                 entities=len(query_entities),
                 namespaces=len(scoped),
             ):
-                rows = await ch.query_all(
-                    sql,
-                    params={
-                        "q": emb,
-                        "org": org,
-                        "namespaces": list(scoped),
-                        "agent": agent,
-                        "uid": user_id or "-",
-                    },
-                )
+                if len(scoped) == 1:
+                    rows = await class_index.nearest(
+                        "entity_vectors",
+                        org,
+                        scoped[0],
+                        model=str(embedder.model_name),
+                        vector=emb,
+                        limit=top_entities,
+                        run=edge_rows,
+                        size=entities,
+                        enough=enough,
+                        ch=ch,
+                    )
+                else:
+                    rows = await edge_rows(None, top_entities, codes=True)
         except Exception as e:  # noqa: BLE001 — entity boost is optional; search runs without it
             degradations.partial("memory.search", "entity_boost_dropped", e)
             # The entity's length, not its name: an entity-follow search names one drawn

@@ -756,15 +756,18 @@ async def items_page(
     after: After,
     limit: int,
     *,
-    namespaces: Sequence[str] = (),
+    namespaces: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[Item]:
-    """One page of a saga's or a preview record's items of `kind`, in every namespace or
-    those of `namespaces`, in (namespace, key) order after `after`, read from ClickHouse
-    alone, which every write reaches: what a receipt, a preview or an export lists,
-    writing nothing back."""
+    """One page of a saga's or a preview record's items of `kind`, in every namespace
+    (None) or those of `namespaces`, in (namespace, key) order after `after`, read from
+    ClickHouse alone, which every write reaches: what a receipt, a preview or an export
+    lists, writing nothing back. An empty `namespaces` reads no row and sends no
+    statement."""
+    if namespaces is not None and not namespaces:
+        return []
     client = ch or _default_client()
-    return await _page_ch(org, erasure_id, kind, None, after, limit, client, namespaces)
+    return await _page_ch(org, erasure_id, kind, None, after, limit, client, namespaces or ())
 
 
 async def read_preview(

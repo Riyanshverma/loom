@@ -84,8 +84,8 @@ def _lists(value: object) -> bool:
 
 
 def decided_ms(at: datetime) -> int:
-    """A decision's time as a `decisions` position by entity holds it: epoch
-    milliseconds."""
+    """A decision's time in epoch milliseconds, as a `decisions` cursor position by
+    entity stores it."""
     return round(as_aware_utc(at).timestamp() * 1000)
 
 

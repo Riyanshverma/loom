@@ -113,6 +113,28 @@ def test_a_store_older_than_the_release_before_is_refused_with_that_release() ->
     assert f"Upgrade it to {upgrade_floor.UPGRADES_FROM} first" in text
 
 
+def test_a_new_deployment_s_mark_counts_until_its_ledger_reaches_the_run_s_aim() -> None:
+    assert upgrade_floor.marked_aim("builder" + upgrade_floor.new_deployment(417)) == 417
+    assert upgrade_floor.marked_aim("builder") is None  # a 1.4 build's row
+    assert upgrade_floor.marked_aim("") is None  # an older build's default
+    assert upgrade_floor.marked_aim(None) is None  # no first row
+    assert upgrade_floor.marked_aim("builder (new deployment)") is None
+    assert upgrade_floor.stopped_short(417, ["001_a.sql", "050_b.sql"])
+    # at its aim the store may serve: a release later than the floor's line judges it
+    assert not upgrade_floor.stopped_short(417, ["001_a.sql", "417_c.sql"])
+    # `loom migrate --target 50`, as a restore runs before it loads a backup
+    assert not upgrade_floor.stopped_short(50, ["001_a.sql", "050_b.sql"])
+    assert not upgrade_floor.stopped_short(None, ["001_a.sql"])  # unmarked
+
+
+def test_a_new_deployment_s_first_postgres_file_is_an_ordinary_one() -> None:
+    """`pg_migrate._begin` runs it in a transaction with its marked row."""
+    from server.core.schema import pg_online_index
+
+    first = migration_files()[0]
+    assert pg_online_index.declared(first.read_text()) is None
+
+
 def test_the_release_before_names_migrations_this_build_carries() -> None:
     """Each floor is the newest file that release shipped, so this build holds it."""
     for directory, floor in (
@@ -270,6 +292,8 @@ def test_loom_migrate_refuses_a_clickhouse_older_than_the_release_before(
     old = {n: "" for n in REPO if (migration_number(n) or 0) < floor}
     monkeypatch.setattr(migrate, "client", lambda: object())
     monkeypatch.setattr(migrate, "applied_migrations", lambda ch: old)
+    # the first file's row as a build older than 1.4 wrote it: no new-deployment mark
+    monkeypatch.setattr(migrate, "_recorded_by", lambda ch, name: "builder")
     assert migrate.main(["--dry-run"], check_server=False) == 1
     assert f"older than Loom {upgrade_floor.UPGRADES_FROM}" in capsys.readouterr().err
 
@@ -281,14 +305,25 @@ async def test_the_postgres_migrations_refuse_a_ledger_older_than_the_release_be
     old = [f for f in files if (migration_number(f.name) or 0) < upgrade_floor.POSTGRES]
 
     class Conn:
-        def __init__(self, held: list[Any]) -> None:
-            self.held = held
+        def __init__(self, held: list[Any], aim: int | None = None) -> None:
+            self.held, self.aim = held, aim
 
         async def fetch(self, sql: str) -> list[dict[str, str]]:
             return [{"filename": f.name, "checksum": pg_migrate.checksum(f)} for f in self.held]
 
+        async def fetchval(self, sql: str, first: str) -> str | None:
+            # the first file's `new_deployment_aim`, as `to_jsonb` reads it
+            assert first == files[0].name
+            return None if self.aim is None else str(self.aim)
+
+    # a ledger an older build wrote: no aim
     with pytest.raises(SystemExit, match=f"older than Loom {upgrade_floor.UPGRADES_FROM}"):
         await pg_migrate._applied(Conn(old), "loom", files)
+    # a new deployment's first run, stopped short of its aim, and one that reached it
+    newest = migration_number(files[-1].name)
+    assert len(await pg_migrate._applied(Conn(old, aim=newest), "loom", files)) == len(old)
+    with pytest.raises(SystemExit, match="older than Loom"):
+        await pg_migrate._applied(Conn(old, aim=migration_number(old[-1].name)), "loom", files)
     assert len(await pg_migrate._applied(Conn(files), "loom", files)) == len(files)
     # A new Postgres, and another database's ledger (the router's), are not upgrades.
     assert await pg_migrate._applied(Conn([]), "loom", files) == {}

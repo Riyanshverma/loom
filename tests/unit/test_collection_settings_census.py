@@ -29,6 +29,7 @@ from server.identity.api.models_collections import CollectionSettingsSetInput, _
 from server.identity.api.models_labels import LABEL_FIELDS
 from server.knowledge.domain.attribution_optout import MAX_CHANGES
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
+from server.memory.domain.decision_categories import CATEGORIES_MAX, DEFAULT_CATEGORIES
 
 # input field -> the path `namespace.get` and the `collection.list` item read it back by
 SHARED_FIELDS: dict[str, str] = {
@@ -39,6 +40,7 @@ SHARED_FIELDS: dict[str, str] = {
     "attribution_opt_out_remove": "attribution_opt_out",
     "facet_person_grouping": "facet_person_grouping",
     "assistant_default_namespaces": "assistant_default_namespaces",
+    "decision_categories": "decision_categories",
     # read back at the top level too, and set by its own row
     "label_person_writes": "label_person_writes",
     **{f: f"label_settings.{f}" for f in LABEL_FIELDS if f != "label_person_writes"},
@@ -196,3 +198,13 @@ def test_the_replacement_limit_matches_the_server() -> None:
     """The dialog's hint names the most replacements the server takes."""
     [limit] = re.findall(r"\bMAX_PREFERRED_NAMESPACES = (\d+);", FIELDS_TS.read_text())
     assert int(limit) == PREFERRED_MAX
+
+
+def test_the_category_limit_and_defaults_match_the_server() -> None:
+    """The dialog names the defaults an empty list reads as, and refuses no list the server
+    takes: both are the server's."""
+    text = FIELDS_TS.read_text()
+    [limit] = re.findall(r"\bMAX_DECISION_CATEGORIES = (\d+);", text)
+    assert int(limit) == CATEGORIES_MAX
+    [listed] = re.findall(r"\bDEFAULT_DECISION_CATEGORIES: [^=]*= \[(.*?)\];", text, re.S)
+    assert tuple(re.findall(r'"([^"]+)"', listed)) == DEFAULT_CATEGORIES

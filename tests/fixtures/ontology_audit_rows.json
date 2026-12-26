@@ -1,6 +1,199 @@
 {
-  "_about": "Ontology audit rows in the subject shapes their writers emit (namespace_ontology.register_audit_subject, namespace_ontology_confirm.confirm_audit_subject, ontology_inherited.set_inherited_audit_subject), newest first, each with the sentence the dashboard (frontend/src/views/admin/ontologyAudit.ts) and `loom audit term` (sdk/python/loom/cli_audit_terms.py) word it with. tests/unit/test_ontology_audit_fixtures.py holds the key sets to the writers'; a row with `older_build` is in the shape a build before the `rejected`, `written`, layer-state, decision-relation and `parent_type` keys wrote.",
+  "_about": "Ontology audit rows in the subject shapes their writers emit (namespace_ontology.register_audit_subject, namespace_ontology_confirm.confirm_audit_subject, ontology_inherited.set_inherited_audit_subject, ontology_plan_apply.term_audit_subject and apply_audit_subject), newest first, each with the sentence the dashboard (frontend/src/views/admin/ontologyAudit.ts) and `loom audit term` (sdk/python/loom/cli_audit_terms.py) word it with. tests/unit/test_ontology_audit_fixtures.py holds the key sets to the writers'; a row with `older_build` is in the shape a build before the `rejected`, `written`, layer-state, decision-relation and `parent_type` keys wrote.",
   "rows": [
+    {
+      "case": "an apply that accepted listed terms, keeping their source",
+      "ts": "2026-12-23T11:00:01Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "human:ann@acme.com",
+      "namespace": "billing",
+      "subject": {
+        "kind": "-",
+        "name": "-",
+        "action": "apply",
+        "written": 2,
+        "skipped": 0,
+        "accepted": 2,
+        "totals": {
+          "change": 2,
+          "untouched": 9
+        },
+        "layer": "namespace",
+        "source_class": "",
+        "commit": "",
+        "starter": ""
+      },
+      "sentence": "Accepted 2 terms"
+    },
+    {
+      "case": "a term an in-memory apply accepted, keeping its source",
+      "ts": "2026-12-23T11:00:00Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "human:ann@acme.com",
+      "namespace": "billing",
+      "subject": {
+        "kind": "entity_type",
+        "name": "incident",
+        "action": "change",
+        "status_before": "pending",
+        "status_after": "accepted",
+        "layer": "namespace",
+        "source_class": "",
+        "commit": "",
+        "starter": ""
+      },
+      "sentence": "Accepted incident (entity type)"
+    },
+    {
+      "case": "a seed relation a file hid",
+      "ts": "2026-12-23T09:00:00Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "ci:ontology",
+      "namespace": "billing",
+      "subject": {
+        "kind": "relation_verb",
+        "name": "blocks",
+        "action": "hide",
+        "status_before": "accepted",
+        "status_after": "tombstoned",
+        "layer": "namespace",
+        "source_class": "file",
+        "commit": "3f2a1c9e4b7d0a11",
+        "starter": ""
+      },
+      "sentence": "Hid blocks from a file at 3f2a1c9e4b7d"
+    },
+    {
+      "case": "a term a file changed, at its commit",
+      "ts": "2026-12-23T09:00:00Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "ci:ontology",
+      "namespace": "billing",
+      "subject": {
+        "kind": "entity_type",
+        "name": "customer",
+        "action": "change",
+        "status_before": "accepted",
+        "status_after": "accepted",
+        "layer": "namespace",
+        "source_class": "file",
+        "commit": "3f2a1c9e4b7d0a11",
+        "starter": ""
+      },
+      "sentence": "Changed customer (entity type) from a file at 3f2a1c9e4b7d"
+    },
+    {
+      "case": "a term a file sent with no commit added",
+      "ts": "2026-12-23T09:00:00Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "ci:ontology",
+      "namespace": "billing",
+      "subject": {
+        "kind": "entity_type",
+        "name": "invoice",
+        "action": "add",
+        "status_before": "",
+        "status_after": "accepted",
+        "layer": "namespace",
+        "source_class": "file",
+        "commit": "",
+        "starter": ""
+      },
+      "sentence": "Added invoice (entity type) from a file"
+    },
+    {
+      "case": "an apply's summary row, from a file",
+      "ts": "2026-12-23T09:00:01Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "ci:ontology",
+      "namespace": "billing",
+      "subject": {
+        "kind": "-",
+        "name": "-",
+        "action": "apply",
+        "written": 6,
+        "skipped": 0,
+        "accepted": 0,
+        "totals": {
+          "add": 2,
+          "change": 4,
+          "same": 31
+        },
+        "layer": "namespace",
+        "source_class": "file",
+        "commit": "3f2a1c9e4b7d0a11",
+        "starter": ""
+      },
+      "sentence": "Applied a file: 6 terms written"
+    },
+    {
+      "case": "a term a starter added",
+      "ts": "2026-12-23T10:00:00Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "human:ann@acme.com",
+      "namespace": "billing",
+      "subject": {
+        "kind": "entity_type",
+        "name": "incident",
+        "action": "add",
+        "status_before": "",
+        "status_after": "pending",
+        "layer": "namespace",
+        "source_class": "starter",
+        "commit": "",
+        "starter": "engineering@1"
+      },
+      "sentence": "Added incident (entity type) from starter engineering@1"
+    },
+    {
+      "case": "an apply's summary row, from a starter",
+      "ts": "2026-12-23T10:00:01Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "human:ann@acme.com",
+      "namespace": "billing",
+      "subject": {
+        "kind": "-",
+        "name": "-",
+        "action": "apply",
+        "written": 11,
+        "skipped": 0,
+        "accepted": 0,
+        "totals": {
+          "add": 11,
+          "kept": 2,
+          "untouched": 2
+        },
+        "layer": "namespace",
+        "source_class": "starter",
+        "commit": "",
+        "starter": "engineering@1"
+      },
+      "sentence": "Added starter engineering@1: 11 terms written"
+    },
+    {
+      "case": "a bulk Accept of a starter's pending terms, keeping their source",
+      "ts": "2026-12-23T10:30:01Z",
+      "event_type": "namespace.apply_ontology",
+      "actor": "human:ann@acme.com",
+      "namespace": "billing",
+      "subject": {
+        "kind": "-",
+        "name": "-",
+        "action": "apply",
+        "written": 11,
+        "skipped": 0,
+        "accepted": 11,
+        "totals": {
+          "change": 11,
+          "untouched": 4
+        },
+        "layer": "namespace",
+        "source_class": "",
+        "commit": "",
+        "starter": "customer@1"
+      },
+      "sentence": "Accepted 11 terms from customer@1"
+    },
     {
       "case": "a hide of a hidden seed relation, which wrote nothing",
       "ts": "2026-12-22T10:07:00Z",

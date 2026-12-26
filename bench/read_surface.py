@@ -151,7 +151,7 @@ from bench.trace_decompose import (
 )
 from server.core.ch_names import SCHEMA, physical, qualify
 from server.core.naming import DECLARED_ID
-from server.knowledge.domain.addresses import canonical
+from server.knowledge.domain import addresses
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
 from server.observability.judge_trust import TrustThresholds, parse_thresholds, thresholds_from
 
@@ -362,14 +362,14 @@ def _item(raw: Any, n: int) -> Item:
     gold = raw.get("gold")
     if gold is not None:
         _check_gold(item_id, gold)
-    path = _link_path(item_id, raw.get("link_path", []))
+    link_path = _link_path(item_id, raw.get("link_path", []))
     if raw["stratum"] == LINKED_STRATUM:
-        _check_linked(item_id, hops, path, gold)
-    elif path:
+        _check_linked(item_id, hops, link_path, gold)
+    elif link_path:
         raise PlanInputError(f"items: {item_id}: only {LINKED_STRATUM} items have a link_path")
     cluster = raw.get("cluster") or ""
     return Item(
-        item_id, raw["cohort"], raw["stratum"], raw["question"], str(cluster), hops, gold, path
+        item_id, raw["cohort"], raw["stratum"], raw["question"], str(cluster), hops, gold, link_path
     )
 
 
@@ -392,12 +392,12 @@ def _link_path(item_id: str, raw: Any) -> tuple[LinkStep, ...]:
 
 
 def _check_linked(
-    item_id: str, hops: int, path: Sequence[LinkStep], gold: Mapping[str, Any] | None
+    item_id: str, hops: int, link_path: Sequence[LinkStep], gold: Mapping[str, Any] | None
 ) -> None:
     """A linked multi-hop item walks 2 to MULTI_HOP_MAX links, as many as its hops, each
     starting where the one before ended, and it has a gold record whose evidence holds the
     item the last one reaches. Addresses compare in canonical form."""
-    if not 2 <= hops <= MULTI_HOP_MAX or len(path) != hops:
+    if not 2 <= hops <= MULTI_HOP_MAX or len(link_path) != hops:
         raise PlanInputError(
             f"items: {item_id}: stratum {LINKED_STRATUM} needs hops 2 to {MULTI_HOP_MAX} and "
             "a link_path of that many steps"
@@ -407,7 +407,7 @@ def _check_linked(
             _address(item_id, step.source, f"link_path step {i} source"),
             _address(item_id, step.target, f"link_path step {i} target"),
         )
-        for i, step in enumerate(path)
+        for i, step in enumerate(link_path)
     ]
     for i, ((_, end), (start, _)) in enumerate(pairwise(ends), 1):
         if start != end:
@@ -430,7 +430,7 @@ def _check_linked(
 def _address(item_id: str, address: str, where: str) -> str:
     """`address` in canonical form; a refusal names where it sits, never the address."""
     try:
-        return canonical(address)
+        return addresses.canonical(address)
     except ValueError as e:
         raise PlanInputError(f"items: {item_id}: {where} is not an item address") from e
 

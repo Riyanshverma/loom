@@ -42,9 +42,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, Required, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, Required, TypedDict, cast, get_args
 
-from loom.errors import _NEVER_RETRIED, LoomError, NotAppliedError, _set_sdk_class
+from loom.errors import (
+    _NEVER_RETRIED,
+    ErrorCategory,
+    LoomError,
+    NotAppliedError,
+    _set_sdk_class,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -132,13 +138,41 @@ class PushResult:
     refused: dict[str, int] = field(default_factory=dict)
 
 
+# The SDK's own class, `(category, retryable)`, of a push error with no wait, by its code.
+# A wait above 0 is a dependency to wait out, and a code not listed has the category of a
+# code the SDK never resends, else `internal`, and is not retryable (`_push_class`). The
+# class the server gave a failed entry wins over all of it, but for a lost claim
+# (`PushSession._failed`).
+_OWN_CLASS: Mapping[str, tuple[ErrorCategory, bool]] = {
+    "EMPTY_LISTING": ("input", False),  # the caller named no document
+    "PUSH_TURN_EXPIRED": ("input", False),  # the session has to be split
+    "PUSH_NOT_DUE": ("configuration", False),  # the source waits for a person
+    # Their messages say to run the session again, which finds the answered documents
+    # stored.
+    "CLAIM_LOST": ("dependency", True),
+    "PUSH_FAILED": ("dependency", True),
+}
+
+
+def _push_class(code: str, retry_after_s: float) -> tuple[ErrorCategory, bool]:
+    """The SDK's own class of a push error: by the wait, then the code (`_OWN_CLASS`)."""
+    if retry_after_s > 0:
+        return "dependency", True
+    return _OWN_CLASS.get(code) or (_NEVER_RETRIED.get(code, "internal"), False)
+
+
 class PushError(LoomError):
     """A push turn that cannot go on. `code` names why (the server's code, such as
     `CLAIM_LOST` or `PROVIDER_UNAVAILABLE`); `retry_after_s` is the wait before running the
     session again, 0 for none; `documents` counts the documents the server answered before
-    it, which a session run again finds stored. A failure with a wait is a `dependency`
-    one; one with none has the category of a code the SDK never resends, such as
-    `configuration` for `MODEL_ENDPOINT_INSECURE`, and is `internal` for any other code."""
+    it, which a session run again finds stored. Its class, `category` and `retryable`, is
+    the one the server gave the entry that failed. `CLAIM_LOST` keeps the SDK's class
+    however it arrives, and a server that sends no class leaves it to the SDK: an error
+    with a wait above 0 is a `dependency` one and retryable. With no wait, `EMPTY_LISTING`
+    and `PUSH_TURN_EXPIRED` are `input`, `PUSH_NOT_DUE` is `configuration`, `CLAIM_LOST`
+    and `PUSH_FAILED` are `dependency` and retryable, and any other code is not retryable
+    and has the category of a code the SDK never resends, such as `configuration` for
+    `MODEL_ENDPOINT_INSECURE`, else `internal`."""
 
     code = "PUSH_FAILED"
 
@@ -157,8 +191,7 @@ class PushError(LoomError):
         self.retry_after_s = retry_after_s
         self.documents = documents
         self.request_id = request_id
-        category = "dependency" if retry_after_s else _NEVER_RETRIED.get(self.code, "internal")
-        _set_sdk_class(self, category, retry_after_s > 0)
+        _set_sdk_class(self, *_push_class(self.code, retry_after_s))
 
 
 class PushNotDue(PushError):
@@ -635,14 +668,22 @@ class PushSession:
                 queue.appendleft(left[1:])
         else:
             wait = float(result.get("retry_after_s") or 0)
-            raise PushError(
+            err = PushError(
                 f"the server could not store document {left[0]['document_id']!r}: {code}; "
                 f"{self._answered()} documents were answered, run the session again"
-                + (f" after {wait:g} s" if wait else ""),
+                + (f" after {wait:g} s" if wait > 0 else ""),
                 code=code or "INTERNAL_ERROR",
                 retry_after_s=wait,
                 documents=self._answered(),
             )
+            # The class the server gave the entry wins over the SDK's own. A lost claim
+            # keeps the SDK's: the server classes the call, which cannot pass again, and
+            # the session run again takes a new turn, as after a call refused for it.
+            category = result.get("category")
+            if category in get_args(ErrorCategory) and code != "CLAIM_LOST":
+                retryable = result.get("retryable") is True
+                _set_sdk_class(err, cast(ErrorCategory, category), retryable)
+            raise err
 
 
 def _halve(entries: list[dict[str, Any]], queue: deque[list[dict[str, Any]]]) -> None:

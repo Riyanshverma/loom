@@ -505,7 +505,7 @@ HOLD_COPIES_CLAUSE = (
 _REMOVAL_ITEMS = {"meeting": "the meeting", "chat": "the thread", "page": "the page"}
 
 
-def _discussion(report: Mapping[str, Any]) -> str:
+def _removal_item(report: Mapping[str, Any]) -> str:
     """What a removal request's item is: as the server says of its document; else a Slack
     address, or the Slack document a decision cites, names a thread, and any other item
     may be a meeting or a thread."""
@@ -545,7 +545,7 @@ def _removal(report: Mapping[str, Any]) -> list[str]:
     requester's email and the decision's document, which only admins are served."""
     if report.get("kind") != "remove":
         return []
-    asked = "my words" if report.get("remove_what") == "my_words" else _discussion(report)
+    asked = "my words" if report.get("remove_what") == "my_words" else _removal_item(report)
     lines = [_field("asks to remove", asked)]
     action = _removal_action(report)
     if action:

@@ -1,5 +1,5 @@
-"""A sign-in names a soft-deleted restricted namespace only to its admins, who decide
-whether it comes back: a live direct admin grant. No fan-out reads a soft-deleted
+"""A person's sign-in reaches a soft-deleted restricted namespace only as its admin, who
+decides whether it comes back: a live direct admin grant. No fan-out reads a soft-deleted
 namespace, standard or restricted: a call reaches one only by naming it."""
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import pytest
 from server.auth.authz import check_authorized, identity_write
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.auth.login import widen_with_restricted_grants
 from server.core.repo_base import _default_client
 from server.identity.app import namespace_kinds
 from server.identity.app.directory import IdentityDirectory
@@ -81,10 +80,18 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         await ch.disconnect()
 
 
-async def test_a_sign_in_names_the_deleted_restricted_names_it_administers(org: str) -> None:
-    """Not one ann reads or writes, nor one her revoked admin grant or a standard one names."""
-    claimed = await widen_with_restricted_grants("ann", org, ["ann"])
-    assert claimed == ["ann", "r-gone-admin", "r-live-viewer"]
+async def test_a_sign_in_reaches_the_deleted_restricted_names_it_administers(org: str) -> None:
+    """Not one ann reads or writes, nor one her revoked admin grant names."""
+    reached = []
+    for namespace, (classification, _, _, _) in ROWS.items():
+        if classification != "restricted":
+            continue
+        try:
+            await check_authorized(_sign_in(org, Role.WRITER), Role.VIEWER, org, namespace)
+        except PermissionError:
+            continue
+        reached.append(namespace)
+    assert reached == ["r-live-viewer", "r-gone-admin"]
 
 
 @pytest.mark.parametrize("kinds", [None, ""], ids=["memory-kinds", "every-kind"])
@@ -103,27 +110,31 @@ async def test_a_delete_leaves_this_process_fanout_at_once(org: str) -> None:
     assert await directory.fanout_namespaces(org, ["s-live-admin"], "") == []
 
 
-def _sign_in(org: str, claimed: list[str], role: Role) -> AuthInfo:
+def _sign_in(org: str, role: Role) -> AuthInfo:
+    """Ann's dashboard sign-in: it names her own namespace and no grant."""
     return AuthInfo(
-        subject="ann", org=org, namespaces=tuple(claimed), roles=(role,), is_service_account=False
+        subject="ann",
+        org=org,
+        namespaces=("ann",),
+        roles=(role,),
+        is_service_account=False,
+        sign_in_client="dashboard",
     )
 
 
 async def test_only_an_admin_reaching_sign_in_takes_the_deleted_namespace_back(org: str) -> None:
-    """The gate's own-role factor decides: the same claim and admin grant, as `org_admin`
+    """The gate's own-role factor decides: the same sign-in and admin grant, as `org_admin`
     and as `writer`."""
-    claimed = await widen_with_restricted_grants("ann", org, ["ann"])
-    await check_authorized(_sign_in(org, claimed, Role.ORG_ADMIN), Role.ADMIN, org, "r-gone-admin")
+    await check_authorized(_sign_in(org, Role.ORG_ADMIN), Role.ADMIN, org, "r-gone-admin")
     with pytest.raises(PermissionError):
-        await check_authorized(_sign_in(org, claimed, Role.WRITER), Role.ADMIN, org, "r-gone-admin")
+        await check_authorized(_sign_in(org, Role.WRITER), Role.ADMIN, org, "r-gone-admin")
 
 
 async def test_the_dashboard_list_offers_no_soft_deleted_namespace(org: str) -> None:
     from server.identity.api.models import NamespaceListMineInput
     from server.identity.app.namespace_membership import handle_namespace_list_mine
 
-    claimed = await widen_with_restricted_grants("ann", org, ["ann"])
-    token = current_auth_var.set(_sign_in(org, claimed, Role.ORG_ADMIN))
+    token = current_auth_var.set(_sign_in(org, Role.ORG_ADMIN))
     try:
         out = await handle_namespace_list_mine(NamespaceListMineInput(org=org))
     finally:

@@ -25,7 +25,7 @@ from server.memory.domain.stewardship import MAX_ITEMS
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.reminders import REMINDER_KIND
-from tests.integration._resources import letters_id, past_rate_limit_sync, unique_org
+from tests.integration._resources import from_outside, letters_id, past_rate_limit_sync, unique_org
 from tests.integration.test_namespace_reminder import ERIN, Pass, _Api, _reminded
 from tests.integration.test_namespace_reminder import api as api  # an org's admin calls
 from tests.integration.test_namespace_reminder import own_passes as own_passes  # the pass
@@ -58,7 +58,8 @@ class _Team:
         self.call("namespace.register", owner_email="lead")
 
     def call(self, op: str, token: str | None = None, **body: Any) -> dict[str, Any]:
-        return _ok(self.url, token or self.admin, op, {**self.base, **body})
+        # The team seeds its notes from test data with a single-namespace token.
+        return _ok(self.url, token or self.admin, op, from_outside(op, {**self.base, **body}))
 
     def refused(self, op: str, token: str | None = None, **body: Any) -> httpx.Response:
         return _post(self.url, token or self.admin, op, {**self.base, **body})

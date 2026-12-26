@@ -12,10 +12,10 @@ named with the reason:
 - the request asks for brute force (`requested`: every namespace takes the exact scan),
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
 - the graph is not built (`building`);
-- neither a `ready` row nor the `graph_verified_at` of a build that keeps the graph
-  serving vouches for it in the last ten minutes (`unverified`), a source of the
-  namespace is withheld (`filtered`), or this process saw a read of it fail in the last
-  30 s (`failed`);
+- neither a `ready` row nor the `graph_verified_at` of a build, or of a move to another
+  method, that keeps the graph serving vouches for it in the last ten minutes
+  (`unverified`), a source of the namespace is withheld (`filtered`), or this process
+  saw a read of it fail in the last 30 s (`failed`);
 - the request needs more candidates than `vector_index_candidate_ceiling` (`page_size`);
 - the label removals the request does not hold leave less than
   `vector_filter_postfilter_min_share` of the graph's rows, or their count fails

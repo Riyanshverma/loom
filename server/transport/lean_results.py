@@ -30,6 +30,7 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
+from server.code.api.models_grep import CodeGrepOutput
 from server.code.api.models_search import CodeSearchOutput
 from server.core import request_work
 from server.core.ifc import DEFAULT_LABEL, UNTRUSTED_CLASSES
@@ -46,7 +47,7 @@ from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.review_state import Confirmation
 from server.observability.assistant_call import assistant_call
 from server.observability.degradations import on_response
-from server.observability.invocation import SDK_CALLER
+from server.observability.invocation import SDK_CALLER, declared
 
 # Ranking and accounting detail the model never acts on. `explanation` is
 # the per-hit provenance note the text block already folds into `why`.
@@ -114,6 +115,7 @@ KEEP_EMPTY: frozenset[str] = frozenset(
     {
         "results",
         "definitions",
+        "declarations",
         "candidates",
         "hits",
         "matches",
@@ -265,6 +267,21 @@ def _explained(arguments: dict[str, Any] | None) -> bool:
     assistant toolset, whose answers cite the identities, versions and attestations the
     trimmed shape drops."""
     return assistant_call() or bool(arguments and arguments.get("explain"))
+
+
+def structured_grep(
+    payload: dict[str, Any], answer: Any, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """An SDK can use the name of a structured reader but pass only text to its model."""
+    if (
+        _explained(arguments)
+        or declared("caller_type") == SDK_CALLER
+        or not isinstance(answer, CodeGrepOutput)
+    ):
+        return payload
+    from server.transport.code_lean import grep_definition_lines
+
+    return grep_definition_lines(payload, answer)
 
 
 def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
@@ -883,8 +900,8 @@ def lean_knowledge_hits(
 ) -> None:
     """Trim loom_search's knowledge hits in place. A hit is trimmed by `lean_document_hit`
     (`reads_by_address` false keeps its default `next`), its `_meta` among what it leaves
-    out; an `explained` call's hit keeps its evidence and label fields and leaves out its
-    `_meta` alone, whose label the tool result's `_meta` carries (`result_labels`). A hit
+    out; an `explained` call's hit leaves out its `_meta` but none of its evidence or label
+    fields, and the tool result's `_meta` carries its label (`result_labels`). A hit
     keeps its namespace unless that is `home_ns` and the hit keeps a `next`. A label
     every hit carries is stated once on the section (`factor_label`)."""
     if not isinstance(section, dict):

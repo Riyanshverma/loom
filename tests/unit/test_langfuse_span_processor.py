@@ -7,6 +7,7 @@ subset. So the rules are pinned here rather than checked by eye.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -554,9 +555,10 @@ def test_a_prompt_linked_generation_keeps_its_prompt_tag_after_the_start_stamp(
     monkeypatch.setattr(trace, "get_tracer", lambda name, *a, **k: provider.get_tracer(name))
     monkeypatch.setattr(genai, "_prompt_identity", lambda system: ("deadbeefcafe", "loom-p", 3))
     genai.set_identity(org="o", namespace="ns", user_id="u1", operation="memory.ask")
-    with genai.generation_span(provider="openai", model="gpt-4o-mini") as g:
+    with genai.provider_call(provider="openai", model="gpt-4o-mini") as g:
+        g.sent(start_ns=time.time_ns())
         g.record_content(system="registered prompt", user="q", output="a")
-    (span,) = [s for s in exporter.get_finished_spans() if s.name.startswith("llm.")]
+    (span,) = [s for s in exporter.get_finished_spans() if s.name == "chat gpt-4o-mini"]
     assert list(span.attributes["langfuse.trace.tags"]) == [
         "org:o",
         "namespace:ns",

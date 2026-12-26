@@ -74,6 +74,11 @@ CLOSED = {
     # An answer's support grade and whether a citation or a name failed its check.
     "grade",
     "check_failed",
+    # The decision stratum gauge's origin: meeting, chat, email, issue or document.
+    "origin",
+    # An `after_write.schedule` step's name: a fixed one, or an op's name with a fixed
+    # suffix, such as `<op>.follow` or `<op>.drop-undeclared`.
+    "step",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another
@@ -167,6 +172,7 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             restore_drill_probe=dict,
             replicas_probe=dict,
             search_leg_probe=dict,
+            decision_strata_probe=dict,
         )
         yield meter.made
     finally:

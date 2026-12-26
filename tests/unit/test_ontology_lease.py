@@ -1,9 +1,10 @@
 """`ontology_lease.scope_lease`: one claim per (org, namespace), held with the register's
 TTL and wait, settling its inserts, and refused with a retry hint while another write of
-the scope holds it."""
+the scope holds it; its take is a gate's wait, its block is not."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases
+from server.core import leases, request_work
 from server.core.errors import OverloadedError
 from server.identity.app import ontology_lease
 from tests.unit.claims_fake import memory_claims
@@ -84,3 +85,22 @@ async def test_each_wait_for_the_claim_is_recorded_held_or_busy(
     assert [held for _seconds, held in waits] == [True, False]
     # The refused save waited out the whole wait first.
     assert waits[1][0] >= 0.05
+
+
+async def test_the_take_of_the_claim_is_a_gate_wait_and_the_block_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a register's wait for another save of the namespace counts against its
+    op's budget, which prices the work under the claim alone: the wait depends on the
+    namespace, not the op (`request_work.gate_wait`)."""
+    claims = memory_claims(monkeypatch)
+    monkeypatch.setattr(ontology_lease, "REGISTER_WAIT_S", 0.05)
+    request_work.begin()  # in this test's own task, so the bag goes with it
+    async with ontology_lease.scope_lease("acme", "eng"):
+        await asyncio.sleep(0.1)
+    assert request_work.gate_wait_ms() < 100
+    claims.held.add(ontology_lease.lease_name("acme", "eng"))
+    with pytest.raises(OverloadedError):
+        async with ontology_lease.scope_lease("acme", "eng"):
+            pass
+    assert request_work.gate_wait_ms() >= 50

@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import governance_journal
+from server.core.ch import sequential_reads_var
 from server.core.governance_journal import GovernanceBypass
 from server.knowledge.app import entity_link_reads
 from server.knowledge.domain.addresses import key
@@ -666,6 +667,25 @@ async def test_the_watermark_is_written_only_when_it_moved(world: World) -> None
     assert world.marks_written == ["eng"]
     await _pass(world)
     assert world.marks_written == ["eng"]
+
+
+async def test_the_watermark_is_read_with_sequential_consistency(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A window starts right after the one before wrote the watermark, maybe on another
+    replica: a plain read could hand back the old one, and the window would be planned,
+    written and counted twice."""
+    _twins(world)
+    held = pairs_store.read_watermark
+    sequential: list[bool] = []
+
+    async def read(*args: Any, **kwargs: Any) -> pairs_store.Watermark:
+        sequential.append(sequential_reads_var.get())
+        return await held(*args, **kwargs)
+
+    monkeypatch.setattr(pairs_store, "read_watermark", read)
+    await _pass(world)
+    assert sequential == [True]
 
 
 async def test_a_pass_cut_before_its_watermark_writes_the_same_rows_again(

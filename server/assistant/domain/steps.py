@@ -9,7 +9,7 @@ layer (docs/architecture/assistant.md#steps)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from server.assistant.domain import live_cites
@@ -186,6 +186,15 @@ def declaration_step(op: str, *, ok: bool, duration_ms: int) -> Step:
     `PHASE_BY_OP` row: fixed words only, never what the model declared."""
     label = HOST_LABEL["charting"] if ok else FAILED_LABEL["charting"]
     return Step(op, ok, "model_tool", duration_ms, "charting", label)
+
+
+def unnamed(step: Step) -> Step:
+    """`step` naming nothing it read, as an answer held for the outbound screen shows it:
+    a step that ran an op labelled with the op's fixed words, and no statement. A host
+    step and a failed one name nothing already."""
+    if step.ok and step.op in LABEL_BY_OP:
+        return replace(step, label=LABEL_BY_OP[step.op], statement=None)
+    return replace(step, statement=None)
 
 
 def _label(op: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:

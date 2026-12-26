@@ -137,18 +137,19 @@ An answer under an audience offers the model only the tools and inputs that audi
 gate serves. An op whose answer holds content and cannot keep it inside the audience's
 read scope (`insights.query`, `namespace.summary` and `facts.traverse` among them) is
 refused under an audience, so the answer neither offers it nor reads it for the host's
-context. Nor does a tool whose answer holds content offer `user_id`: the gate serves no
-one user's rows under an audience, so such a call naming it is refused before it is sent
-(`server.assistant.app.tools.Tools`).
+context, and its instructions do not name it
+(`server.assistant.domain.instructions.for_tools`). Nor does a tool whose answer holds
+content offer `user_id`: the gate serves no one user's rows under an audience, so such a
+call naming it is refused before it is sent (`server.assistant.app.tools.Tools`).
 
 ## Tools over the set
 
-| Op                                 | Reads                                                                                                                         |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.get`, `insights.query`  | Any namespace of the set, named by `namespace` (offered as an enum when the set has more than one), the home one when omitted |
-| `knowledge.search`, `search.query` | The whole set in one call, sent as `namespaces`, home first, whatever the call sent                                           |
-| `live.query`                       | The approved operations of any namespace of the set, each call naming its own as the first part of its `op`                   |
-| Every other op                     | The home namespace                                                                                                            |
+| Op                                 | Reads                                                                                                                                    |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.get`, `insights.query`  | Any namespace of the set, named by `namespace` (offered as an enum when the set has more than one), the home one when omitted            |
+| `knowledge.search`, `search.query` | The whole set in one call, sent as `namespaces`, home first, whatever the call sent                                                      |
+| `live.query`                       | The approved operations and live sources of any namespace of the set, each call naming its own as the first part of its `op` or `source` |
+| Every other op                     | The home namespace                                                                                                                       |
 
 `knowledge.search` and `search.query` are the assistant connection's searches that read
 several namespaces in one call (`ASSISTANT_SET_SEARCH_OPS`), so each search reads the

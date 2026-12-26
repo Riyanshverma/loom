@@ -15,6 +15,7 @@ from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallIn, LiveQueryInput, LiveQueryOutput
 from server.live.app import query
 from server.live.app.engines.clickhouse import decode_row
+from server.live.domain import digests as live_digests
 from server.live.domain import receipts
 from tests.fixtures.live.clickhouse import ch_operation
 from tests.fixtures.live.handles import MemoryHandles, RowsEngine, serve
@@ -132,6 +133,21 @@ def test_the_digest_changes_with_any_cell_or_column_type() -> None:
         receipts.result_digest("team/events/daily", "q", columns, rows),
     ]
     assert base not in changed and len(set(changed)) == len(changed)
+
+
+def test_the_digest_of_a_named_call_and_of_an_ad_hoc_call_is_pinned() -> None:
+    """Fails when the receipt digest of a call changes for the same result: a receipt an
+    earlier answer cited, or one a client recomputes, would no longer match. A named call
+    binds its parameters' digest; an ad hoc call its statement's."""
+    columns = [("id", "UInt64"), ("name", "String")]
+    bound = live_digests.params_digest({"day": "2026-11-02", "limit": 10})
+    assert bound == "0ba09d7b258a42983612d2d5f2cf3e01f6652672ec0b1ac47ed8540db095ac15"
+    named = receipts.result_digest("team/events/daily", bound, columns, [[1, "a"], [2, "b"]])
+    assert named == "f7e9e77cc37108afada7a8e2bf373c8579e828e41a0738b54e98f9d6616cf4d7"
+    statement = live_digests.statement_digest("SELECT count() AS n FROM db.events")
+    assert statement == "d1e7d96341a1fe86149ea39f2701b8febae20c21847cea3f49fdbfd7cf6e875d"
+    adhoc = receipts.result_digest("team/events", statement, [("n", "UInt64")], [[3]])
+    assert adhoc == "6da6d787bcdd37098550e3e1bcbbe284fee003fe884f57253cde4440494e9f00"
 
 
 @pytest.mark.parametrize("fmt", ["objects", "table"])

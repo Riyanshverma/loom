@@ -440,7 +440,7 @@ def test_apply_stops_when_the_lock_is_lost_between_files(monkeypatch, tmp_path, 
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
     monkeypatch.setattr(mig, "_sync_settings_accepted", lambda ch: frozenset())
     monkeypatch.setattr(mig, "_run_file", lambda ch, f, **kw: ran.append(f.name))
-    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, **_: None)
     files = sorted_migrations(d.glob("*.sql"))
     assert mig._apply_pending(object(), files, dry=False, lease=Lost()) == 1  # type: ignore[arg-type]
     assert ran == ["1998_a.sql"]

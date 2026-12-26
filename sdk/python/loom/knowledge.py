@@ -678,7 +678,7 @@ class KnowledgeClient:
         token over HTTP only; anyone else gets a 403).
 
         A meeting or chat document answers `discussion`: its kind, item time, time
-        precision and participants. `include_turns=True` adds a page of 200 turns to
+        precision and participants. `include_turns=True` adds a page of at most 200 turns to
         `discussion.turns` with `discussion.next_turns_cursor`; pass it back as
         `turns_cursor`. The server refuses `include_turns` or `turns_cursor` with
         `known_as_of` or `revision` (`PAST_TIME_UNSUPPORTED`: turns are read as the

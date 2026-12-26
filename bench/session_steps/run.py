@@ -685,9 +685,12 @@ def seeded(args: argparse.Namespace, chain: Chain | Record) -> Iterator[Loom]:
                 post, org=org, namespace=namespace, description="one session of a chain"
             ):
                 sys.exit(f"{namespace} is not registered at {args.server_url}")
+            # The admin's token is a bot's that has read nothing, and such a write declares
+            # where its content comes from: `labels: []`, from outside Loom.
+            writer = {"agent": "team", "labels": []}
             for memory in chain["memories"]:
                 waits = {"wait_for_verdict": True}  # for the status read below and the search
-                stored = post("memory.set", scope | {"agent": "team"} | memory | waits)
+                stored = post("memory.set", scope | writer | memory | waits)
                 if stored["status"] != "active":
                     sys.exit(f"{memory['memory_key']} was stored as {stored['status']}")
             packs()  # a server that cannot answer this fails here, before the session spends

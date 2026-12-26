@@ -55,8 +55,8 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.state_keys import org_parts
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store import steps_held
-from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_deadline,
     count_then_mutate,
     current_doc_filter,
     delete_counted,
@@ -681,7 +681,7 @@ async def count_drafts_before(
     params |= {"org": org, "cut": verified_at}
     # The drafts a legal hold keeps are not the erasure's to have deleted.
     await steps_held.bind_held(params, org, scope_type, scope, ch=ch)
-    with _count_deadline(scope_type), sequential_reads():
+    with count_deadline(scope_type), sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM {DRAFTS}"
             f" WHERE org = {{org:String}} AND {where} AND {_BEFORE}"
@@ -782,7 +782,7 @@ async def count_document_people_before(
     # A user's held namespaces are every held namespace of the org: no scope value is read.
     await steps_held.bind_held(held, org, "user_id", "", ch=ch)
     params = {"org": org, "spellings": list(spellings), "cut": verified_at, **held}
-    with _count_deadline("user"), sequential_reads():
+    with count_deadline("user"), sequential_reads():
         row = await (ch or _default_client()).query_one(_named_before(verified_at, held), params)
     counted = int((row or {}).get("n") or 0)
     if not counted or not kept:
@@ -1054,7 +1054,7 @@ async def count_before(
     # The rows a legal hold keeps are not the erasure's to have deleted.
     await steps_held.bind_held(params, org, scope_type, scope, ch=ch)
     n = 0
-    with _count_deadline(scope_type):
+    with count_deadline(scope_type):
         for table, where in scopes.items():
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table}"

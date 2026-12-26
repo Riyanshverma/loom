@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import Any, Literal
 
+from server.auth import machines
 from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
@@ -36,6 +37,7 @@ from server.memory.domain import assistant_rules, curator
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
     DEFINITION_DRAFT_KINDS,
+    LIVE_OPERATION_DRAFT_KIND,
     PRIVATE_CANDIDATE_KINDS,
 )
 from server.memory.domain.memory_types import is_definition
@@ -628,7 +630,11 @@ async def _promote(
     uncertain: Callable[[bool], None] | None,
 ) -> tuple[bool, str | None]:
     """Write a promoted candidate to memory, knowledge, or both. Returns whether memory
-    was written and the knowledge document's `source_uri` (None when none was written)."""
+    was written and the knowledge document's `source_uri` (None when none was written).
+    A proposed live operation is approved by a later build, which also wrote it: this one
+    refuses its promote as a rolling upgrade's (503 `rollout_incomplete`)."""
+    if row.get("source_kind") == LIVE_OPERATION_DRAFT_KIND:
+        raise machines.rollout_refusal()
     private_definition = row.get("source_kind") in DEFINITION_DRAFT_KINDS
     curator_draft = row.get("source_kind") == CURATOR_DRAFT_KIND
     # A bot rule is promoted with the confidence the reviewer saw: the mean over

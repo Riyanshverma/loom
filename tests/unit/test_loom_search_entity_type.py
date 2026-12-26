@@ -144,7 +144,9 @@ def test_reviewed_only_beside_it_names_itself(legs: dict[str, list[Any]]) -> Non
     "refusal",
     [
         ValidationError("No entity type supplier in team.", reason="entity_type_unknown"),
-        ValidationError("entity_type filters private memories", reason="entity_type_scope"),
+        ValidationError(
+            "entity_type filters the namespace's own memories", reason="entity_type_scope"
+        ),
         OntologyUnread(),
         EntityTypesUnread(),
     ],

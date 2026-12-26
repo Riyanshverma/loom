@@ -4,13 +4,15 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { NotAppliedError, OlderReplicaError } from "./errors.js";
+import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import { audienceSent, GUARD_FIELD, missingFields, notAppliedError } from "./not-applied.js";
 
 interface Vector {
   name: string;
   op: string;
   read_only: boolean;
-  applied: Record<string, string>;
+  // null: the op's row in the generated table, as a call checks it.
+  applied: Record<string, string> | null;
   payload: Record<string, unknown>;
   headers: Record<string, string>;
   answer: Record<string, unknown>;
@@ -31,7 +33,8 @@ it("the vector file holds named vectors", () => {
 });
 
 it.each(FILE.vectors.map((v) => [v.name, v] as const))("%s", (_name, vector) => {
-  const missing = missingFields(vector.applied, vector.payload, vector.answer, audienceSent(vector.headers));
+  const applied = vector.applied ?? OP_BY_NAME[vector.op as OpName]?.appliedFields ?? {};
+  const missing = missingFields(applied, vector.payload, vector.answer, audienceSent(vector.headers));
   const names = missing.map((f) => (f.startsWith(EACH) ? f.slice(EACH.length) : f));
   if (vector.raises === null) {
     expect(names).toEqual([]);

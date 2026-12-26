@@ -43,7 +43,9 @@ async def insert_memory_versions(
     policy: Mapping[tuple[str, str], int] | None = None,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
-    timer_sources: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    read_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    starts_over: bool = False,
+    copies: bool = False,
     on_send: Callable[[], None] | None = None,
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
@@ -57,8 +59,11 @@ async def insert_memory_versions(
     published insert is a publication lane's send (`pg_publish.publish_rows`): it runs
     under its delivery lease and takes no fence (`refusals.publication`). On ClickHouse all
     writers take the same per-key Keeper fences; `expected_heads` checks source rows inside
-    them before inserting. A ClickHouse revision passes `timer_sources` so a
-    concurrent change to a capture timer also checks the version it read.
+    them before inserting. A ClickHouse writer passes the heads it read in `read_heads`, so
+    a concurrent change to a capture timer also checks the version it read, and with
+    `starts_over` a key a blacklist sweep deleted since raises `HeadMoved`, on which the
+    caller starts over; with `copies` a live copy of a head deleted since is refused
+    (`write_fence.checked_write`).
     `on_send` marks a direct ClickHouse insert that passed admission and may land.
     `on_inserted` marks its successful answer before holder cleanup can be cancelled.
     Returns the row count; an empty batch writes nothing."""
@@ -70,7 +75,7 @@ async def insert_memory_versions(
     if pg.enabled() and not published:
         from server.memory.store import pg_memory, pg_publish
 
-        if guard_heads or timer_sources:
+        if guard_heads or read_heads:
             raise RuntimeError("guard heads require insert_versions_over_heads")
 
         admission = pg_memory.Admission(generations=dict(policy)) if policy else None
@@ -98,7 +103,9 @@ async def insert_memory_versions(
         else checked_write(
             rows,
             expected_heads=checked_heads if expected_heads is not None or guard_heads else None,
-            timer_sources=timer_sources,
+            read_heads=read_heads,
+            starts_over=starts_over,
+            copies=copies,
             ch=ch,
             refuse_values=refuse_values,
         )

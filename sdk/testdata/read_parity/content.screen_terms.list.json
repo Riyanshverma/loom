@@ -1,0 +1,11 @@
+{
+  "op": "content.screen_terms.list",
+  "request": {
+    "org": "acme"
+  },
+  "refusal": {
+    "status": 403,
+    "code": "AUTH_INSUFFICIENT",
+    "why": "Listing the outbound screen terms needs an org admin, and every leg of the test reads with a viewer token of the namespace."
+  }
+}

@@ -522,8 +522,8 @@ bench-clickgap-replay:
 # the SDK's copy of the section split, the plugins' copy of the `loom pr decisions`
 # lines, Codex plugin copies, the served skills, the configuration and docs/reference
 # tables, the reach manifest, the plugin eval's tool definitions, the
-# invisible-character fixture) must match its source; regenerate with the script named
-# in the failure.
+# invisible-character fixture, the stable-op vectors every SDK reads) must match its
+# source; regenerate with the script named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -538,6 +538,7 @@ lint:
 	$(PYTHON) scripts/codegen/sdk_rust_gen.py --fixtures --check
 	$(PYTHON) scripts/codegen/sdk_go_gen.py --check
 	$(PYTHON) scripts/codegen/refusal_vectors.py --check
+	$(PYTHON) scripts/codegen/contract_vectors.py --check
 	$(PYTHON) scripts/codegen/pr_lines.py --check
 	$(PYTHON) scripts/codegen/agent_plugin_sync.py --check
 	$(PYTHON) scripts/codegen/standalone_skills.py --check

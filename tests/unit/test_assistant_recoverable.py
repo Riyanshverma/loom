@@ -13,6 +13,7 @@ import pydantic
 import pytest
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import ledger_facts, outcomes, tools
 from server.assistant.domain.recoverable import MESSAGE_MAX, Recoverable, classify
 from server.core.errors import (
@@ -417,6 +418,8 @@ def test_an_error_result_is_no_evidence(monkeypatch: pytest.MonkeyPatch) -> None
             "Deploys freeze from Friday noon [doc:handbook/deploys.md § Deploys > Freeze].",
         ],
         tools_answer=_refusing(SEARCH, {"query": "freeze"}, refusal),
+        # The unverified citation stays in the one text the model writes.
+        options=AskOptions(citation_retry=False),
     )
     assert answer.state is not None
     # The host's two reads hold the only receipts.

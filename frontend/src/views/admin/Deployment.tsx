@@ -12,6 +12,7 @@ import {
 import { useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import { useAbortableEffect } from "../../lib/hooks";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { CopyButton } from "../../components/CopyButton";
 import { EmptyState } from "../../components/EmptyState";
 import { ListState } from "../../components/ui/ListState";
@@ -40,6 +41,8 @@ const STATE_LABEL: Record<DeploymentMove["state"], string> = {
   moved: "Moved",
   released: "Released: the source serves again",
 };
+
+const ABSENT = "Stores and moves are not available on this deployment yet.";
 
 function StoresTable({ status }: { status: DeploymentStatus }) {
   const stores = [status.clickhouse, ...(status.postgres ? [status.postgres] : [])];
@@ -243,9 +246,19 @@ export function Deployment() {
         title="Stores and moves"
         description="Where this deployment keeps its data, and how to move it onto other stores with every row: Loom Lite to a ClickHouse server, a self-managed ClickHouse to ClickHouse Cloud, or Postgres beside ClickHouse."
       />
-      {!!error && (
-        <ListState kind="error" things="the deployment's status" error={error} onRetry={() => setReads((n) => n + 1)} />
-      )}
+      {!!error &&
+        (isOpAbsent(error) ? (
+          // A server that does not serve the read (a replica of the build before it, during
+          // a rolling upgrade): one line, with no Retry.
+          <p className="m-0 text-sm text-text-muted">{ABSENT}</p>
+        ) : (
+          <ListState
+            kind="error"
+            things="the deployment's status"
+            error={error}
+            onRetry={() => setReads((n) => n + 1)}
+          />
+        ))}
       {!error && status === null && <TableSkeleton label="Loading the deployment's status" />}
       {!error && status && (
         <>

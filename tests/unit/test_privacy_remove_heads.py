@@ -20,7 +20,7 @@ from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import document_removals as store
 from server.knowledge.store import documents, pg_documents
-from server.knowledge.store.pg_documents import HeadMoved
+from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
 from tests.unit.test_document_removals import (
     ACTOR,
     DOC_A,
@@ -53,16 +53,23 @@ _HEAD_FACTS = document_state.head_facts
 
 class _HeadRead:
     """`writes.unpublished_head`: keeps each `read` it is handed and answers `kept` for
-    a list that names it. Every read names `scope`, an org and a namespace."""
+    a list that names it. Every read names `scope`, an org and a namespace. `refusal`
+    stands in for `writes.head_refusal`: `kept` is a head the facts read leaves out, or
+    with `moved` one a write committed since that read."""
 
     def __init__(self, kept: str | None, scope: tuple[str, str] = (ORG, NS)) -> None:
         self.kept, self.scope = kept, scope
         self.reads: list[dict[str, int]] = []
+        self.moved = False
 
     async def __call__(self, org: str, namespace: str, read: dict[str, int]) -> str | None:
         assert (org, namespace) == self.scope
         self.reads.append(dict(read))
         return self.kept if self.kept in read else None
+
+    async def refusal(self, org: str, namespace: str, uri: str) -> HeadMoved:
+        assert (org, namespace, uri) == (*self.scope, self.kept)
+        return HeadMoved(uri) if self.moved else HeadUnpublished(uri)
 
 
 @pytest.fixture
@@ -83,6 +90,7 @@ def _head_read(
 ) -> _HeadRead:
     read = _HeadRead(kept, scope)
     monkeypatch.setattr(app.writes, "unpublished_head", read)
+    monkeypatch.setattr(app.writes, "head_refusal", read.refusal)
     return read
 
 
@@ -125,8 +133,24 @@ async def test_a_removal_is_refused_before_any_record_while_an_address_has_a_hea
     with pytest.raises(HeadMoved) as refused:
         await _remove([ONE, TWO])
     assert (refused.value.source_uri, refused.value.status_code) == (ONE, 409)
+    assert refused.value.to_detail()["reason"] == "head_unpublished"
     assert _nothing_written(world, settled)
     assert read.reads == [{ONE: version, TWO: 9}]
+
+
+# Fails when the removal answers the reason of a head ClickHouse does not hold for a head
+# a write committed after its facts read: it holds no claim across its two reads.
+async def test_a_removal_refused_for_a_head_written_since_its_facts_read_keeps_the_answer_of_a_moved_head(
+    world: _World, monkeypatch: pytest.MonkeyPatch, settled: list[list[Removal]]
+) -> None:
+    read = _head_read(monkeypatch, ONE)
+    read.moved = True
+    world.heads = {ONE: _head()._replace(version=7)}
+    with pytest.raises(HeadMoved) as refused:
+        await _remove([ONE])
+    assert not isinstance(refused.value, HeadUnpublished)
+    assert "reason" not in refused.value.to_detail()
+    assert _nothing_written(world, settled)
 
 
 # Fails when a refused call writes over the open record of its cause.

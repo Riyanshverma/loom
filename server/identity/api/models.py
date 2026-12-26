@@ -45,6 +45,11 @@ from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
+from server.memory.domain.decision_categories import (
+    CATEGORIES_MAX,
+    CATEGORY_CHARS,
+    CATEGORY_PATTERN,
+)
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
@@ -87,6 +92,23 @@ PreferredNamespacesField = Annotated[
         max_length=PREFERRED_MAX,
         description="The namespaces that replace this one, at most 8; [] clears them and "
         "null keeps them. Readers see only those they can reach.",
+    ),
+]
+# The categories decisions mined from the namespace's conversations take, set by
+# namespace.register and collection.settings_set; a field left out keeps the stored list.
+DecisionCategoriesField = Annotated[
+    list[
+        Annotated[
+            str,
+            StringConstraints(min_length=1, max_length=CATEGORY_CHARS, pattern=CATEGORY_PATTERN),
+        ]
+    ]
+    | None,
+    Field(
+        max_length=CATEGORIES_MAX,
+        description="The categories decisions mined from this namespace's conversations "
+        "take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and "
+        "null keeps the stored list.",
     ),
 ]
 DownRankFactorField = Annotated[
@@ -212,9 +234,9 @@ class NamespaceRegisterInput(BaseModel):
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
     tags: list[str] | None = Field(default=None, fail_fast=True)
     # "restricted" makes this registered namespace restricted: a read or write then needs a
-    # token that names it and a live direct grant of the caller's own. Only a person who
-    # would pass those checks at admin may send it. Narrowing only: no value returns a
-    # namespace to standard.
+    # live direct grant of the caller's own, and a token that names it or the caller's own
+    # sign-in. Only a person who would pass those checks at admin may send it. Narrowing
+    # only: no value returns a namespace to standard.
     classification: Literal["restricted"] | None = None
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
@@ -431,6 +453,8 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    decision_categories: DecisionCategoriesField = None
     # Changed once every replica runs its migration (503 `OVERLOADED` until then).
     assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
@@ -711,6 +735,9 @@ class NamespaceGetOutput(AudienceEcho):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    # The categories its mined decisions take; [] when it stores none, which mines into
+    # the defaults.
+    decision_categories: list[str] | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the namespace outside a narrowed audience, else only those the caller reaches;
     # None when not found.

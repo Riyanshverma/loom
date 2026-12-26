@@ -806,6 +806,38 @@ class SymbolsMixin(CodeRepoBase):
             with_revision=with_revision,
         )
 
+    async def _tagged_chunk_hashes(self, org: str, ns: str, ids: list[str]) -> dict[str, str]:
+        """The earliest live tagged chunk per id. One id needs no array expansion
+        or grouping. An empty aggregate must leave the id for the line lookup."""
+        if len(ids) == 1:
+            rows = await self._ch.query_all(
+                """
+                SELECT argMin(content_hash, start_line) AS h
+                FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tombstoned_at IS NULL AND has(symbol_ids, {id:String})
+                HAVING count() > 0
+                """,
+                {"org": org, "ns": ns, "id": ids[0]},
+            )
+            return {ids[0]: _hex(rows[0]["h"])} if rows and rows[0].get("h") else {}
+        tagged = await self._ch.query_all(
+            """
+            SELECT sid, argMin(content_hash, start_line) AS h
+            FROM (
+                SELECT arrayJoin(symbol_ids) AS sid, content_hash, start_line
+                FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tombstoned_at IS NULL
+                  AND hasAny(symbol_ids, {ids:Array(String)})
+            )
+            WHERE sid IN {ids:Array(String)}
+            GROUP BY sid
+            """,
+            {"org": org, "ns": ns, "ids": ids},
+        )
+        return {str(r["sid"]): _hex(r["h"]) for r in tagged if r.get("h")}
+
     async def chunk_hashes_for_symbols(
         self,
         org: str,
@@ -831,25 +863,7 @@ class SymbolsMixin(CodeRepoBase):
         ids = [s for s in symbol_ids if s][:200]
         if not ids:
             return {}
-        out: dict[str, str] = {}
-        tagged = await self._ch.query_all(
-            """
-            SELECT sid, argMin(content_hash, start_line) AS h
-            FROM (
-                SELECT arrayJoin(symbol_ids) AS sid, content_hash, start_line
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND tombstoned_at IS NULL
-                  AND hasAny(symbol_ids, {ids:Array(String)})
-            )
-            WHERE sid IN {ids:Array(String)}
-            GROUP BY sid
-            """,
-            {"org": org, "ns": ns, "ids": ids},
-        )
-        for r in tagged:
-            if r.get("h"):
-                out[str(r["sid"])] = _hex(r["h"])
+        out = await self._tagged_chunk_hashes(org, ns, ids)
         pending = [
             r
             for r in (rows or [])
@@ -1289,8 +1303,34 @@ class SymbolsMixin(CodeRepoBase):
         per call). Key discovery goes through the id-keyed side table
         `code_symbol_ids` (the same pattern as `symbols_by_name`, fed by a
         materialized view on every `code_symbols` insert) and the FINAL read
-        then takes the main table by full key."""
+        then takes the main table by full key. That side table is sorted by id
+        in granules of 8192 rows, so a few hundred scattered ids read most of
+        the namespace's slice of it; a caller that holds the qualified names
+        reads its key, name, kind, signature and span with `symbols_by_keys`."""
         return await self._rows_by_ids(org, ns, symbol_ids, spans=False, collapse=collapse)
+
+    async def symbols_by_keys(
+        self, org: str, ns: str, keys: Sequence[tuple[str, str]]
+    ) -> list[dict[str, Any]]:
+        """The live rows of both tiers of `keys` ((qualified_name, symbol_id)) with the
+        key, name, kind, signature and span, collapsed as `symbols_by_ids` collapses
+        them. The key is the table's sort key under the tier, so the primary index serves
+        the read and no side-table read finds the keys first."""
+        rows: list[dict[str, Any]] = []
+        for batch in _batched(list(dict.fromkeys(keys)), 500):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows += await self._ch.query_all(
+                f"""
+                SELECT tier, qualified_name, symbol_id, name, kind, signature, path,
+                       start_line, end_line
+                FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier IN ('treesitter', 'scip') AND {key_match}
+                  AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+        return _prefer_scip(rows)
 
     async def symbol_spans_by_ids(
         self,
@@ -1325,6 +1365,8 @@ class SymbolsMixin(CodeRepoBase):
         if source_only:
             cols += ", toString(indexed_commit) AS extent_commit"
         params = {"org": org, "ns": ns, "ids": symbol_ids[:500]}
+        # One statement: the subquery's keys prune the main read as bound keys would, so it
+        # reads what the two reads sent apart read, less one round trip
         rows = await self._ch.query_all(
             f"""
             SELECT {cols} FROM loom.code_symbols FINAL

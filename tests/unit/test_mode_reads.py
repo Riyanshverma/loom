@@ -11,7 +11,9 @@ server/ with ast and fails on:
 - `pg.authority()` compared or matched with a literal, a second spelling of
   `pg.enabled()`;
 - `pg.enabled()` or `pg.authority()` in an `api/` or `domain/` package, which hold no
-  mode.
+  mode. The scan sees a direct read alone: `core.hashing.served_row_value`, which
+  `domain/` calls for the value a stored row serves, reads the mode in `core`, so every
+  caller takes that value by one rule.
 
 The tests after it patch `pg.enabled` against the setting and check that one mode
 decision in each module that makes one follows the patch.

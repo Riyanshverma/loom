@@ -152,8 +152,10 @@ async def nearest_items(
     exclude: tuple[str, int] | None = None,
     numbers: list[int] | None = None,
 ) -> list[EmbedHit]:
-    """The nearest live items of a tracker namespace to `vector` in loom's own
-    index of the record (`TrackerEmbedRepo.nearest`)."""
+    """The nearest live items of a tracker namespace to `vector`, a vector of the served
+    embedder's model, in loom's own index of the record (`TrackerEmbedRepo.nearest`)."""
+    from server.embedding.embedder import get_embedder
+
     return await TrackerEmbedRepo().nearest(
         org,
         namespace,
@@ -164,6 +166,7 @@ async def nearest_items(
         before=before,
         exclude=exclude,
         numbers=numbers,
+        model=get_embedder().model_name,
     )
 
 

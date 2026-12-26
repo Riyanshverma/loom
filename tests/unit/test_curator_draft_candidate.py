@@ -48,6 +48,7 @@ from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
     CURATOR_DRAFT_MIGRATION,
     DEFINITION_DRAFT_KINDS,
+    LIVE_OPERATION_DRAFT_KIND,
     PRIVATE_CANDIDATE_KINDS,
 )
 from server.memory.store import learnings as repository
@@ -212,7 +213,11 @@ async def test_every_visibility_use_takes_the_private_tuple(
 ) -> None:
     """Fails when a list, quality, erasure or scrub statement, the queue's erasure fence
     or the lineage gate still filters on the definition kinds alone."""
-    assert PRIVATE_CANDIDATE_KINDS == (*DEFINITION_DRAFT_KINDS, CURATOR_DRAFT_KIND)
+    assert PRIVATE_CANDIDATE_KINDS == (
+        *DEFINITION_DRAFT_KINDS,
+        CURATOR_DRAFT_KIND,
+        LIVE_OPERATION_DRAFT_KIND,
+    )
     private = list(PRIVATE_CANDIDATE_KINDS)
     ch = RecordingCH(strict=False)
     ch.install(monkeypatch)

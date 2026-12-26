@@ -461,12 +461,13 @@ def seed(
     their expectations in `out` as one. A bot's write takes the label of what its token
     read, and a labelled write is stored in its target's derived shadow, which a reader of
     the target alone does not read: one token that seeded a namespace would label its
-    writes in the next. With `label`, each namespace after the first takes a memory
-    derived from the first, which a build that labels writes stores in that shadow. With
-    `require_label` the seed fails unless it is stored there: set for a deployment that
-    serves this checkout with sign-in on, never for a release or Loom Lite, which store it
-    in the namespace itself. A merge reads an export, which leaves shadows out, so its
-    source is seeded without one."""
+    writes in the next, and a build that labels writes refuses the next's first facts,
+    which declare content from outside Loom. With `label`, each namespace after the
+    first takes a memory derived from the first, which a build that labels writes stores
+    in that shadow. With `require_label` the seed fails unless it is stored there: set
+    for a deployment that serves this checkout with sign-in on, never for a release or
+    Loom Lite, which store it in the namespace itself. A merge reads an export, which
+    leaves shadows out, so its source is seeded without one."""
     from scripts.gates.deployment_scenario import DEFAULT_NAMESPACES
 
     first = DEFAULT_NAMESPACES[0]
@@ -638,8 +639,10 @@ def bulk_seed(url: str, token: str, ch_port: int, n: int) -> dict[str, Any]:
     ident = {"org": ORG, "namespace": BULK_NS, "agent": "bulk"}
     memories = min(n, BULK_MEMORIES)
     for start in range(0, memories, 1000):
+        # The token is a bot's that has read nothing, and each entry of such a write
+        # declares where its content comes from: `labels: []`, from outside Loom.
         entries = [
-            {"memory_key": f"bulk-{i:07d}", "value": bulk_value(i)}
+            {"memory_key": f"bulk-{i:07d}", "value": bulk_value(i), "labels": []}
             for i in range(start, min(memories, start + 1000))
         ]
         _call(url, token, "memory.bulk_set", {**ident, "entries": entries})
@@ -1047,8 +1050,10 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         if org == "globex":
             print(central.loom(*absorb, "--live", extra=pw)[-1500:])  # the plan
             print(central.loom(*absorb, "--live", "--apply", extra=pw)[-1500:])
-            # Written after the pass: the last pass brings what changed since.
-            _call(d.url, mint(secret, org=org), "memory.set", {**later, "value": "landed late"})
+            # Written after the pass: the last pass brings what changed since. A fresh
+            # token has read nothing, so the write declares content from outside Loom.
+            late = {**later, "value": "landed late", "labels": []}
+            _call(d.url, mint(secret, org=org), "memory.set", late)
         d.stop()
         print(central.loom(*absorb, "--org", org, "--apply", extra=pw)[-2500:])
         print(f"absorbed {org} in {time.monotonic() - started:.0f} s")
@@ -1183,8 +1188,10 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     started = time.monotonic()
     _absorb_api(central, body, live=True, apply=True)
     later = {"org": "umbrella", "namespace": "team", "agent": "agent-u", "memory_key": "after-live"}
-    # A fresh token: the one above read both namespaces, which would label this write.
-    _call(team.url, mint(secret, org="umbrella"), "memory.set", {**later, "value": "landed late"})
+    # A fresh token: the one above read both namespaces, which would label this write. One
+    # that has read nothing declares content from outside Loom.
+    late = {**later, "value": "landed late", "labels": []}
+    _call(team.url, mint(secret, org="umbrella"), "memory.set", late)
     # The operator's wait: the source's queues to its ClickHouse empty before it stops.
     # Each check is a dry run, and one that fails ends the gate with its report.
     deadline = time.monotonic() + 600

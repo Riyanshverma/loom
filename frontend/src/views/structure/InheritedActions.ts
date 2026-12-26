@@ -26,7 +26,8 @@ export function inheritedActions(e: OntologyEntry): InheritedAction[] {
  * pending again, and a decision relation, which is never hidden, has no undo of its show.
  * Use or Stop using undoes to the seed's default when the namespace had made no choice, else
  * to the choice it had; Inherit undoes to the choice it dropped. A follow is undone by
- * registering the copy again, except a pending copy's: a register stores no row as pending.
+ * registering the copy again, except a pending copy's: over the followed row a register
+ * refuses a pending status.
  */
 export function undoOf(action: InheritedAction, previous: OntologyEntry): InheritedAction | "copy" | null {
   const choice = previous.memory_facts ? "use_for_memory_facts" : "stop_using_for_memory_facts";

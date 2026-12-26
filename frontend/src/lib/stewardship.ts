@@ -1,11 +1,25 @@
 import type { KnowledgeCoverage } from "../api/knowledge";
-import type { ItemTarget } from "../api/stewardship";
+import type { ItemTarget, StewardshipItem } from "../api/stewardship";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
 import { fmtInt } from "./format";
 import { isOpAbsent } from "./opAbsent";
 
 // The words of stewardship, one place for the Review queue's tab and the item dialog.
+
+/** The maximum number of schedules to request in one read. */
+export const STEWARDSHIP_LIMIT = 500;
+
+export type ReviewGroups = { known: ReadonlyMap<string, boolean>; complete: boolean };
+
+/** List groups already named in this namespace, including any we should no longer offer. */
+export function reviewGroups(items: readonly StewardshipItem[]): ReadonlyMap<string, boolean> {
+  const groups = new Map<string, boolean>();
+  for (const { steward, problem } of items) {
+    if (steward?.startsWith("group:")) groups.set(steward, problem !== "group_inactive");
+  }
+  return groups;
+}
 
 /** A schedule needs a key that memory.get can reopen for one writer. */
 export function memoryReviewIssue(key: string, agent: string | undefined): string | null {

@@ -8,8 +8,10 @@ refused; a parked page withholds it from a reader who does not hold one of the n
 it came from, whether that reader lost one or sent another's handle; another org with the
 same names reads none of it; a key the target holds locked takes no labelled write;
 `memory.copy_to` and `memory.cross_promote` refuse to copy it into another namespace, whose
-reads check no label; and `memory.promote` refuses to copy it to the shared layer, which
-carries no label (docs/architecture/labels.md).
+reads check no label; `memory.promote` refuses to copy it to the shared layer, which
+carries no label (docs/architecture/labels.md); and `memory.instructions_plan` lists it
+for a reader of every namespace it came from and answers any other reader as it does when
+no such memory exists.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST, and on a server that does not enforce auth
 (an auth-off server labels no write). The ClickHouse reads of where a row is stored skip
@@ -139,15 +141,19 @@ def _stored(ch_client: Any, org: str, ns: str, key: str) -> list[tuple[Any, ...]
     return [(json.loads(value), set_id, list(entries)) for value, set_id, entries in rows]
 
 
-def _summary(w: World, value: str = VALUE) -> tuple[str, str]:
-    """Bot x reads `r1` under a run and writes `summary` (`value`) into `c` under it: the
-    row is stored apart, labelled `[r1]`. Returns the bot's token and the run."""
-    x = w.token(w.r1, w.c, w.d, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
-    w.set(x, w.r1, "incident", labels=[])
+def _summary(
+    w: World, value: str = VALUE, *, key: str = "summary", read: str = "", **fields: Any
+) -> tuple[str, str]:
+    """Bot x reads `r1` (or `read`) under a run and writes `key` (`value`, with `fields`)
+    into `c` under it: the row is stored apart, labelled with the namespace the run read.
+    Returns the bot's token and the run."""
+    read = read or w.r1
+    x = w.token(read, w.c, w.d, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
+    w.set(x, read, "incident", labels=[])
     run = w.begin(x, "x")
-    assert w.get(x, w.r1, "incident", run)["found"] is True
-    out = w.set(x, w.c, "summary", run, value=value)
-    assert (out["label_checked"], out["input_namespaces"]) == (True, [w.r1]), out
+    assert w.get(x, read, "incident", run)["found"] is True
+    out = w.set(x, w.c, key, run, value=value, **fields)
+    assert (out["label_checked"], out["input_namespaces"]) == (True, [read]), out
     # The write stored the shadow's first label set: another server process serves the row
     # from its next watermark poll.
     acl_change_adopted()
@@ -427,6 +433,89 @@ def test_a_labelled_row_copied_into_another_namespace_carries_its_label(world: W
         at = {"namespace": w.d, "agent": "-", "memory_key": key}
         assert w.ok(only_d, "memory.get", at)["found"] is False, op
         assert w.ok(every, "memory.get", at)["found"] is True, op
+
+
+# Three rules a person stated, each in words of its own: a write that restates a row its
+# readers read is merged into it.
+RULE = "Run the formatter before each commit."
+OWN_RULE = "Name each branch after the issue it closes."
+OTHER_RULE = "Keep every schema migration additive."
+
+
+def _as_asked(answer: dict[str, Any], named: str) -> str:
+    """The answer as text, with the id the caller named replaced: a refusal repeats it."""
+    return json.dumps(answer, sort_keys=True).replace(named, "<named>")
+
+
+@pytest.mark.slow
+def test_an_instructions_plan_answers_a_reader_without_the_label_as_for_no_memory(
+    world: World,
+) -> None:
+    """A rule tagged for a repository and stored in `c`'s shadow, labelled `[r1]`, is in
+    the plan of a reader of `c` and `r1`. A reader of `c` alone gets the plan it got before
+    the rule was written, and for the rule's full id and its 12 hex digits the answer it
+    gets for an id no memory holds; so does a reader of `c` and `r2`, who reads another
+    label set of the shadow, so its plan tests the label columns of the keys it located.
+    None of those answers holds the rule's text, its id or `r1`'s name, and no answer names
+    the shadow (`World.post`). The whole answers are compared: an answer carries no request
+    id or timing, and the one field that differs by request is the id a refusal repeats."""
+    w = world
+    repo = f"repo:{uuid.uuid4().hex[:10]}"
+    tags = [repo, "source:claude-code", "source_role:user"]
+    w.set(w.token(w.c), w.c, "own-rule", value=OWN_RULE, tags=tags, labels=[])
+    _summary(w, OTHER_RULE, key="other-rule", read=w.r2, tags=tags)
+    body = {
+        "namespaces": [w.c],
+        "repo": repo,
+        "client": "claude-code",
+        "include_taken_up": False,
+        "files": [{"path": "AGENTS.md", "text": "# App\n"}],
+    }
+
+    def plan(token: str, *named: str) -> dict[str, Any]:
+        return w.ok(token, "memory.instructions_plan", {**body, "memory_ids": list(named)})
+
+    def rules(answer: dict[str, Any]) -> set[str]:
+        parts = ("added", "updated", "already_stated", "close")
+        return {str(line["memory_id"]) for part in parts for line in answer[part]}
+
+    def settled(token: str, held: int) -> dict[str, Any]:
+        # The locate reads ClickHouse, which a write under the Postgres authority reaches
+        # after it answers.
+        def read() -> dict[str, Any] | None:
+            out = plan(token)
+            return out if len(rules(out)) == held else None
+
+        out = wait_until(read, max_wait=60.0, interval=1.0, description=f"a plan of {held} rules")
+        assert out is not None
+        return out
+
+    only_c = w.token(w.c, role="viewer")
+    other = w.token(w.c, w.r2, role="viewer")
+    before = {only_c: settled(only_c, 1), other: settled(other, 2)}
+
+    _summary(w, RULE, key="rule", tags=tags)
+    both = w.token(w.c, w.r1, role="viewer")
+    memory_id = str(w.get(both, w.c, "rule")["memory_id"])
+    short = memory_id.replace("-", "")[:12]
+
+    def served() -> dict[str, Any] | None:
+        out = plan(both)
+        return out if memory_id in rules(out) else None
+
+    held = wait_until(served, max_wait=60.0, interval=1.0, description="the rule in a plan")
+    assert held is not None and RULE in json.dumps(held), held
+
+    unknown = {memory_id: str(uuid.uuid4()), short: uuid.uuid4().hex[:12]}
+    for reader in (only_c, other):
+        unnamed = plan(reader)
+        assert unnamed == before[reader]
+        answers = [json.dumps(unnamed)]
+        for named, absent in unknown.items():
+            answers.append(_as_asked(plan(reader, named), named))
+            assert answers[-1] == _as_asked(plan(reader, absent), absent), named
+        for answer in answers:
+            assert not [told for told in (RULE, w.r1, memory_id, short) if told in answer], answer
 
 
 QUERY = "harbor ledger"

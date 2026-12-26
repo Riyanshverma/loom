@@ -15,6 +15,10 @@ both loaders (`yaml.SafeLoader` and libyaml's `yaml.CSafeLoader`) read it back a
 string, else JSON-quoted. Comments carry what YAML cannot: the inherited fields at export
 and the code refs left out.
 
+`from_mapping` reads a loaded document back for `namespace.plan_ontology` and
+`namespace.apply_ontology`: its shape, each term's keys, layer and name, with the line of
+each fault. The caller checks each term's field values as a register checks them.
+
 Pure.
 """
 
@@ -23,15 +27,27 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Final, Literal
 
 from server.core.errors import cut_text
 from server.identity.domain import ontology_hash
-from server.identity.domain.ontology_layers import term_of
+from server.identity.domain.ontology_layers import SEED_BY_NAME, term_of
 
 FORMAT: Final = "loom-ontology/1"
+# The most bytes a plan or an apply reads: about 5,000 terms of 400 bytes, a term with a
+# typical description and usage note.
+# not a setting: the `document` field's wire bound, stated in its description; the parse
+# slot's wait is sized to libyaml's time on a document this large. A vocabulary is bounded
+# in terms (`namespace_ontology_entries_max`), not in bytes, so an export may pass it: such
+# a file applies back in parts, each a run of its terms (docs/features/ontology-files.md).
+MAX_BYTES: Final = 2 * 1024 * 1024
+# The deepest a document nests: the terms list, a term, an entity spec and its lists.
+# not a setting: the format's own depth; a deeper document is refused either way, and the
+# bound only stops the parse before it recurses
+DEPTH_MAX: Final = 6
 # The keys of a term, in the order each entry writes them.
 KEY_ORDER: Final = (
     "kind",
@@ -110,6 +126,11 @@ class TermEntry:
     fields: Mapping[str, Any]
     # Code refs in repositories the reader cannot read: counted, never named.
     code_refs_hidden: int = 0
+    # A file's entry: the `meta.sha256` it carries, Loom's digest of the term at export,
+    # which serves as its base when no base file is sent; and the line it starts on (0 in
+    # JSON, which names none).
+    meta_sha256: str = ""
+    line: int = 0
 
     def stored_status(self) -> str:
         """The status the term's row stores."""
@@ -247,6 +268,206 @@ def _comment_lines(entry: TermEntry, inherited: str | None) -> Iterator[str]:
         yield inherited
     if entry.code_refs_hidden:
         yield hidden_refs_comment(entry.code_refs_hidden)
+
+
+# ─── The reader ───────────────────────────────────────────────────────────────
+
+
+class DocumentInvalid(ValueError):
+    """A document a plan does not read: `place` is where ("line 14", or "term 3" in JSON,
+    which names no line), `line` the 1-based line or 0."""
+
+    def __init__(self, place: str, text: str, line: int = 0) -> None:
+        self.place, self.text, self.line = place, text, line
+        super().__init__(f"Not applied: {place}: {text}")
+
+
+@dataclass(frozen=True, slots=True)
+class FileTerm:
+    """One term as a file states it, before its field values are checked."""
+
+    kind: str
+    name: str
+    layer: Layer
+    status: Status
+    memory_facts: bool | None
+    # every other key the term sets, as written, `meta` excepted: the term's fields
+    values: Mapping[str, Any]
+    meta_sha256: str
+    line: int
+    place: str
+    # the line of each key the term sets; empty in JSON
+    key_lines: Mapping[str, int]
+
+    def fault(self, text: str, key: str | None = None) -> DocumentInvalid:
+        return _fault_at(self.line, self.place, self.key_lines, text, key)
+
+
+def _fault_at(
+    line: int, place: str, key_lines: Mapping[str, int], text: str, key: str | None = None
+) -> DocumentInvalid:
+    """A term's fault at `key`'s line when known, else where the term starts: `line`, or
+    `place` in JSON, which names no line."""
+    at = key_lines.get(key, line) if key else line
+    return DocumentInvalid(f"line {at}" if at else place, text, at)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedDocument:
+    # (org, namespace) the file names; None when it names none
+    scope: tuple[str, str] | None
+    terms: Mapping[Key, FileTerm]
+
+
+_LAYER_KEYS: Final[tuple[Layer, ...]] = ("follow", "copy_of", "hide")
+# What a written status reads as: `rejected` is how Structure says a retired term that was
+# never accepted.
+_STATUS_READ: Final[Mapping[str, Status]] = {
+    "accepted": "accepted",
+    "pending": "pending",
+    "retired": "retired",
+    "rejected": "retired",
+}
+_TOP_KEYS: Final = frozenset({"format", "scope", "terms"})
+_SHA256: Final = re.compile(r"[0-9a-f]{64}")
+# The keys of a term that are not its fields.
+_ENTRY_KEYS: Final = frozenset({"kind", "name", "status", "memory_facts", "meta", *_LAYER_KEYS})
+
+# A term's fault at one of its keys, or where the term starts.
+Fault = Callable[..., DocumentInvalid]
+
+
+def type_word(value: Any) -> str:
+    """What a YAML or JSON value is, as a refusal names it."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int | float):
+        return "a number"
+    if isinstance(value, str):
+        return "text"
+    if isinstance(value, Mapping):
+        return "a mapping"
+    if isinstance(value, list):
+        return "a list"
+    return f"a {type(value).__name__}"
+
+
+def from_mapping(data: Mapping[str, Any], lines: Mapping[tuple[Any, ...], int]) -> ParsedDocument:
+    """The document `data` as a file states it. `lines` holds the 1-based line of each
+    term, by `(index,)`, and of each of its keys, by `(index, key)`; it is empty for JSON.
+    The first fault by position raises DocumentInvalid."""
+    unknown = sorted(str(k) for k in data if k not in _TOP_KEYS)
+    if unknown:
+        raise DocumentInvalid("the document", f"{unknown[0]} is not a key of a document")
+    if data.get("format") != FORMAT:
+        got = _shown(data.get("format"))
+        raise DocumentInvalid("format", f"format must be {FORMAT}, got {got}")
+    scope = _scope(data.get("scope"))
+    raw = data.get("terms", [])
+    if not isinstance(raw, list):
+        raise DocumentInvalid("terms", f"terms must be a list of terms, got {type_word(raw)}")
+    terms: dict[Key, FileTerm] = {}
+    for i, item in enumerate(raw):
+        term = _file_term(i, item, lines)
+        key = (term.kind, term.name)
+        if key in terms:
+            first = terms[key].place
+            raise term.fault(f"{term.kind}/{term.name} is listed twice, first at {first}", "name")
+        terms[key] = term
+    return ParsedDocument(scope, terms)
+
+
+def _shown(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False) if isinstance(value, str) else type_word(value)
+
+
+def _scope(value: Any) -> tuple[str, str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) - {"org", "namespace"}:
+        raise DocumentInvalid("scope", "scope must be a mapping of org and namespace")
+    org, namespace = value.get("org"), value.get("namespace")
+    if not (isinstance(org, str) and isinstance(namespace, str)):
+        raise DocumentInvalid("scope", "scope's org and namespace must be names")
+    return org, namespace
+
+
+def _file_term(i: int, item: Any, lines: Mapping[tuple[Any, ...], int]) -> FileTerm:
+    line = lines.get((i,), 0)
+    place = f"line {line}" if line else f"term {i + 1}"
+    keys = item if isinstance(item, Mapping) else ()
+    key_lines = {str(k): lines[(i, str(k))] for k in keys if (i, str(k)) in lines}
+    fault = partial(_fault_at, line, place, key_lines)
+    if not isinstance(item, Mapping):
+        raise fault(f"a term must be a mapping, got {type_word(item)}")
+    for key in item:
+        if key not in KEY_ORDER:
+            raise fault(f"{key} is not a key of a term", str(key))
+    # a list or a mapping is unhashable: each lookup checks the type first
+    kind = item.get("kind")
+    if not isinstance(kind, str) or kind not in _KINDS:
+        got = _shown(kind)
+        raise fault(f"kind must be entity_type, relation_verb or attribute, got {got}", "kind")
+    name = item.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise fault(f"name must be a name, got {_shown(name)}", "name")
+    written = item.get("status", "accepted")
+    status = _STATUS_READ.get(written) if isinstance(written, str) else None
+    if status is None:
+        got = _shown(written)
+        raise fault(f"status must be accepted, pending or retired, got {got}", "status")
+    layer = _layer(item, kind, name, fault)
+    memory_facts = item.get("memory_facts")
+    if memory_facts is not None and not isinstance(memory_facts, bool):
+        got = _shown(memory_facts)
+        raise fault(f"memory_facts must be true or false, got {got}", "memory_facts")
+    if layer == "follow" and status == "pending":
+        raise fault("a pending seed relation is a copy under review: write copy_of: seed", "status")
+    if layer != "own" and (layer == "hide", status, memory_facts) not in _SEED_ROW:
+        raise fault(_seed_state_fault(layer, status, memory_facts), "status")
+    values = {k: v for k, v in item.items() if k not in _ENTRY_KEYS}
+    meta = _meta_sha256(item, fault)
+    return FileTerm(kind, name, layer, status, memory_facts, values, meta, line, place, key_lines)
+
+
+def _layer(item: Mapping[str, Any], kind: str, name: str, fault: Fault) -> Layer:
+    """The term's layer: the one layer key it sets, which names the seed, or its own."""
+    keys = [k for k in _LAYER_KEYS if k in item]
+    if len(keys) > 1:
+        raise fault(f"{keys[0]} and {keys[1]} cannot both be set on one term", keys[1])
+    if not keys:
+        return "own"
+    key = keys[0]
+    if item[key] != "seed":
+        got = _shown(item[key])
+        raise fault(f"{key} names the layer the term comes from, seed, got {got}", key)
+    if kind != "relation_verb" or name not in SEED_BY_NAME:
+        raise fault(f"{key}: seed is set only on a seed relation, and {name} is none", key)
+    return key
+
+
+def _seed_state_fault(layer: Layer, status: Status, memory_facts: bool | None) -> str:
+    if status == "retired":
+        return "a seed relation is hidden, never retired: write hide: seed"
+    if memory_facts is not None:
+        return "memory_facts is not set on a pending copy: accept the copy first"
+    return f"a {layer.replace('_', ' ')} entry is never {status}"
+
+
+def _meta_sha256(item: Mapping[str, Any], fault: Fault) -> str:
+    meta = item.get("meta")
+    if meta is None:
+        return ""
+    if not isinstance(meta, Mapping):
+        raise fault(f"meta must be a mapping, got {type_word(meta)}", "meta")
+    sha = meta.get("sha256")
+    if sha is None:  # as for no meta
+        return ""
+    if not isinstance(sha, str) or (sha and not _SHA256.fullmatch(sha)):
+        raise fault("meta's sha256 must be 64 hex characters", "meta")
+    return sha
 
 
 # ─── The YAML writer ──────────────────────────────────────────────────────────

@@ -583,7 +583,7 @@ def _wire_set(monkeypatch: pytest.MonkeyPatch, ch: _CH, embedder: Any) -> None:
     monkeypatch.setattr("server.memory.app.write.get_client", mem_handlers.get_client)
     monkeypatch.setattr("server.memory.app.update.get_client", mem_handlers.get_client)
     monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
-    monkeypatch.setattr("server.memory.app.set_commit.get_embedder", mem_handlers.get_embedder)
+    monkeypatch.setattr("server.memory.app.write.get_embedder", mem_handlers.get_embedder)
     monkeypatch.setattr("server.memory.app.update.get_embedder", mem_handlers.get_embedder)
     monkeypatch.setattr("server.memory.app.lock.get_client", lambda: ch, raising=False)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

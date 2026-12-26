@@ -76,8 +76,19 @@ a version at once and none reads rows another version wrote:
 - **An upgrade keeps the type**, from the release line before
   (`server/core/schema/upgrade_floor.py`): `loom migrate` and the boot refuse stores whose
   ledger stops short of that line's newest migration, and name the release to upgrade to
-  first. An empty ledger is a new deployment. Each release sets the floor to the line it
-  follows.
+  first. A new deployment is not an upgrade. A run that finds a ledger empty puts its aim,
+  the last migration it applies, on its first file's row: ClickHouse's `applied_by` ends
+  with ` (new deployment to N)`, and the Postgres ledger's `new_deployment_aim` holds N. A
+  ledger below its aim is that run stopped short (a failed file, a killed boot), and the
+  next run resumes it whatever the floor (`upgrade_floor.stopped_short`). At its aim the
+  store may serve, or `loom backup restore` may load a backup into it after
+  `loom migrate --target`, so the floor judges it as any other ledger. The mark cannot see
+  an older build: a first install that stopped short and was rolled back to an older image,
+  which finished the ledger or served it, is resumed by a later build as new. A run that
+  applies judges a refusal again on the ledger it reads under the migration lock: the
+  processes of a new deployment boot together, and one that read the ledger while another
+  recorded the first files waits for that run rather than refusing. Each release sets the
+  floor to the line it follows.
 - **A move changes the type of a deployment at this version.** `loom deployment move`
   reads the source's ClickHouse and Postgres ledgers before its plan and refuses any
   pending or unknown migration, and never migrates the source itself. A move run with
@@ -628,19 +639,19 @@ instead of replacing:
   commit's unsent `record.publish` job refuses it too, while a finished one is carried);
   left behind (the source's sends, claims, enrolled workers, replays, cache counters,
   sign-in state, upstream budgets, read-your-writes marks, the governance outbox and the
-  grants to SQL users, as in the ClickHouse copy); or derived (`task_counts`, and each
-  org's mark in `code_repos_changes`, taken from this deployment's sequence so that every
-  process reads the copied repositories). The copy needs the hourly partitions of the
-  journal and of the published document copies for the rows' hours: its session holds
-  each table's partition lock, adds them with the partition workers' statements, and keeps
-  the drops off until it commits. Each sequence
-  is raised to the source's value, never lowered. The security mirror's deliveries hold
-  the last pass back whatever org they name. A source of this shape is absorbed whole:
-  off a cell it keeps no org directory, so it could not refuse the orgs it gave away,
-  and the fence reads none: nothing under this authority reads the ClickHouse
-  `loom.org_directory` a move copied. A ClickHouse-only source moves up to this shape
-  first: building an org's Postgres rows from ClickHouse is the authority switch's work,
-  not the absorb's.
+  grants to SQL users, as in the ClickHouse copy; the content directory stays behind too:
+  its rows name the source's content shards, which no pass reads); or derived
+  (`task_counts`, and each org's mark in `code_repos_changes`, taken from this
+  deployment's sequence so that every process reads the copied repositories). The copy
+  needs the hourly partitions of the journal and of the published document copies for the
+  rows' hours: its session holds each table's partition lock, adds them with the partition
+  workers' statements, and keeps the drops off until it commits. Each sequence is raised
+  to the source's value, never lowered. The security mirror's deliveries hold the last
+  pass back whatever org they name. A source of this shape is absorbed whole: off a cell
+  it keeps no org directory, so it could not refuse the orgs it gave away, and the fence
+  reads none: nothing under this authority reads the ClickHouse `loom.org_directory` a
+  move copied. A ClickHouse-only source moves up to this shape first: building an org's
+  Postgres rows from ClickHouse is the authority switch's work, not the absorb's.
 - **The caches.** The landing ends as a write of the orgs' grants does
   (`grant_cache.changed` for each kind, and under the Postgres authority a bump of the
   orgs' cache generations with its notices), so this deployment's processes serve the

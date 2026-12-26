@@ -231,6 +231,59 @@ every 15 minutes with the counts. A shared bucket table that cannot be opened or
 `ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
 to stop admitting unmetered calls while it is fixed.
 
+## LoomAfterWriteStepBehind
+
+A process has a task of the alert's `step` that `after_write.schedule` queued more than five
+minutes ago and that has not ended, for 10 minutes (`loom.after_write.oldest_step_seconds`).
+A request queues most such steps to run after its answer, and a background pass queues some
+of the same beside its own work (a publication lane's `loom-bm25-late-rows`, the expiry
+sweep's `loom-graph-settle-held`). A step's caller does not wait for it; what it writes is
+late. For a write, that is its vectors, its search document, its conflict verdict or its
+entity graph rows, and a search may not find or rank the write until it lands; for a read,
+its trace or its bookkeeping (`memory.search.trace_log`, `memory.served`, `memory.ask.*`). A
+detached task, which drains a queue such as the read batch's, is not counted, nor is a step
+queued under [private work](../architecture/live-broker.md#private-work) or later in a
+[marked request](../architecture/live-broker.md#marked-requests). The steps run in the
+process that queued them, beside its requests or its passes, and wait on what their
+statements and model calls wait on: the process's ClickHouse pool, the service's inserts, a
+provider and, under the Postgres memory authority, the process's Postgres pool, whose
+connection a step waits for up to `LOOM_PG_STATEMENT_TIMEOUT_MS`, as background work does
+([connection budget](postgres.md#connection-budget)).
+
+First step: `memory.ask.deferred_consistency` waits on the consistency judge's model call,
+each attempt bounded by `LOOM_LLM_REQUEST_TIMEOUT_S`: look at the model provider.
+`loom-conversation-embed` waits on the embedding provider, one call for each 10 turns its
+thread queued, and on the thread's lock: look at the embedding provider. A turn it has not
+stored after five minutes is stored by [the conversation embedding
+repair](#loomconversationembedrepairbehind). For any step, read the statements it still runs
+on every replica (`clusterAllReplicas` over `LOOM_CH_CLUSTER`) and those it ran in
+`system.query_log` the same way: each carries its caller's `log_comment`, a request's or a
+pass's, with the step's name after it.
+
+```sql
+SELECT elapsed, Settings['log_comment'] AS tag, query
+FROM clusterAllReplicas('<cluster>', system.processes)
+WHERE has(splitByChar(' ', Settings['log_comment']), {step:String})
+ORDER BY elapsed DESC
+```
+
+A write request's step also has one row in `loom.write_trace` once it ends (a pass's has
+none), so a stuck one has none yet, but the steps that ended around it show where the time
+went: a `provider_ms` near `latency_ms` points at the model provider, and `span_ms` names
+the span that grew ([where a write's time
+went](../guides/debugging.md#where-a-writes-time-went)). Then the process's ClickHouse pool
+([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)) and, under the Postgres memory
+authority, its Postgres pool ([LoomPostgresPoolSaturated](#loompostgrespoolsaturated)).
+
+```sql
+SELECT toStartOfFiveMinutes(ts) AS t, count() AS steps,
+       quantile(0.99)(lag_ms) AS lag_p99_ms, quantile(0.99)(latency_ms) AS run_p99_ms,
+       quantile(0.99)(provider_ms) AS provider_p99_ms
+FROM loom.write_trace
+WHERE step = {step:String} AND ts > now() - INTERVAL 1 HOUR
+GROUP BY t ORDER BY t
+```
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests
@@ -1377,12 +1430,15 @@ of the newest round, with the answer's status and refusal code or why it did not
   and its lookup refused it.
 - `secret_document`: a document holding a secret was stored and served with the secret.
   Each round writes the document again, so the check reads the screen as it is now.
+- `outbound_screen`: the outbound screen let a synthetic address through to `everyone`:
+  its email detector did not find it, or `content.screen` was refused another way.
 - A check that did not run names why: `unreachable` (`public_base_url` sends nowhere from
   the server), `auth_off`, `public_base_url_unset`, `namespace_taken:<name>` (a canary
   namespace name holds another principal's data or namespace; set
   `security_canary_namespaces`), `principal_in_other_org`, `principal_taken`, `no_roles`,
   `token_roles_unread` (`namespace.list_mine` could not read the probe token's roles, so
-  `canary_reach` had none to judge), `request_cap`, `timeout`, `seed_pending` (the memory
+  `canary_reach` had none to judge), `rollout_pending` (a live replica does not serve
+  `content.screen` yet), `request_cap`, `timeout`, `seed_pending` (the memory
   or document the round wrote could not be read yet; the next round writes it again),
   `error` (the round stopped on a failure of its own, such as a store read; the server log
   names it), a 5xx status, a 408 or 429 status (the request timed out or was rate limited
@@ -2734,6 +2790,72 @@ What clears an item depends on its kind:
   waiting until its writes are more than 90 days old;
 - either kind: turn `declassify_review` off on the target in Namespace settings →
   Governance.
+
+## LoomDecisionQualityBelowGate
+
+For 15 minutes, the latest report of an open deployment decision stratum task had a figure
+below the decision quality gate for the origin the alert names. The gauge
+`loom.decision.stratum.below_gate` counts, per origin, the namespaces with such a report;
+the process that holds the workers' lease reads it from the store every five minutes, and
+it names no namespace. A report is computed only when a namespace admin asks for one
+(`knowledge.suites.decision_sample` with `action=report`), so the alert follows the
+measurement, not each mining pass.
+
+Nothing changed because of it. A report writes no setting, source or default: whether a
+namespace keeps mining decisions of that origin is its admin's call
+([deployment decision strata](../features/memory/decision-strata.md#the-report)).
+
+First step: list the namespaces and tasks below the gate, with database access:
+
+```sql
+SELECT org, namespace, task_id, JSONExtract(body, 'below', 'Array(String)') AS below
+FROM loom.decision_strata FINAL
+WHERE row_kind = 'report'
+  AND (org, namespace, task_id) IN (
+      SELECT org, namespace, task_id FROM loom.decision_strata FINAL
+      WHERE row_kind = 'task' AND state = 'open' AND expires_at > now())
+  AND has(below, '<origin>')
+SETTINGS do_not_merge_across_partitions_select_final = 1;
+```
+
+Then read each one's stored report as an admin of its namespace ([Calling an
+operation](../reference/cli.md#calling-an-operation)):
+
+```bash
+loom call knowledge.suites.decision_sample action=get --namespace <namespace>
+```
+
+`action=report` computes a fresh one. The SDK's CLI computes one too and prints each
+origin's figures as a table, then the origins below the gate
+([deployment decision strata from a terminal](../features/memory/decision-strata.md#from-a-terminal)):
+
+```bash
+loom suites decisions report --namespace <namespace>
+```
+
+In the answer:
+
+- `figures` gives each figure of each drawn origin with its counts (`hits` of `n`), its
+  value, its Wilson 95% interval (`ci_low`, `ci_high`) and its state. `fail` is below the
+  gate. Decision precision fails when its interval's low bound is under 0.85; every other
+  figure fails when its value is under its own threshold. A figure over fewer than 30
+  items reads `too_few` and never fails, so a fresh task raises nothing. A people figure
+  that no review can correct reads `not_measured` and never fails either.
+- The precision figures come from the people's reviews of the sampled decisions; recall
+  from the documents two labellers labelled and agreed on, or a third adjudicated;
+  lineage from the linked sets whose every document has settled gold, from two agreeing
+  labels or an adjudication. `origins` says how far each got.
+- `by_source` gives decision precision and recall per source. A source that fails where
+  the origin's other sources pass points at that source's items or its connector, not at
+  the origin.
+- `public_default_origins` names the origins Loom's own public stratum passed, for
+  comparison.
+
+Then the admin decides: turn mining of that origin off on the sources that fail
+(`mine_decisions`), keep it on and draw again after the miner changes, or keep it on as
+it is. Closing the task (`action=close`) takes its namespace out of the count, and so does
+the task's expiry 180 days after its draw; the alert clears once no open task's report has
+the origin below the gate.
 
 ## Related
 

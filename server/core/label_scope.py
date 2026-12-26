@@ -1859,6 +1859,24 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         # A build's copies before it moves them into the index table; no search reads them.
         "loom.chunk_vectors_staging": _INDEX_COPY,
         "loom.memory_vectors_staging": _INDEX_COPY,
+        # Each vector class's graph table and the staging table its build fills.
+        **dict.fromkeys(
+            (
+                "loom.code_hnsw",
+                "loom.code_hnsw_staging",
+                "loom.conversations_hnsw",
+                "loom.conversations_hnsw_staging",
+                "loom.entities_hnsw",
+                "loom.entities_hnsw_staging",
+                "loom.tracker_hnsw",
+                "loom.tracker_hnsw_staging",
+                "loom.other_hnsw",
+                "loom.other_hnsw_staging",
+            ),
+            _INDEX_COPY,
+        ),
+        "loom.memory_chunk_vectors": _INDEX_COPY,
+        "loom.memory_chunk_vectors_staging": _INDEX_COPY,
         "loom.vector_centroids": (
             "the cluster centres a vector read routes a query by, each the mean of a cluster "
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
@@ -2062,6 +2080,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.live_specs",
                 "loom.memory_copy_rules",
                 "loom.memory_vector_state",
+                "loom.code_vector_state",
+                "loom.conversations_vector_state",
+                "loom.entities_vector_state",
+                "loom.tracker_vector_state",
+                "loom.other_vector_state",
                 "loom.namespace_grants",
                 "loom.namespace_invites",
                 "loom.namespaces",

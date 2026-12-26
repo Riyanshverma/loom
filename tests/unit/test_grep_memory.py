@@ -20,6 +20,7 @@ from server.knowledge.app import copy_freshness, grep
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.store import document_grep
 from server.knowledge.store.document_grep import GrepKey, GrepRow
+from tests.unit.clock_fake import ManualClock
 
 MIB = 1024 * 1024
 
@@ -60,6 +61,8 @@ async def test_hit_text_held_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None
     async def readable(org: str, namespace: str, names: list[str]) -> list[str]:
         return [namespace]
 
+    # A slow scan under tracemalloc can spend the page deadline before the final key read.
+    monkeypatch.setattr(grep, "time", ManualClock())
     monkeypatch.setattr(document_grep, "grep_keys", keys)
     monkeypatch.setattr(document_grep, "grep_rows", rows)
     monkeypatch.setattr(document_grep, "grep_texts", texts)

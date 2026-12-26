@@ -3,7 +3,12 @@ name: stable contracts
 # A pull request that changes a pinned op's schema since its merge base names the op in its
 # changelog entry, and one that raises a contract takes the Backward Incompatible Change
 # category and has its deprecation rows in the newest final release
-# (scripts/gates/stable_contract_changelog.py). `edited` runs it again when the body changes.
+# (scripts/gates/stable_contract_changelog.py). Each request of the merge base's stable-op
+# vectors, one per field of each pinned op, must still be taken by the head's input models
+# while the head keeps the op at that contract: the vectors file is regenerated from those
+# models, so a head that refuses a base request changes it. A raised contract is held to its
+# released deprecation rows instead, and an op that left the stable set to a `removed` row
+# in the head. `edited` runs it again when the body changes.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -14,6 +19,8 @@ on:
       - server/operations/stable_contracts.py
       - scripts/gates/stable_contract_changelog.py
       - scripts/release/prepare.py
+      - scripts/codegen/contract_vectors.py
+      - sdk/testdata/stable_op_vectors.json
       - .github/workflows/stable-contracts.yml
 
 concurrency:
@@ -25,23 +32,36 @@ permissions:
 
 jobs:
   changelog:
-    name: changelog and released deprecation rows
+    name: changelog, released deprecation rows and base requests
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
+      # The head, not the merge commit `pull_request` checks out by default: the base
+      # requests are validated with the models of the head whose snapshot pins the contracts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # The base requests are validated with the head's models, so the build is installed.
+      - name: Install the pinned dependency manager
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock
+        run: uv sync --locked --python 3.12 --extra dev --extra code
       # The body reaches the script through the environment only, never the command line.
       # The script compares the head with its merge base with the base, so a change the
       # base branch made since the fork is not read as this pull request's.
-      - name: Check the changelog against the contract changes
-        run: python scripts/gates/stable_contract_changelog.py --base "$BASE_SHA" --head "$HEAD_SHA"
+      - name: Check the changelog and the base requests against the contract changes
+        run: >-
+          uv run --no-sync python scripts/gates/stable_contract_changelog.py
+          --base "$BASE_SHA" --head "$HEAD_SHA" --check-base-requests
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

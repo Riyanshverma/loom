@@ -2737,6 +2737,36 @@ async def test_the_head_read_of_a_hit_notes_its_rows_label_columns(
     assert served.fallback_shadows == set() and served.fallback_targets == set()
 
 
+async def test_the_head_read_of_a_shared_copy_notes_the_default_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom.shared` holds no label columns and takes no labelled copy, so the run's record
+    takes a shared copy's row as one with no label set and no removal. Fails when it notes
+    the copy as a row whose label columns it has not seen, which makes the record judge its
+    namespace on the fallback."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import guidance
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {}
+
+    async def copy_heads(_org: str, keys: list[tuple[str, str]]) -> Any:
+        head = {"status": "active", "tags": [], "files": [], "version": 7, "content_sha256": SHA}
+        return {key: dict(head) for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "shared_guidance_heads", copy_heads)
+    hit = _fact_hit("k", version=7)
+    hit._row_identity = ("_shared", "-", "-")
+    with request_work.collect_served() as served:
+        kept = await guidance.attach_search_guidance(
+            MemorySearchInput(org="o", namespace="n", query="q"), [hit]
+        )
+    assert kept == [hit] and served.namespaces == {"n"}
+    assert served.label_sets == set() and served.removals == set()
+    assert served.fallback_shadows == set() and served.fallback_targets == set()
+
+
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(
     written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

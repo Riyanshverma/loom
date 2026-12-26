@@ -60,7 +60,7 @@ export interface CodeRepoSummary {
    *  exists on the branch namespace (fail-open true on a grants read failure, so adopt is
    *  never offered by mistake). `unreadable_reason`: why `readable` is false for this
    *  caller; `token_scope` = a restricted namespace where the caller holds a live grant
-   *  reaching viewer but the sign-in does not name it. */
+   *  reaching viewer but the token, no sign-in of theirs, does not name it. */
   /** The namespace's classification as resolved for this row ("restricted" | "standard");
    *  the card's pill reads it, never the viewer's own standing. */
   classification?: "standard" | "restricted";

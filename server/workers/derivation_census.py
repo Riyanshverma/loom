@@ -241,6 +241,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "knowledge_chunk_terms": ("no_content", _INDEX),
         "memory_vector_index": ("no_content", _INDEX),
+        "code_vector_index": ("no_content", _INDEX),
+        "conversations_vector_index": ("no_content", _INDEX),
+        "entities_vector_index": ("no_content", _INDEX),
+        "tracker_vector_index": ("no_content", _INDEX),
+        "other_vector_index": ("no_content", _INDEX),
         "knowledge_source_push": ("no_content", "renews upstream change channels"),
         "code_embed_recovery": ("no_content", _CODE),
         "entity_communities": (

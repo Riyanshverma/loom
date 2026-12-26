@@ -251,12 +251,14 @@ class CodeRepoSummary(ProjectedRow):
     searchable: bool = True
     # Whether ANY active admin grant exists on the entry — the only signal that says
     # "ownerless, adopt it". `readable=False` does not mean that: a restricted entry is
-    # unreadable to its own maintainer when the sign-in token does not name it.
+    # unreadable to its own maintainer through a token that does not name it and is no
+    # sign-in of theirs.
     # Fail-open to True when the grants read fails (never offer adopt on a guess).
     has_maintainer: bool = True
     # Why an unreadable row was refused, only as much as the join/request buttons
     # already reveal: `token_scope` (restricted; the caller holds a live grant but this
-    # token does not name the namespace — re-sign-in with a token that does),
+    # token, no sign-in of theirs, does not name the namespace — use a sign-in or a token
+    # that names it),
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
     # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
@@ -378,9 +380,9 @@ class CodeRepoAddInput(BaseModel):
     # its name is taken back from a closed restricted one, and so is a repository added
     # by path, whatever is sent.
     join_policy: Literal["open", "approval"] = "open"
-    # `standard` or `restricted` (a reader needs an approved grant and a token that
-    # names the namespace). A name taken back from a soft-deleted restricted row stays
-    # `restricted`.
+    # `standard` or `restricted` (a reader needs an approved grant, and a token that names
+    # the namespace or the reader's own sign-in). A name taken back from a soft-deleted
+    # restricted row stays `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
         "",

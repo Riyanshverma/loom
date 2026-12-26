@@ -398,8 +398,9 @@ def test_a_check_of_what_its_op_answers_only_now_reads_the_present(
     check = exposure(op, arguments, pointer)
     row = asyncio.run(signals.run_check(call, served, check, RECORDED))
     assert ("known_as_of" in sent[0], row.as_of) == (timed, RECORDED if timed else "live")
-    # A search reads the namespace it names alone unless the check widens it, timed or
-    # live, as the server's default for an agent token does only at a past time.
+    # A search reads the namespace it names unless the check widens it, timed or live, as
+    # the server's default for an agent token does only at a past time (a live search of a
+    # collection also reads the collections inside it).
     scope = arguments.get("namespace_scope", "this") if op == "knowledge.search" else None
     assert sent[0].get("namespace_scope") == scope
 

@@ -20,6 +20,7 @@ from server.core.datetimes import UNIX_EPOCH
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
 from server.memory.store import pg_memory
 from tests.unit.ch_fake import RecordingCH
@@ -75,6 +76,8 @@ class _World:
         # Each mutation sent: its table and what it binds (ids, or rows by identity and key).
         self.sent: list[tuple[str, list[Any]]] = []
         self.mutations_fail = False
+        # The tag each call's mutations carry.
+        self.tags: list[str] = []
         # The names each key's rows hold, each prune of the alias map, and a prune that
         # leaves a row. The names a write adds that the read inside the fence sees. The ids
         # of link rows naming a name whose memory row is gone, and of those the ids with a
@@ -138,6 +141,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def delete_embeddings(org: str, ns: str, keys: list[str], **kw: Any) -> None:
         note(f"embeddings:{kw['vectors']}")
 
+    async def request_index_purge(spec: Any, org: str, ns: str, **kw: Any) -> None:
+        assert spec is MEMORY_CHUNK_INDEX
+        note(f"chunk_vectors:{kw['vectors']}")
+
     async def delete_rows(
         org: str, ns: str, keys: list[str], ids: dict, records: list, **kw: Any
     ) -> int:
@@ -182,10 +189,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def unfinished(*, tables: Any = store.MUTATION_TABLES) -> dict[str, int]:
         return {t: n for t, n in w.running.items() if t in tables}
 
-    async def send_mutations(org: str, ns: str, rows: dict) -> list[str]:
+    async def send_mutations(org: str, ns: str, rows: dict, *, tag: str = "") -> list[str]:
         """As the store decides: the entity rows by the ids they hold, the history of the
         rows none of whose ids they hold, each table only while it runs none."""
         note("mutations")
+        w.tags.append(tag)
         if w.mutations_fail:
             raise RuntimeError("mutations refused")
         held = sorted({i for v in rows.values() for i in v} & w.entity_rows)
@@ -303,6 +311,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "shared_keys": shared_keys,
         "delete_embeddings": delete_embeddings,
         "delete_rows": delete_rows,
+        "request_index_purge": request_index_purge,
         "graph_owned_only": graph_owned_only,
         "delete_graph": delete_graph,
         "delete_links": delete_links,
@@ -398,6 +407,41 @@ async def test_only_the_extractors_decisions_are_purged(world: _World) -> None:
     assert world.log == []
 
 
+async def test_keys_of_another_identity_are_purged_without_lineage(world: _World) -> None:
+    shared = ("-", "-", "-")
+    world.instant = True
+    world.versions_left = {"proven_query:q:1"}
+    keys = [("team", *shared, "proven_query:q:1"), ("team", *shared, "proven_query:q:2")]
+    with pytest.raises(ValueError):
+        await app.purge_keys(
+            ORG,
+            [*keys, _key("team", "decision:a")],
+            identity=shared,
+            lineage=False,
+            cause="erasure",
+            pass_id="s1",
+            vectors="now",
+        )
+    assert world.log == []
+    confirmed = await app.purge_keys(
+        ORG,
+        keys,
+        identity=shared,
+        lineage=False,
+        cause="erasure",
+        pass_id="s1",
+        vectors="now",
+        tag="erasure:s1:step",
+    )
+    # Both keys' rows read clean once the history's mutation ran; no edge is read or
+    # written and no page is queued. Every mutation carries the caller's tag.
+    assert confirmed == keys
+    assert world.tags and set(world.tags) == {"erasure:s1:step"}
+    assert not {"edges", "set_edge_state", "focus_resting"} & set(world.log)
+    assert world.edge_writes == [] and world.focused == []
+    assert {step[1] for step in world.identities if step[0] == "incarnations"} == {shared}
+
+
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:
     world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m2")}
     world.incarnations = {"decision:a": {"m1"}}
@@ -430,6 +474,8 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "sends@fence",
         "embeddings:window@fence",
         "rows@fence",
+        # The chunk index's purge, once the chunks it copies are gone.
+        "chunk_vectors:window@fence",
         "graph_owned_only@fence",
         "graph_delete@fence",
         "graph_owned_only@fence",
@@ -829,6 +875,19 @@ async def test_a_kept_decisions_proposals_are_deleted_only_while_one_is_stored()
     assert delete.params["ids"] == ["p1"] and delete.params["key"] == "decision:a"
     await store.delete_proposals(ORG, key, [], ch=ch)
     assert len(ch.calls) == 3
+
+
+async def test_the_census_counts_the_edges_naming_a_deleted_proposal() -> None:
+    """Fails when the census of a kept decision with deleted proposals and no scrubbed
+    version leaves out the edges whose quotes support only those proposals."""
+    ch = RecordingCH().on("SELECT count() AS n FROM loom.decision_sources", [{"n": 1}])
+    ch.on("SELECT count() AS n FROM loom.decision_proposals", [{"n": 0}])
+    key = _key("team", "decision:a")
+    left = await store.scrub_left(ORG, "team", [], [], [], [(key, "p1")], ch=ch)
+    assert left == {"loom.decision_sources": 1}
+    edges, _proposals = ch.statements()
+    assert edges.params["stamped"] == ["p1"] and edges.params["stamped_keys"] == ["decision:a"]
+    assert "IN {stamped:Array(String)}" in edges.sql
 
 
 async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
@@ -1417,6 +1476,26 @@ async def test_one_mutation_a_table_takes_what_it_holds_of_every_writers_rows() 
     assert history.sql.startswith("ALTER TABLE loom.memory_versions DELETE")
     assert "(agent, user_id, session_id, memory_key) IN {rows:" in history.sql
     assert history.params["rows"] == sorted([c, d])
+
+
+async def test_a_tagged_call_s_mutations_carry_the_tag_in_their_predicate() -> None:
+    """The tag rides each statement's predicate as a tautology, which `system.mutations`
+    keeps in the command for the caller to find its own; an untagged call binds none."""
+    rows = {("agent-x", "-", "-", "note:a"): {"m-a"}, ("agent-y", "-", "-", "note:b"): set()}
+    for tag in ("erasure:e1:step", ""):
+        ch = (
+            RecordingCH()
+            .on("system.mutations", [])
+            .on("FROM loom.entity_edge_rows", [{"id": "m-a"}])
+            .on("FROM loom.entity_triple_rows", [])
+            .on("FROM loom.memory_versions", _history_of(set(rows)))
+        )
+        sent = await store.send_mutations(ORG, "team", rows, tag=tag, ch=ch)
+        assert sent == ["entity_edge_rows", "memory_versions"]
+        for statement in ch.statements(kind="execute"):
+            carried = statement.sql.endswith(" AND ({tag:String} = {tag:String})")
+            assert carried is bool(tag)
+            assert statement.params.get("tag") == (tag or None)
 
 
 async def test_rows_wider_than_one_field_take_one_mutation_a_call() -> None:

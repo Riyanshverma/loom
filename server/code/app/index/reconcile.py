@@ -30,7 +30,7 @@ import json
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -42,6 +42,7 @@ from server.core.errors import caller_text
 from server.llm import customer
 
 if TYPE_CHECKING:
+    from server.code.app.index.denylist import Denylist
     from server.code.app.index.dependents import DependentsResult
     from server.code.app.index.ingest_stats import FileIngestStats
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -456,6 +457,7 @@ async def heal(
     live_hashes: Mapping[str, str] | None = None,
     stop_after: float | None = None,
     round_files: int | None = None,
+    before_write: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> HealResult:
     """Re-ingest `paths` at `head` — the repair half. Never touches the
     git_head watermark: a targeted repair proves nothing about the rest.
@@ -472,6 +474,13 @@ async def heal(
     result says how many paths were attempted and that it is partial — the caller's
     cursor advances by `attempted`. A held model call (`customer.HOLDS`) raises
     instead, its round's peers cancelled, so the caller's cursor stays.
+
+    `before_write` is awaited once a round, after the round's files are read, and parsed
+    when the round is parsed ahead, and before any of them is ingested, with the round's
+    paths ingest may index symbols for, and not for a round with none. A file the denylist
+    refuses other than as generated is left out, and so is a file the round's parse reads as
+    no language; a round not parsed ahead (`round_files` 0) keeps every other file. An
+    oversize file is recorded as its blob is read, before the call, and indexes no symbol.
 
     Once a file's rows may have been written, the heal records `name_table` on its way
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and
@@ -506,6 +515,7 @@ async def heal(
                 live_hashes=live_hashes,
                 stop_after=stop_after,
                 round_files=round_files,
+                before_write=before_write,
             )
     except BaseException:
         if started or out.files or out.errors:
@@ -556,6 +566,7 @@ async def _heal_rounds(
     live_hashes: Mapping[str, str] | None = None,
     stop_after: float | None = None,
     round_files: int | None = None,
+    before_write: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> None:
     """The heal's rounds, counted into `out` (see `heal`)."""
     if show_file is None:
@@ -637,9 +648,38 @@ async def _heal_rounds(
         async with RoundReads(repo, cfg.org, cfg.namespace) as reads:
             if size > 0:
                 await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)
+            await _owe_round(before_write, batch, sources, denylist, reads)
             # A held file ends the heal, its peers cancelled before the reads close.
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))
         _count_round_reads(out, head, reads)
+
+
+async def _owe_round(
+    before_write: Callable[[list[str]], Awaitable[None]] | None,
+    batch: list[str],
+    sources: Mapping[str, bytes],
+    denylist: Denylist,
+    reads: Any,
+) -> None:
+    """Hand `before_write` the round's paths that ingest may index symbols for, if any."""
+    if before_write is None:
+        return
+    indexed = [p for p in batch if p in sources and _indexes(p, sources[p], denylist, reads)]
+    if indexed:
+        await before_write(indexed)
+
+
+def _indexes(path: str, source: bytes, denylist: Denylist, reads: Any) -> bool:
+    """Whether `ingest_file` may index symbols for `source`: the denylist refuses it at most
+    as generated (`indexes_symbols`), and the round's parse, when it ran, read it as a
+    language. A file the round did not parse counts, so this owes more than ingest writes,
+    never less."""
+    from server.code.app.index.denylist import indexes_symbols
+
+    if not indexes_symbols(denylist.refusal(path, source)):
+        return False
+    parsed = reads.parsed.get(path)
+    return parsed is None or parsed[0] is not None
 
 
 def _count_round_reads(out: HealResult, head: str, reads: Any) -> None:
@@ -662,16 +702,24 @@ async def backfill_missing(
     embedder: Any,
     stop_after: float | None = None,
     heal_fn: Any = None,
+    before_write: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> tuple[HealResult | None, dict[str, str]]:
     """Ingest up to `limit` of the `missing` paths at `head` through `heal`, and
     return (the heal, {path: blob} of the attempted paths ingest indexed nothing for).
     The caller keeps that map so the next measure leaves those files out until their
-    bytes change, instead of re-reading a binary every interval."""
+    bytes change, instead of re-reading a binary every interval. `before_write` is passed to
+    `heal`."""
     paths = list(missing)[: max(0, limit)]
     if not paths:
         return None, {}
     healed = await (heal_fn or heal)(
-        repo, cfg, head, paths, embedder=embedder, stop_after=stop_after
+        repo,
+        cfg,
+        head,
+        paths,
+        embedder=embedder,
+        stop_after=stop_after,
+        before_write=before_write,
     )
     tried = set(paths[: healed.attempted])
     # A path whose blob read answered missing is not a refusal: git lists it and its bytes

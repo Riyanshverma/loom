@@ -16,7 +16,9 @@ stops the cascade at the next pass; the backfill goes on.
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
-pass."""
+pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
+extractor from the decision maker of the records an older build mined, for at most
+MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it."""
 
 from __future__ import annotations
 
@@ -41,7 +43,14 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
-from server.memory.app import decision_causes, decision_lineage, decision_purge, decision_review
+from server.memory.app import (
+    decision_backfill,
+    decision_causes,
+    decision_gates,
+    decision_lineage,
+    decision_purge,
+    decision_review,
+)
 from server.memory.app.decision_cascade_acts import (
     Batch,
     act,
@@ -102,6 +111,7 @@ PUBLIC: Final = frozenset(
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
+MAKER_SHARE: Final = 0.2  # not a setting: the share the decision maker backfill may use
 
 Docs = tuple[tuple[str, int, int], ...]  # (doc namespace, newest version, rows), sorted
 
@@ -181,8 +191,9 @@ class Backfill(NamedTuple):
 
 async def run(worker: str = WORKER) -> dict[str, Any]:
     """One pass; its outcome counts the edges backfilled, the decisions retired, deleted
-    and kept, and the namespaces reached. A candidate page cut at its bound or a stop at
-    the deadline share marks the pass behind; purges waiting on a mutation do not."""
+    and kept, the decision makers emptied, and the namespaces reached. A candidate page
+    cut at its bound or a stop at the deadline share marks the pass behind; purges waiting
+    on a mutation do not."""
     from server.workers.registry import pass_deadline_seconds
 
     global _first_pass_at
@@ -199,12 +210,18 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         _PASS_ID.set(uuid.uuid4().hex)
         _UNPARSABLE.set(set())
         # {"discovered_at": epoch, "retry_at": epoch, "after": [org, namespace],
-        # "review_after": org}: under 512 characters, an org and a namespace being at most
+        # "review_after": org, "maker": {"org": org, "after": [namespace, record id]} or
+        # {"done_at": epoch}}: under 1,024 characters, an org and a namespace being at most
         # 128 each.
         cursor = json_object(pass_context.resume_cursor())
         namespaces = await _namespaces(refused, cursor)
         counts: Counter[str] = Counter()
         await _review_leg(refused, namespaces, cursor, counts, started + REVIEW_SHARE * deadline)
+        maker_stop = min(
+            started + (REVIEW_SHARE + MAKER_SHARE) * deadline,
+            time.monotonic() + MAKER_SHARE * deadline,
+        )
+        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         order = sorted(namespaces)
         after = _after(cursor)
         start = bisect.bisect_right(order, after) if after else 0
@@ -755,6 +772,7 @@ async def _backfill_batch(
         stored = await store.edges_of_decisions(
             org, [decision_lineage.memory_key_of(r) for r in rows]
         )
+    widened = await decision_gates.versions_ready()
     authors = await store.content_authors(
         org,
         namespace,
@@ -791,7 +809,7 @@ async def _backfill_batch(
             memory_id=row.memory_id,
             section=cited_section(row.source_resource_id, doc_ns, uri),
             doc_revision=0,
-            origin=origin_of(md),
+            origin=origin_of(md, widened=widened),
             item_type=item_type_of(md),
             item_time=item_time_of(md),
             quotes=(),
@@ -818,7 +836,7 @@ async def _backfill_batch(
         return len(edges) + len(rewrites)
     await store.write_edges(edges, version=read_at)
     # One rewritten since the read is left to the next pass.
-    missed = await store.rewrite_edges(rewrites)
+    missed = await store.rewrite_edges(rewrites, form="lineage" if widened else "plain")
     return len(edges) + len(rewrites) - len(missed)
 
 

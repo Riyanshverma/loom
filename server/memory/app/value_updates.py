@@ -263,8 +263,8 @@ async def link_value_updates(
         # canonical twin in the same batch; the twin does the linking.
         if str(row.get("status") or "") == "duplicate":
             return None
-        # A row judged alone (a definition, requirement, hypothesis or experiment)
-        # supersedes no row under another key.
+        # A row judged alone (a definition, requirement, hypothesis, experiment or proven
+        # query) supersedes no row under another key.
         if judged_alone(row):
             return None
         return emb

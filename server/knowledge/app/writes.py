@@ -145,7 +145,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
-from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
+from server.knowledge.store.pg_documents import DocumentErased, HeadMoved, HeadUnpublished
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.memory.app import labels as write_labels
 from server.memory.app.provenance import acting_actor, writer_actor
@@ -353,14 +353,97 @@ async def unpublished_head(org: str, namespace: str, read: dict[str, int]) -> st
     ClickHouse does not hold at its version, which the full read leaves out until the
     reconcile after a ClickHouse restore publishes it. A delete of a source with no live
     row commits no tombstone that would refuse it, and a list retires chunks and writes
-    its record before its tombstones commit, so the delete is refused here (`HeadMoved`,
-    409) before any record or retirement. One read of the heads for the list."""
+    its record before its tombstones commit, so the delete is refused here
+    (`head_refusal`: `HeadUnpublished` or `HeadMoved`, 409) before any record or
+    retirement. A single delete of a live row is refused at the commit of its tombstone
+    and answers the same (`_delete_found`). One read of the heads for the list."""
     if not read or not pg.enabled():
         return None
     heads = await documents_repo.document_heads(
         org, namespace, list(read), deleted=True, own_write=True
     )
     return min((u for u, head in heads.items() if head.version > read[u]), default=None)
+
+
+async def _heads_left_out(
+    org: str, namespace: str, committed: Mapping[str, int], read: Mapping[str, int]
+) -> list[str]:
+    """The sources of `read`, in address order, whose head the read of the document left
+    out. `committed` holds each head's version as `documents.head_versions` answered it
+    before that read, and `read` each source with the version of the row that read
+    answered, 0 with none. A head above the row at one version before the read and after
+    it is one ClickHouse does not hold, which the read confirmed and left out: the commit
+    refuses a write over it (`pg_documents.commit`). With no head above its row nothing
+    more is read."""
+    above = sorted(u for u, version in read.items() if committed.get(u, 0) > version)
+    if not above:
+        return []
+    # A head deleted or replaced between the two reads is not one the read of the
+    # document left out: the write goes on, and its commit decides.
+    still = await documents_repo.head_versions(org, namespace, above)
+    return [u for u in above if still.get(u) == committed[u]]
+
+
+async def _settle_left_out(
+    body: KnowledgeAddInput,
+    committed: Mapping[str, int],
+    read: DocumentRow | None,
+    seen: DocumentRow | None,
+) -> write_outcome.Settled | None:
+    """How a single text write of `body` ends over a head the read of the document left
+    out (`_heads_left_out`), before it stores or embeds anything: HeadUnpublished (409)
+    without `expected_revision`, else the `conflict` its commit would answer, marked
+    `unpublished`, naming `seen`, the row the write decides over (`_seen` of `read`, the
+    address's row). None: the write goes on."""
+    versions = {body.source_uri: documents_repo.version_of(read)}
+    if not await _heads_left_out(body.org, body.namespace, committed, versions):
+        return None
+    if body.expected_revision is None:
+        raise HeadUnpublished(body.source_uri)
+    live = write_outcome.live_of(seen)
+    return write_outcome.Settled("conflict", live, live.current(), unpublished=True)
+
+
+async def _entries_left_out(
+    org: str,
+    namespace: str,
+    committed: Mapping[str, int],
+    writing: Sequence[_KnowledgeBulkEntry],
+    priors: Mapping[str, DocumentRow],
+) -> dict[str, _KnowledgeBulkEntryOutcome]:
+    """`_settle_left_out` for the entries a list would write, `priors` their rows as the
+    list read them: HeadUnpublished (409) for the first unguarded entry, in address
+    order, over a head that read left out, which refuses the call; else the `conflict`
+    outcome of each guarded one."""
+    versions = {e.source_uri: documents_repo.version_of(priors.get(e.source_uri)) for e in writing}
+    left_out = await _heads_left_out(org, namespace, committed, versions)
+    guarded = {e.source_uri for e in writing if e.expected_revision is not None}
+    if unguarded := [u for u in left_out if u not in guarded]:
+        raise HeadUnpublished(unguarded[0])
+    lives = {u: write_outcome.live_of(priors.get(u)) for u in left_out}
+    return {
+        u: _entry_settled(
+            u, write_outcome.Settled("conflict", live, live.current(), unpublished=True)
+        )
+        for u, live in lives.items()
+    }
+
+
+async def head_refusal(org: str, namespace: str, uri: str) -> HeadMoved:
+    """The 409 of a delete or a removal of `uri`, a source with a head above the row its
+    caller read, which `unpublished_head` named or the commit of a single delete's
+    tombstone refused: HeadUnpublished when the head is at one version before and after
+    a read of the document that answers a row below it or none (`_heads_left_out`), else
+    HeadMoved: a write committed since the caller's read of the document, which is what
+    that text says. Read only for a refusal."""
+    committed = await documents_repo.head_versions(org, namespace, [uri])
+    rows = await documents_repo.head_columns(
+        org, namespace, [uri], (), deleted=True, own_write=True
+    )
+    versions = {uri: int(rows[uri]["version"]) if uri in rows else 0}
+    if await _heads_left_out(org, namespace, committed, versions):
+        return HeadUnpublished(uri)
+    return HeadMoved(uri)
 
 
 async def _retire_leftovers(
@@ -1393,7 +1476,9 @@ async def prepare_text(
     is not judged), plans it over the source (the source's locks refuse here): refusals
     that hold whatever revision the write names come first; then it answers a guarded
     write the document already holds or whose `expected_revision` is not live
-    (`write_outcome.Settled`, nothing embedded), refuses a row the store cannot hold,
+    (`write_outcome.Settled`, nothing embedded), refuses a write over a head ClickHouse
+    does not hold, which a guarded one answers as a `conflict` (`_settle_left_out`),
+    refuses a row the store cannot hold,
     text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
     org's documents limit, then stores the original's new bytes (inside `commit_guard`)
     and chunks and embeds the text, its windows snapped to the turns of `turn_map`, or of
@@ -1417,6 +1502,9 @@ async def prepare_text(
     # not served: a write's prior row; the write serves no text
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
+    # The head's version first: read after the document, a head another write committed
+    # since would look like one that read left out (`_heads_left_out`).
+    committed = await documents_repo.head_versions(body.org, body.namespace, [body.source_uri])
     # Read even when nothing is live: a deleted document's revision still counts. A
     # guarded write may answer from this read, so it reads every write that landed.
     with own_write_reads() if body.expected_revision is not None else nullcontext():
@@ -1438,6 +1526,8 @@ async def prepare_text(
         return _prepared_draft(
             body, route, review_route, stamp, read, plan, embedder, links, screened, scope
         )
+    if left_out := await _settle_left_out(body, committed, read, prior):
+        return left_out
     # Refused or held before anything is written, the original's bytes included.
     admission = await _storable_and_admitted(body, plan.author)
     await org_quota.refuse(body.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
@@ -2144,11 +2234,12 @@ async def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
             "link_warnings": document_effects.link_warnings_out(r.anchors),
         }
     current = settled.current
-    note = (
-        mark_notes.conflict_note(body.source_uri, current, expected=body.expected_revision)
-        if current is not None and body.expected_revision is not None
-        else ""
-    )
+    if settled.unpublished:  # reading it again answers the same row
+        note = mark_notes.refusal_text("conflict_unpublished", uri=body.source_uri)
+    elif current is not None and body.expected_revision is not None:
+        note = mark_notes.conflict_note(body.source_uri, current, expected=body.expected_revision)
+    else:
+        note = ""
     return answer(
         doc_id=settled.live.doc_id,
         chunks_created=0,
@@ -2774,16 +2865,16 @@ async def handle_knowledge_delete(
     caller is served there is judged first, as the delete of it (`_judge_removed`), so a
     protected one refuses the call, and one left once the served one is deleted fails it,
     since reads would serve it next: a hold placed since the check (423), holds that cannot
-    be read (503), a head that moved (409). With none served it removes the ones it is not
-    served, a hold on one of those keeping it, and then runs as for a missing document: the
-    namespace's orphan chunks at the address go, unless a hidden document there holds them.
-    A failure removing a document the caller is not served is logged and leaves it
-    (`_remove_hidden`), so no answer tells it from none. The namespace's legal holds cover
-    the address under both names. They are checked before the claim on the address and the
-    namespace's own head, read through the request's label scope, so a head the caller is
-    not served reads as none and no refusal says more of it than of none; a served document
-    under the shadow, deleted or removed with the one deleted, is checked again under the
-    claim on its own source tags.
+    be read (503), a head that moved, or one ClickHouse does not hold (409). With none
+    served it removes the ones it is not served, a hold on one of those keeping it, and then
+    runs as for a missing document: the namespace's orphan chunks at the address go, unless
+    a hidden document there holds them. A failure removing a document the caller is not
+    served is logged and leaves it (`_remove_hidden`), so no answer tells it from none. The
+    namespace's legal holds cover the address under both names. They are checked before the
+    claim on the address and the namespace's own head, read through the request's label
+    scope, so a head the caller is not served reads as none and no refusal says more of it
+    than of none; a served document under the shadow, deleted or removed with the one
+    deleted, is checked again under the claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -2842,8 +2933,9 @@ async def _remove_unserved(org: str, docs: Sequence[DocumentRow]) -> None:
     (`audit_label.unnoted`), as a delete removes a version it does not serve. One erased
     since its read is gone. One that stays raises and leaves the rest: LegalHoldError (423)
     for a legal hold on it, HoldsUnreadableError (503) for unread holds, HeadMoved (409) for
-    a head moved since its read, and any other failure as raised. A caller that may leave
-    the document catches `STORE_REFUSALS`: reads resolve the two names by the served one."""
+    a head moved since its read, its subclass HeadUnpublished for a head ClickHouse does
+    not hold, and any other failure as raised. A caller that may leave the document
+    catches `STORE_REFUSALS`: reads resolve the two names by the served one."""
     # not served: a write's prior rows; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     for doc in docs:
@@ -2956,9 +3048,9 @@ async def _delete(
     if not live.exists and await unpublished_head(
         input.org, input.namespace, {input.source_uri: doc.version if doc else 0}
     ):
-        # A head the full read leaves out: nothing of the source is deleted or recorded.
+        # A head above the row this delete read: nothing of the source is deleted or recorded.
         if input.expected_revision is None:
-            raise HeadMoved(input.source_uri)
+            raise await head_refusal(input.org, input.namespace, input.source_uri)
         return _delete_conflict(live.current())
     if doc is None and active == 0:
         return _delete_answer(doc, deleted=False, chunks=0)
@@ -3025,8 +3117,11 @@ async def _delete_found(
         except STORE_REFUSALS as refused:
             # The tombstone was refused before it wrote anything: no record.
             governance_journal.removed_nothing()
-            if not isinstance(refused, HeadMoved) or input.expected_revision is None:
+            if not isinstance(refused, HeadMoved):
                 raise
+            if input.expected_revision is None:
+                # The commit refused over a head above the row this delete read: say which.
+                raise await head_refusal(org, namespace, uri) from refused
             moved = await _settled_after_head_moved(org, namespace, uri)
             return _delete_conflict(moved.live.current())
         effects = await document_effects.after_delete(
@@ -3863,6 +3958,9 @@ class _Bulk:
     embedder: Embedder
     # Each source's newest row read before the claims.
     priors: dict[str, DocumentRow]
+    # Each source's head version read before `priors` (`documents.head_versions`); none
+    # for a source worker's batch, which brings its own read.
+    committed: dict[str, int]
     # Each entry's resolved `derived_from` and `replaces` (`link_targets.resolve_many`);
     # None: neither sent.
     links: dict[str, LinkPlan | None]
@@ -4794,6 +4892,9 @@ async def _bulk_write(
     links = dict(zip(uris, await link_targets.resolve_many(org, ns, sent), strict=True))
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
+    # The heads' versions first, as a single write reads them (`prepare_text`). A source
+    # worker's batch read its rows before this call: its commit decides.
+    committed = await documents_repo.head_versions(org, ns, uris) if source is None else {}
     priors = await _bulk_priors(input, uris, source)
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
     kind = await writer_author_kind(stamp, "" if source is not None else None)
@@ -4802,6 +4903,7 @@ async def _bulk_write(
         stamp=stamp,
         embedder=embedder,
         priors=priors,
+        committed=committed,
         links=links,
         screens=screens,
         writer_kind=kind,
@@ -4882,6 +4984,9 @@ async def _bulk_checks(b: _Bulk) -> tuple[list[_KnowledgeBulkEntry], list[_Knowl
     writing = [
         e for e in kept if e.source_uri not in b.outcomes and e.source_uri not in judged.drafts
     ]
+    # Before any entry is embedded: an entry over a head the read left out is not written.
+    b.outcomes.update(await _entries_left_out(org, ns, b.committed, writing, priors))
+    writing = [e for e in writing if e.source_uri not in b.outcomes]
     new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
     await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
     b.carried = await discussion_writes.carried_maps(
@@ -5296,8 +5401,8 @@ async def _bulk_delete(
     # refuse the tombstones only after the retirements and the record below.
     read = dict.fromkeys(uris, 0) | {d.source_uri: d.version for d in latest}
     if kept := await unpublished_head(input.org, input.namespace, read):
-        # A head the full read leaves out: the call deletes and records nothing.
-        raise HeadMoved(kept)
+        # A head above the row this delete read: the call deletes and records nothing.
+        raise await head_refusal(input.org, input.namespace, kept)
     await document_rules.judge_all(
         review_route,
         org=input.org,

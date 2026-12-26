@@ -111,6 +111,7 @@ _CONFIG_OPS: Final = (
     "memory.definitions.list", "memory_schema.list", "namespace.confirm_ontology",
     "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
     "namespace.list_ontology", "namespace.register_ontology", "namespace.set_inherited_ontology",
+    "namespace.plan_ontology", "namespace.apply_ontology",
     "org.model_calls",
     "org.set_model_calls", "policy.list", "policy.set", "stewardship.assign", "stewardship.get",
     "stewardship.list",

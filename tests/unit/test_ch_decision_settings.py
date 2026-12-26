@@ -75,7 +75,7 @@ from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.code.store.index import CodeRepo, code_repo_audience
+from server.code.store.index import CodeRepo, code_repo_audience, preview_parts, preview_rows
 from server.core import (
     absorbs_here,
     backup_points,
@@ -96,6 +96,7 @@ from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import (
     label_reach,
     org_delete,
@@ -120,10 +121,12 @@ from server.erasure.store import (
     speaker_items,
     speaker_suppressions,
     steps_held,
+    steps_index_vectors,
     steps_living_documents,
     steps_memory,
     steps_pg,
     steps_principals,
+    steps_proven,
 )
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
@@ -224,6 +227,7 @@ from server.knowledge.store import group_members as identity_groups
 from server.knowledge.store import mirrors as knowledge_mirrors
 from server.knowledge.store import org_identity as org_identity_store
 from server.knowledge.store import rolling as rolling_store
+from server.knowledge.store import screen_terms as screen_terms_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -251,6 +255,8 @@ from server.memory.api.models_records import MemoryRecordWriteInput, RecordField
 from server.memory.app import (
     curation,
     decision_cascade_acts,
+    decision_current,
+    decision_lineage_write,
     decision_people_read,
     decision_purge,
     decision_versions_read,
@@ -262,6 +268,7 @@ from server.memory.app import (
     run_reads,
     speaker_decisions,
 )
+from server.memory.domain.decision_scope import scope_of
 from server.memory.store import (
     Identity,
     MemoryRow,
@@ -603,6 +610,23 @@ async def _link_check(client: _SettingsRecorder) -> None:
     assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
 
 
+async def _conversation_marks(client: _SettingsRecorder) -> None:
+    """A user erasure's mark of the conversation indexes it drops: the namespaces of the
+    user's copies, and the state of a namespace where the user saved a message."""
+    conversations = CLASS_INDEXES["conversations"]
+
+    async def erased_messages(org: str) -> steps_pg.ErasedMessages:
+        return steps_pg.ErasedMessages(saved=[("team", "t-1", "agent", "m-1")], released=[])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_pg, "erased_messages", erased_messages)
+        await saga_steps._step_mark_conversation_class_vectors_by_user("acme", "ada")
+    index_state.forget(conversations, "acme")  # the fresh read is kept as the org's state
+    # The recorder keeps a statement's first 120 characters, which end before the state
+    # read's table: it is the one statement that selects a slot.
+    assert any(sql.startswith("SELECT namespace, slot, value") for sql, _ in client.sent)
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded, of one it kept with
     an earlier version scrubbed, a proposal deleted and the person's keys cleared, and of
@@ -766,6 +790,37 @@ async def _speaker_gone_judgement(client: _SettingsRecorder) -> None:
     assert held == {uri}
     # The preview record's passages and their runs, then the address's stored copies.
     assert ["loom.speaker_erasure_items" in r for r in read] == [True, True, False], read
+
+
+async def _speaker_held_addresses(client: _SettingsRecorder) -> None:
+    """The saga's read of the addresses of a page it holds: the items it listed `held`,
+    then the wait rows of the erasure at those addresses, read at sequential consistency
+    for the run's org, the page's namespace and the erasure. An address both name is left
+    by `speaker.purge_versions` and the census to the release of its hold; a listed one no
+    wait row names is among the page's unheld."""
+    uri = "zoom://acme/meetings/planning"
+    waiting = {"erasure_id": sw.ERASURE_ID, "source_uri": uri, "state": "waiting"}
+    bound = {"org": sw.ORG, "ns": sw.NS, "eid": sw.ERASURE_ID, "uris": [uri]}
+
+    def of_the_run(rows: Rows) -> Callable[[dict[str, Any]], Rows]:
+        """`rows` for a statement bound to the run's org, the page's namespace, the
+        erasure and the listed address; no row for any other."""
+        return lambda p: rows if all(p.get(k) == v for k, v in bound.items()) else []
+
+    for rows, unheld in (([waiting], []), ([], [uri])):
+        answers: dict[str, Rows | Callable[[dict[str, Any]], Rows]] = {
+            "FROM loom.speaker_erasure_items": [{"key": uri, "value": ""}],
+            "FROM loom.erasure_hold_waits": of_the_run(rows),
+        }
+        read: list[str] = []
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(client, "query_all", _answering(client, answers, read))
+            assert await speaker_saga._unheld(_speaker_run(uri), sw.NS, {uri: {}}) == unheld
+        # The items listed `held`, then the wait rows at those addresses.
+        assert ["loom.speaker_erasure_items" in r for r in read] == [True, False], read
+        assert "FROM loom.erasure_hold_waits" in read[1], read
+        sequential = [s.get("select_sequential_consistency") for _sql, s in client.sent[-2:]]
+        assert sequential == [1, 1], client.sent[-2:]
 
 
 async def _speaker_preview_copy(client: _SettingsRecorder) -> None:
@@ -2152,6 +2207,37 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
 
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
+# A mined decision of the extractor, and a document placing a candidate onto it.
+_DECISION = ("team", "loom-decisions", "-", "-", "decision:" + "a" * 32)
+_PLACING = decision_lineage_write.PlaceContext(
+    org="acme",
+    scope=scope_of("team"),
+    doc_namespace="docs",
+    source_uri="design/retries.md",
+    section="",
+    doc_revision=1,
+    doc_metadata={},
+    doc_user_id="-",
+    item_time=None,
+    texts=(),
+    cited=(),
+    classify=None,
+    widened=True,
+)
+
+
+async def _content_placement(client: _SettingsRecorder) -> None:
+    """A content shard's `placement` reads, which decide what a read serves, whether `place`
+    may issue an id and whether a writer's head insert lands."""
+    from server.core import content_directory, content_placement
+
+    entry = content_directory.Entry(
+        "acme", "team", 7, 11, content_directory.one_entry(1, 1), "active", 1, 1
+    )
+    await content_placement.rows(client, 7, [11])
+    await content_directory.held(client, 7, [11])
+    await content_placement.admits(client, entry)
+
 
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
@@ -2172,6 +2258,20 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
         await handle_memory_dedup_list(MemoryDedupListInput(org="acme", namespace="ns"))
     assert len(client.sent) == 2
     assert not ch.sequential_reads_active()
+
+
+async def _screen_term_reads(client: _SettingsRecorder) -> None:
+    """The reads of an org's outbound screen terms, which decide what an answer for a
+    shared audience may carry: the screen's probe and load
+    (`outbound_screen.current_terms`) and a page of the list. Each reads at sequential
+    consistency too, so a change through one replica applies to the next screen on
+    another."""
+    recorder: Any = client
+    await screen_terms_store.probe("acme", ch=recorder)
+    await screen_terms_store.load("acme", 10, ch=recorder)
+    await screen_terms_store.page("acme", after="", limit=10, contains="x", ch=recorder)
+    assert len(client.sent) == 3
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
 # An agent's change of an assignment over MCP, which keeps the digest the source holds.
@@ -2202,6 +2302,7 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
@@ -2217,15 +2318,30 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         contact_keys=[],
         spellings=["ada"],
     ),
+    # The shared proven-query records a user erasure purges by their writer.
+    "proven query rows": lambda c: steps_proven.proven_query_rows(
+        "acme",
+        ["ada"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Of those, the keys another writer also wrote a version at, which the step leaves.
+    "proven query shared keys": lambda c: steps_proven.shared_keys(
+        "acme",
+        ["ada"],
+        {("team", "proven_query:orders:a:1")},
+        ch=c,  # type: ignore[arg-type]
+    ),
     "speaker erasure census": _speaker_census,
     "speaker people-field decisions": _speaker_people_fields,
     "speaker upstream person keys": _speaker_upstream_keys,
     "speaker kept decisions": _speaker_kept_decisions,
+    "outbound screen term reads": _screen_term_reads,
     "speaker release runner": _speaker_release,
     "speaker selection": _speaker_selection,
     "speaker decisions below a head": _speaker_quoting_below,
     "speaker decisions step": _speaker_recorded_decisions,
     "speaker gone judgement": _speaker_gone_judgement,
+    "speaker held addresses": _speaker_held_addresses,
     "speaker preview copy": _speaker_preview_copy,
     "speaker preview held": _speaker_preview_held,
     # The confirmation's reads of the preview record: a namespace's listed documents, and
@@ -2545,6 +2661,33 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", "helpdesk", ["ada", "user:ada"]
     ),
     "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
+    # The namespaces whose vector index an erasure drops: those holding a row of the
+    # user, and the namespace of an erased session when its conversation graph holds a turn.
+    # Then the partitions of those namespaces it drops.
+    "erased user's index namespaces": lambda c: steps_index_vectors.namespaces_of_user(
+        "acme",
+        "ada",
+        table="loom.conversations_hnsw",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased namespaces' index partitions": lambda c: steps_index_vectors.drop_index_by_namespace(
+        "acme",
+        ["team"],
+        table="loom.conversations_hnsw",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased session's graph turns": lambda c: steps_index_vectors.holds_session_turns(
+        "acme",
+        "team",
+        "s-1",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The namespaces an erasure that stopped before its drop asked to drop, which a user
+    # or session erasure drops too, and the class state a user erasure marks them by.
+    "erasure's pending index drops": lambda c: index_state.pending_drops(
+        CLASS_INDEXES["conversations"], "acme"
+    ),
+    "erased user's conversation index marks": _conversation_marks,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -3147,6 +3290,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),
+    "embedded preview inventory": lambda c: preview_parts.inventory(CodeRepo()._ch),
+    "embedded preview symbol vote": lambda c: preview_rows.vote_names(
+        CodeRepo()._ch, "acme", "code-app"
+    ),
     "fuzzy symbol vote": lambda c: CodeRepo().symbols_fuzzy(
         "acme", "code-app", "quota", vote_only=True
     ),
@@ -3294,6 +3441,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
             [("org-identity", "g1")],
             ch=c,  # type: ignore[arg-type]
         )
+    ),
+    # A placement decides on its target read again under the decision's lease, and a new
+    # proposal supersedes the pending ones this reads.
+    "decision placement target": lambda c: decision_lineage_write._reread(
+        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0)
+    ),
+    "pending proposals a placement supersedes": lambda c: decision_lineage_write._pending(
+        "acme", _DECISION
+    ),
+    # A placement folds the edges this reads, and a retire counts them as other sources.
+    "decision edges a placement or a retire decides on": lambda c: decision_current.key_edges(
+        "acme", _DECISION, None
+    ),
+    # A retire tombstones the versions this reads.
+    "decision versions a retire tombstones": lambda c: decision_current.held_versions(
+        "acme", "team", _DECISION[4]
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(

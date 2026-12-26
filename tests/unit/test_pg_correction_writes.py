@@ -844,9 +844,11 @@ def test_a_frozen_text_longer_than_one_form_field_is_bound_in_parts() -> None:
 def test_a_postgres_restore_replay_scrubs_the_plan_item_of_the_publishing_correction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The replay of a redaction whose version the restore made a live head again scrubs
-    the version in place, and with it the plan item the correction that published it
-    holds, which the restored copy may hold too."""
+    """Under the Postgres authority, the replay of a redaction whose version a Postgres
+    restore made a live head again scrubs the version in place, and with it the plan item
+    the correction that published it holds, which the restored copy may hold too. After a
+    ClickHouse restore Postgres holds the version redacted ("covered"), and the plan item
+    is left as it is."""
     import server.memory.store as memory_repo
     from server.memory.app import curation, restore_reconcile
     from server.memory.domain.delete_marks import correction_trace
@@ -878,6 +880,7 @@ def test_a_postgres_restore_replay_scrubs_the_plan_item_of_the_publishing_correc
     async def redact_item(*args: Any) -> None:
         redacted.append(args)
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", refused_head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", none)

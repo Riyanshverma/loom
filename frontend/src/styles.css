@@ -1935,6 +1935,12 @@ textarea[aria-invalid="true"]:focus-visible {
   [data-testid="select-trigger"] .collection-depth {
     padding-inline-start: 0;
   }
+  /* A team vocabulary row (views/structure/TermRows.tsx), a Loom list row rather than a
+     Click UI component: a subtype is indented one step for each parent type above it among
+     the rows. The row's name says its parent type, so the indent is for the eye only. */
+  .term-depth {
+    padding-inline-start: calc(var(--depth, 0) * var(--spaces-5));
+  }
   /* The Library beside its places (views/LibraryTree.tsx), where <main> has room
      (lib/useTreeHeight.ts): 16.5rem fits "Shared with you" and three levels of a 20-char title. */
   .library-layout {

@@ -265,7 +265,7 @@ class VertexAgentModel:
             ) from None
         parser = _VertexStream(turn)
         with recording("vertex:assistant"):
-            turn.sent = True
+            turn.mark_sent()
             async with model_stream(
                 get_model_client(),
                 "POST",

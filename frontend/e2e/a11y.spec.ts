@@ -950,6 +950,7 @@ test.describe("open overlays", () => {
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
     await dialog.getByLabel(/^Name/).fill("design-notes");
+    await dialog.getByRole("radio", { name: "Enter IDs", exact: true }).click();
     await dialog.getByLabel(/^Folders/).fill("1AbCdEfGhIjKlMnOp");
     await dialog.getByLabel(/^Service account key/).fill('{"type": "service_account", "private_key": "k"}');
     await pickOption(dialog, "Environment tier", "staging");

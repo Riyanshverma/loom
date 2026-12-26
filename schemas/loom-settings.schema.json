@@ -634,6 +634,13 @@
           "type": "string",
           "description": "This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, \"\" = not a cell; set, the process serves only while its cell's rows accept it (docs/architecture/cells.md)."
         },
+        "cell_number": {
+          "default": 0,
+          "maximum": 32767,
+          "minimum": 0,
+          "type": "integer",
+          "description": "This cell's number in the fleet (1 to 32767), unique among the fleet's cells: the high bits of every content org and namespace id the cell issues under the Postgres authority, so no two cells issue one id (docs/architecture/content-directory.md). An org moved to another cell keeps its ids. 0 = no router (LOOM_CELL unset): with LOOM_CELL set, the cell issues no content id while this is 0."
+        },
         "cell_probe_port": {
           "default": 0,
           "maximum": 65535,
@@ -1806,6 +1813,12 @@
           "type": "integer",
           "description": "Dependents re-extracted at once; the batch is bound by ClickHouse read throughput, so more is not faster."
         },
+        "code_ingest_dependents_drain_per_pass": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time; also what a first index slice's drains share."
+        },
         "code_ingest_dependents_enabled": {
           "default": true,
           "type": "boolean",
@@ -2179,7 +2192,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the queued dependents an entry's drain leg re-extracts per ingest pass, the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
+          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
@@ -2766,7 +2779,7 @@
         "code_search_low_risk_from": {
           "default": 0.7,
           "type": "number",
-          "description": "The `retrieval_confidence` from which a code.search result reads `retrieval_risk` \"low\": the best cosine is close to that of a confident hit. A prompt about other code usually scores lower, but about one in five sent to another repository's index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send their prompt pointers from it and, for a bug report, below it the first pick of an answer the pick model words `high` or `medium`."
+          "description": "The `retrieval_confidence` from which a code.search result reads `retrieval_risk` \"low\": the best cosine is close to that of a confident hit. A prompt about other code usually scores lower, but about one in five sent to another repository's index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send their prompt pointers from it and, for a bug report, below it the first pick of an answer the pick model words `high` or `medium`; under their `LOOM_PROMPT_PLAN=compact` no search asks for a pick."
         },
         "code_search_medium_risk_from": {
           "default": 0.35,
@@ -3469,6 +3482,11 @@
           "maxLength": 2000,
           "type": "string",
           "description": "The operator's statement of where the deployment keeps its data, written first in every evidence pack's residency file; '' writes an empty statement."
+        },
+        "deployment_time_zone": {
+          "default": "UTC",
+          "type": "string",
+          "description": "The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date quoted in a mined conversation (\"tomorrow\", \"by Friday\") is read on the day it was said there."
         },
         "doctor_rollback_scan_timeout_s": {
           "default": 600.0,
@@ -6804,6 +6822,13 @@
           "type": "integer",
           "description": "Characters one extraction read takes: a shorter document is read whole, a longer one in windows of whole sections. Sized so a dense window's reply fits the decision_extract cap."
         },
+        "memory_decision_lineage_max_sources": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Sources a mined decision keeps unfolded: past it, the first and latest by said time stay and the earliest restating sources in between fold (their quotes emptied in place)."
+        },
         "memory_digest_listing_max_pages": {
           "default": 256,
           "minimum": 1,
@@ -7858,7 +7883,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds a per-process mentor profile of one (org, namespace, agent) under one label scope is cached; the profile as each token is told it for one audience is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds an (org, namespace, agent) mentor read serves before the agent is read again. A read under a plain label scope is made once for the deployment and stored, and the old one serves meanwhile, up to twice that age; one under another scope is cached per process. The profile as each token is told it for one audience is kept at most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,
@@ -7952,13 +7977,20 @@
         "namespace_health_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds after which a namespace's health summary is re-audited in the background (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached summary serves the pack meanwhile, up to twice that age. 0 disables the summary and its pack section."
+          "description": "Seconds after which a namespace's health summary, audited once for the deployment and stored, is re-audited in the background (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the old summary serves the pack meanwhile, up to twice that age. 0 disables the summary and its pack section."
         },
         "namespace_ontology_cardinality_ttl_s": {
           "default": 60.0,
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds a namespace's accepted ontology (entity types, verbs and their cardinality) is cached for the extractor, the triple writer and the facts reads' entity types."
+        },
+        "namespace_ontology_entries_max": {
+          "default": 5000,
+          "maximum": 100000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Live terms a namespace's vocabulary holds, every kind together (a seed relation's row counts unless hidden); a write that would add one past it is refused."
         },
         "namespace_report_hash_max_bytes": {
           "default": 65536,
@@ -8485,6 +8517,37 @@
           ],
           "type": "string",
           "description": "off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list unless outbound_hosts_implicit is false, and waits until every process checks as this one does."
+        },
+        "outbound_screen_classifier_model": {
+          "default": "",
+          "type": "string",
+          "description": "The model that may also block an answer bound for an audience wider than its asker (outbound_screen_enabled); \"\" = none: detectors and terms only. It can only block: a failure or a reply that is not a clear verdict withholds the answer."
+        },
+        "outbound_screen_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Screen assistant answers bound for an audience wider than the asker, with the email, phone and card detectors and the org's terms, before their first byte leaves. Off: answers are not screened; content.screen still answers. Turn it on once every replica runs this release: an older one serves shared answers unscreened."
+        },
+        "outbound_screen_max_chars": {
+          "default": 200000,
+          "maximum": 2000000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "Most characters one screen reads, what an answer's citations show included; past it content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing is screened in part."
+        },
+        "outbound_screen_terms_max": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most terms one org's outbound screen list may hold; a set that grows the list past it is refused 422, and a stored list past it (the limit lowered) withholds every screened answer until removes bring it under."
+        },
+        "outbound_screen_timeout_ms": {
+          "default": 2000,
+          "maximum": 30000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Milliseconds a screen may take, its term read and classifier included; one that has not finished withholds the answer (content.screen answers 503)."
         },
         "password_link_ttl_seconds": {
           "default": 86400,
@@ -10489,7 +10552,7 @@
           "maximum": 60000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage)."
+          "description": "Milliseconds of server time at which one statement of a document search's vector or literal leg names the leg's read cold (`tier: cold` in coverage)."
         },
         "vector_filter_fetch_multiplier": {
           "default": 10.0,
@@ -10599,19 +10662,21 @@
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of a code branch's chunks and file cards: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`."
         },
         "vector_method_default_conversations": {
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of conversation turns and session summaries: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is."
         },
         "vector_method_default_documents": {
           "default": "hnsw",
@@ -10628,10 +10693,11 @@
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of entity vectors: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is; entity summaries are always scanned."
         },
         "vector_method_default_memory": {
           "default": "codes_first",
@@ -10647,19 +10713,21 @@
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of categories and query nodes: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is; query nodes are always scanned."
         },
         "vector_method_default_tracker": {
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of tracker items: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is."
         },
         "vector_method_threshold_code": {
           "default": 1070000,

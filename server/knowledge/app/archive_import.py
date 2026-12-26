@@ -139,10 +139,14 @@ async def require_fleet() -> None:
     """503 `rollout_incomplete` until every live process runs the archive import table's
     migration (docs/architecture/rolling-upgrades.md): a build before it would sweep an
     open job's upload parts and retire an imported copy the chat API no longer returns. An
-    unread fleet refuses too."""
+    unread fleet refuses too. The op checks first, before it writes anything, so the
+    refusal is resendable on an op that is not idempotent too (`retryable`)."""
     if not await machines.fleet_at(ch.get_client(), ARCHIVE_IMPORT_MIGRATION):
         raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+            machines.ROLLOUT_INCOMPLETE,
+            retry_after_s=30,
+            reason="rollout_incomplete",
+            retryable=True,
         )
 
 
@@ -563,7 +567,9 @@ async def _require_undoable(
     """Refuse an undo of `found` now: 409 while it is open or stalled, or while it still
     reads as its preview's outcome (previewed, expired, superseded or refused), and, with
     `check_publication`, 503 while a document under its addresses still owes its
-    publication. A job that ended may be undone, one that wrote nothing too."""
+    publication. A job that ended may be undone, one that wrote nothing too. A caller asks
+    with `check_publication` before it counts or writes anything, so that refusal is
+    resendable on an op that is not idempotent too (`retryable`)."""
     job_id = found.job.job_id
     now = utc_instant(utc_now())
     _refuse_open(src, (found,), now)
@@ -588,6 +594,7 @@ async def _require_undoable(
             f"{PUBLICATION_RETRY_S} seconds.",
             retry_after_s=PUBLICATION_RETRY_S,
             reason="publication_pending",
+            retryable=True,
         )
 
 

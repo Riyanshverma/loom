@@ -137,9 +137,13 @@ def _gives_back_attempt(e: BaseException) -> bool:
     policy read, so no new one appears. Nor does a step that could not read the legal
     holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
     does a user saga's hypothesis status step that waits for another unfinished erasure
-    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends."""
+    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
+    does a step whose rows wait for a mutation another writer runs on their table
+    (`MutationsAhead`): that mutation ends without this saga."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
+        return True
+    if isinstance(cause, erasure_mutations.MutationsAhead):
         return True
     if isinstance(cause, WaitsForErasure):
         return True

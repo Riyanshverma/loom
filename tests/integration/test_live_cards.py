@@ -234,7 +234,8 @@ async def test_a_column_name_finds_its_table_card_in_the_top_five(
     org, _ = await _added(served, mint_test_token, live_targets)
     writer = token(mint_test_token, org, NS, "writer")
     for uri, content in _NEIGHBOURS.items():
-        body = {"org": org, "namespace": NS, "source_uri": uri, "content": content}
+        # `labels: []`: the writer is a bot, and its documents come from outside Loom.
+        body = {"org": org, "namespace": NS, "source_uri": uri, "content": content, "labels": []}
         written = await post(served, writer, "knowledge.upsert", body)
         assert written.status_code == 200, written.text[:800]
     await _drained()
@@ -308,7 +309,14 @@ async def test_card_text_changes_only_through_the_approved_spec(
             served,
             who,
             "knowledge.upsert",
-            {"org": org, "namespace": NS, "source_uri": uri, "content": "Mine now."},
+            # `labels: []`: a bot's write declares its content, so the answer is the lock's.
+            {
+                "org": org,
+                "namespace": NS,
+                "source_uri": uri,
+                "content": "Mine now.",
+                "labels": [],
+            },
         )
         assert refused.status_code == 422, refused.text[:800]
         assert refused.json()["detail"]["code"] == "LIVE_CARD_LOCKED"

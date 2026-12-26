@@ -55,7 +55,7 @@ from server.erasure.domain.scopes import may_cover
 from server.knowledge.store import datasets, ingestions, pg_datasets, pg_documents
 from server.knowledge.store.documents import DOCUMENT_COLUMNS
 from server.memory.store import pg_memory, refusals
-from server.memory.store.rows import MEMORY_PERSISTED_COLS, parse_memory_value
+from server.memory.store.rows import MEMORY_PERSISTED_COLS, json_column, parse_memory_value
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -980,9 +980,8 @@ def stored_row(ch_row: Mapping[str, Any]) -> dict[str, Any]:
     row["content_sha256"] = _sha_text(row["content_sha256"])
     # ClickHouse reads `Array(UUID)` as UUIDs; a writer's row holds their text.
     row["conflict_with"] = [str(i) for i in row["conflict_with"] or []]
-    # A writer stores the value's own JSON text there for a dict value, else "{}".
     value = str(row.get("value") or "")
-    row["value_json"] = value if isinstance(parse_memory_value(value), dict) else "{}"
+    row["value_json"] = json_column(parse_memory_value(value), value)  # as a writer stores it
     return pg_memory.sparse_row(pg_memory.encode_row(row))
 
 

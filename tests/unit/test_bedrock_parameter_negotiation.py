@@ -121,6 +121,58 @@ async def test_rejected_temperature_is_negotiated_and_remembered(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_negotiated_parameter_is_a_failed_request_before_the_billed_one(monkeypatch):
+    from server.observability import cost_accumulator
+    from tests.fixtures.span_capture import capture
+
+    model = "claude-haiku-4-5"
+    traits.reset_for_tests()
+
+    def respond(request):
+        if "temperature" in json.loads(request.content)["inferenceConfig"]:
+            return httpx.Response(
+                400,
+                headers={"x-amzn-errortype": "ValidationException"},
+                json={"message": "`temperature` is deprecated for this model."},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "output": {"message": {"content": [{"text": "complete"}]}},
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 4, "outputTokens": 1},
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(bedrock, "get_model_client", lambda: client)
+    monkeypatch.setattr(bedrock, "_signed", _signed)
+    try:
+        async with client:
+            with (
+                capture(monkeypatch) as cap,
+                customer.system(),
+                cost_accumulator.isolated_op() as ledger,
+            ):
+                await BedrockLLMClient(model).complete("", "question", temperature=0)
+    finally:
+        traits.reset_for_tests()
+    (call,) = cap.named("llm.other")
+    refused, billed = sorted(cap.named(f"chat {model}"), key=lambda s: s.start_time)
+    assert call.attributes["loom.llm.provider"] == "bedrock"
+    assert call.attributes["loom.llm.attempts"] == 2
+    for attempt in (refused, billed):
+        assert attempt.parent.span_id == call.context.span_id
+        assert attempt.attributes["gen_ai.provider.name"] == "aws.bedrock"
+    assert refused.attributes["error.type"] == "400"
+    assert not [k for k in refused.attributes if k.startswith("gen_ai.usage.")]
+    assert "error.type" not in billed.attributes
+    # The span carries what the ledger booked for the request.
+    assert ledger.cost_usd > 0
+    assert billed.attributes["gen_ai.usage.cost"] == pytest.approx(ledger.cost_usd)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "status,code,message",
     [

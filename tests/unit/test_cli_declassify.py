@@ -1,14 +1,17 @@
 """`loom compliance declassify`: the dry run's print ending with the command that applies
-it, a stale confirm refused on standard error, a confirm that names the rows it left, an
-item by the id a dry run shows, a review of one run, and usage errors."""
+it, which parses back to the dry run's request, a stale confirm refused on standard error,
+a confirm that names the rows it left, the answer's notes on standard error, an item by
+the id a dry run shows, a review of one run, and usage errors."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import shlex
 from typing import Any
 
 import pytest
-from loom import cli_compliance, cli_declassify
+from loom import cli_compliance, cli_declassify, cli_output
 from loom.errors import LoomError
 
 HASH = "b" * 64
@@ -71,6 +74,58 @@ def test_the_dry_run_prints_its_apply_command(
             "drop_namespaces": ["legal"],
         }
     ]
+
+
+def test_the_apply_command_parses_back_to_the_dry_runs_request(
+    sent: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Split as a shell splits it, the printed command parses to the dry run's request with
+    its preview: a value that starts with `-` prints as `--flag=value`, which the parser
+    reads back, and the server prints without its query or fragment."""
+    args = _args(
+        "--namespace",
+        "team",
+        "--run",
+        "r1",
+        "--reviewed",
+        "--reason",
+        "-checked by ops",
+        "--server",
+        "https://loom.example.com/?token=t#frag",
+        "--dry-run",
+    )
+    assert cli_compliance.run(args, None) == 0
+    line = capsys.readouterr().out.splitlines()[-1]
+    words = shlex.split(line.removeprefix("apply: "))
+    assert words[:3] == ["loom", "compliance", "declassify"]
+    assert "--reason=-checked by ops" in words
+    assert "token=t" not in line and "frag" not in line
+    again = _args(*words[3:])
+    assert again.server == "https://loom.example.com/"
+    assert cli_declassify.body(again) == {**sent[0], "dry_run": False, "preview_sha256": HASH}
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_the_answers_notes_go_to_standard_error_after_a_text_answer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    answer = {**ANSWER, "ignored_args": ["limit"], "degraded": ["titles"]}
+
+    async def call(args: argparse.Namespace, base_url: str | None, request: dict[str, Any]) -> Any:
+        return answer
+
+    monkeypatch.setattr(cli_declassify, "_call", call)
+    argv = ["--namespace", "team", "--run", "r1", "--reason", "r", "--dry-run"]
+    assert cli_compliance.run(_args(*argv, *(["--json"] if as_json else [])), None) == 0
+    out, err = capsys.readouterr()
+    if as_json:
+        assert json.loads(out) == answer and err == ""
+    else:
+        assert out.splitlines()[0] == "3 rows"
+        assert err.splitlines() == [
+            cli_output.ignored_line(answer),
+            "degraded: titles",
+        ]
 
 
 def test_a_stale_confirm_exits_1(

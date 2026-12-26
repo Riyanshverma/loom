@@ -305,7 +305,11 @@ async def compare(origin: str, graph: Path, directory: Path) -> dict[str, Any]:
     await index_branch(org, repo, "release", RELEASE_NAMESPACE)
     writer = Loom(origin, org, WRITER, "writer")
     try:
-        memory = writer.mcp.tool("loom_memory_set", namespace=NAMESPACE, memory_key=KEY, value=note)
+        # The writer's token is a bot's that has read nothing in Loom, and such a write
+        # declares where its content comes from: `labels=[]`, from outside Loom.
+        memory = writer.mcp.tool(
+            "loom_memory_set", namespace=NAMESPACE, memory_key=KEY, value=note, labels=[]
+        )
     finally:
         writer.close()
     reviewer = Loom(origin, org, REVIEWER, "writer", namespaces=(NAMESPACE, RELEASE_NAMESPACE))

@@ -16,6 +16,13 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   --namespace shared-lessons --agent okf-sync --prune
 ```
 
+A public Loom that has or had
+[mirrored sources](../architecture/document-sources.md#the-session-rule) refuses each
+`memory.set` of a job with 409 `SESSION_PROTECTION_REQUIRED`, since a job has no terminal.
+It does not refuse the deletes of `--prune`, so a memory renamed at the source would lose
+its copy and get no new one. Set `LOOM_SESSION_PROTECTION=v1` in the job's environment
+before the first run against such a Loom.
+
 ## What a run writes
 
 - **Nothing, when nothing changed.** The import reads the live rows and pending proposals

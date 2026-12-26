@@ -53,7 +53,7 @@ async def _unit(repo: _Repo, *, row: dict[str, Any] | None = None, include_body:
     parts = await _symbol_bodies(
         repo, "org", "code-repo", CodeSymbolInput(include_body=include_body), [symbol]
     )
-    return _unit_with_body(symbol, parts[0], {})
+    return _unit_with_body(symbol, parts[0])
 
 
 @pytest.mark.parametrize(
@@ -138,7 +138,7 @@ async def test_a_large_container_without_source_discloses_omission_and_keeps_out
     parts = await _symbol_bodies(
         ContainerRepo([]), "org", "code-repo", CodeSymbolInput(token_budget=budget), [symbol]
     )
-    unit = _unit_with_body(symbol, parts[0], {})
+    unit = _unit_with_body(symbol, parts[0])
     assert unit.body == "" and unit.elided and unit.granularity == "card"
     if budget == 200:
         assert unit.next == "code.outline path=module.py"

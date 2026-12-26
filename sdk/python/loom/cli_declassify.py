@@ -27,11 +27,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+from loom import cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import LoomError
 
@@ -150,27 +150,23 @@ def body(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def apply_command(args: argparse.Namespace, preview: str) -> str:
-    """The dry run's own command with `--confirm <preview>` in place of `--dry-run`, each
-    argument quoted for the shell."""
-    words = ["loom", "compliance", "declassify", "--namespace", args.namespace]
+    """The dry run's own command with `--confirm <preview>` in place of `--dry-run`, and
+    the session options of the run, through the printer: the typed values as sent, the
+    preview hash, the answer's text, quoted and escaped."""
+    words = ["loom", "compliance", "declassify", *cli_output.option("--namespace", args.namespace)]
     for item in args.item:
-        words += ["--item", item]
+        words += cli_output.option("--item", item)
     if args.run is not None:
-        words += ["--run", args.run]
+        words += cli_output.option("--run", args.run)
     for pair in args.filter:
-        words += ["--filter", pair]
+        words += cli_output.option("--filter", pair)
     for name in args.drop:
-        words += ["--drop", name]
+        words += cli_output.option("--drop", name)
     if args.reviewed:
         words.append("--reviewed")
     if args.reason:
-        words += ["--reason", args.reason]
-    for flag in ("org", "server", "profile"):
-        value = getattr(args, flag, None)
-        if value:
-            words += [f"--{flag}", value]
-    words += ["--confirm", preview]
-    return shlex.join(words)
+        words += cli_output.option("--reason", args.reason)
+    return cli_output.typed_command(words, cli_output.session_words(args), ["--confirm", preview])
 
 
 def render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
@@ -234,4 +230,5 @@ def run_declassify(args: argparse.Namespace, base_url: str | None) -> int:
     else:
         for line in render(args, answer):
             print(line)
+        cli_output.print_notes(answer)
     return 0

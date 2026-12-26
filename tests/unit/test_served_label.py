@@ -12,6 +12,7 @@ import pytest
 from server.memory.api.models_kinds import KindState
 from server.memory.domain import memory_stage, record_kinds, served_label
 from server.memory.domain.event_refs import EventFlag
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.settings import settings
 
 UNDECIDED = "(undecided)"
@@ -544,6 +545,14 @@ def test_an_unconfirmed_meeting_or_chat_decision_is_labelled_a_lead() -> None:
     assert served_label.legend(["(unconfirmed chat, this session only)"]) == (
         f"{served_label.UNCONFIRMED_PART}."
     )
+
+
+@pytest.mark.parametrize("origin", DISCUSSION_ORIGINS)
+def test_the_legend_explains_the_unconfirmed_label_of_every_discussion_origin(
+    origin: str,
+) -> None:
+    assert served_label.unconfirmed_of({"origin": origin, "confirmation": {"state": "unconfirmed"}})
+    assert served_label.legend([f"(unconfirmed {origin})"]) == f"{served_label.UNCONFIRMED_PART}."
 
 
 def test_out_of_date_and_contradicted_absorb_the_unconfirmed_words() -> None:

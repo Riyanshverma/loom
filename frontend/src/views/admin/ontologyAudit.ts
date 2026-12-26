@@ -9,6 +9,41 @@ import { isRecord } from "../../lib/guards";
 const REGISTER = "namespace.register_ontology";
 const CONFIRM = "namespace.confirm_ontology";
 const SET_INHERITED = "namespace.set_inherited_ontology";
+const APPLY = "namespace.apply_ontology";
+
+/** What an apply did to one term, by its action; the others are worded as a register's. */
+const APPLIED: Record<string, string> = {
+  follow: "Followed the seed's {name} again",
+  hide: "Hid {name}",
+  show: "Showed {name} again",
+  retire: "Retired {term}",
+};
+
+/** An apply's row: a written term's, as a set_inherited or register row words what it did,
+ *  then its source; or the apply's summary, which names no term (kind "-"). */
+function appliedSentence(text: (k: string) => string, subject: Record<string, unknown>, term: string): string {
+  const sourceClass = text("source_class");
+  const starter = text("starter");
+  if (text("kind") === "-") {
+    const n = typeof subject["written"] === "number" ? subject["written"] : 0;
+    const terms = `${n} term${n === 1 ? "" : "s"}`;
+    if (sourceClass === "file") return `Applied a file: ${terms} written`;
+    if (sourceClass === "starter") return `Added starter ${starter}: ${terms} written`;
+    if (n && subject["accepted"] === n) return starter ? `Accepted ${terms} from ${starter}` : `Accepted ${terms}`;
+    return `Changed ${terms}`;
+  }
+  const moved = APPLIED[text("action")];
+  // '' before: the apply created the term
+  const before = text("status_before") ? { status: text("status_before") } : null;
+  const said = moved
+    ? moved.replace("{name}", text("name")).replace("{term}", term)
+    : `${registerVerb(before, { status: subject["status_after"] })} ${term}`;
+  if (sourceClass === "file") {
+    const commit = text("commit");
+    return `${said} from a file${commit ? ` at ${commit.slice(0, 12)}` : ""}`;
+  }
+  return sourceClass === "starter" ? `${said} from starter ${starter}` : said;
+}
 
 /** What a set_inherited_ontology row did to a seed relation, by action, and what its dry
  *  run previewed. */
@@ -87,5 +122,6 @@ export function ontologySentence(eventType: string, subject: Record<string, unkn
     return `${registerVerb(subject["before"], subject["after"])} ${term}`;
   }
   if (eventType === SET_INHERITED) return inheritedSentence(text, subject);
+  if (eventType === APPLY) return appliedSentence(text, subject, term);
   return null;
 }

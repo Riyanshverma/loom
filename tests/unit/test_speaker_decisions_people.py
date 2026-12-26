@@ -270,9 +270,9 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two writers each hold an active record of one key: each is its own decision, read
-    under its decision key with its own records, memory versions and pending proposals.
-    Fails on a read that answers one writer a key, whichever it keeps, or another writer's
-    versions under a writer's decision key."""
+    under its decision key with its own records, memory versions and proposals, a
+    superseded one too. Fails on a read that answers one writer a key, whichever it keeps,
+    another writer's versions under a writer's decision key, or only pending proposals."""
     asked: dict[str, Any] = {}
 
     async def active(org: str, ns: str, keys: Any) -> list[DecisionRecord]:
@@ -303,7 +303,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     async def first(org: str, ns: str, schema: str, keys: Any) -> dict[str, int]:
         return {"e0": 10, "e1": 20, "p0": 12, "p1": 15}
 
-    async def pending(org: str, ns: str, keys: Any) -> dict[str, list[Proposal]]:
+    async def stored(org: str, ns: str, keys: Any) -> dict[str, list[Proposal]]:
         proposal = Proposal(
             key=P_KEY,
             proposal_id="prop-1",
@@ -314,7 +314,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
             source_uri=PLANNING,
             doc_user_id="-",
             quotes=(),
-            state="pending",
+            state="superseded",
             decided_by="",
             decided_at=None,
             created_at=sw.WHEN,
@@ -327,7 +327,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     monkeypatch.setattr(dvr.decision_sources, "edges_of_decisions", edges)
     monkeypatch.setattr(dvr.records, "writer_versions", writer_versions)
     monkeypatch.setattr(dvr.records, "first_versions", first)
-    monkeypatch.setattr(dvr.decision_proposals, "pending_of", pending)
+    monkeypatch.setattr(dvr.decision_proposals, "stored_of", stored)
     read = await dvr.versions("acme", NS, ["k1"], with_proposals=True)
     assert asked == {
         "history": [("k1", *_EXTRACTOR), ("k1", *_PLANNER)],
@@ -339,6 +339,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
         E_KEY: [("e0", False, (10,)), ("e1", True, (20,))],
         P_KEY: [("p0", False, ()), ("p1", True, (15,)), ("prop-1", False, ())],
     }
+    assert (read[P_KEY][-1].proposal, read[P_KEY][-1].status) == (True, "superseded")
 
 
 async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_versions(

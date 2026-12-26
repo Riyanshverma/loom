@@ -682,7 +682,7 @@ def _query_at(
         source_classes=list(input.source_classes),
         formats=list(input.formats),
         block_types=list(input.block_types),
-        every_token=words if input.match == "all" else [],
+        **live.every_word(input, words),
         docset=live.docset_of(input),
         tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],

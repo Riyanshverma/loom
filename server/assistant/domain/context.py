@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from typing import Any, Final
 
 from server.assistant.domain.steps import LABEL_MAX, clean
@@ -245,12 +245,20 @@ def description(op: str, *, over_a_set: bool) -> str:
 
 
 # What the model reads about `live.query`, offered when the answer's catalogue lists live
-# operations it may run, whatever the question (`agent._mode`). It is the same for every
-# answer: the operations are listed as data in the system block (`live_block`).
-LIVE_DESCRIPTION: Final = (
+# operations it may run, whatever the question (`agent._mode`): `LIVE_SQL_DESCRIPTION`
+# where a live source of its set runs ad hoc SQL (`ad_hoc_engines`), else
+# `LIVE_DESCRIPTION`. Neither names an operation: they are listed as data in the system
+# block (`live_block`).
+_LIVE_CALLS: Final = (
     "Run approved live operations of this answer's namespaces, those listed under Live "
     "operations, each `op` named <namespace>/<live source>/<operation> with its typed "
-    "`params`; each call that answers carries the `cite` marker a live citation writes."
+    "`params`"
+)
+_LIVE_CITED: Final = "; each call that answers carries the `cite` marker a live citation writes."
+LIVE_DESCRIPTION: Final = f"{_LIVE_CALLS}{_LIVE_CITED}"
+LIVE_SQL_DESCRIPTION: Final = (
+    f"{_LIVE_CALLS}, or one read-only SQL statement, `sql`, on a live source, `source` "
+    f"named <namespace>/<live source>, where its admin turned ad hoc SQL on{_LIVE_CITED}"
 )
 # An admin wrote each title and parameter in the live source's approved spec, so the
 # lines sit in a `data` fence (`prompt_fence.fence_data`), whose note the instructions give.
@@ -283,16 +291,35 @@ def live_offer(
     card's in its own order."""
     place = {namespace: i for i, namespace in enumerate(members)}
     serving = sorted(
-        (
-            card
-            for card in cards
-            if card.get("type") == "registration"
-            and card.get("state") in _SERVING
-            and card.get("namespace") in place
-        ),
+        _serving(cards, place),
         key=lambda card: (place[card["namespace"]], str(card.get("name"))),
     )
     return {op["address"]: op for card in serving for op in _card_operations(card)}
+
+
+def ad_hoc_engines(cards: Sequence[Mapping[str, Any]], members: Sequence[str]) -> set[str]:
+    """The engines of the live sources of an answer over `members` that run text a reader
+    wrote now: those whose registration card, of a registration that serves now
+    (`_SERVING`), says so (`ad_hoc_sql`, which holds the deployment's switch and the
+    source's)."""
+    return {
+        str(live.get("engine"))
+        for card in _serving(cards, members)
+        if isinstance(live := card.get("live"), Mapping) and live.get("ad_hoc_sql") is True
+    }
+
+
+def _serving(
+    cards: Sequence[Mapping[str, Any]], members: Container[str]
+) -> Iterator[Mapping[str, Any]]:
+    """The registration cards of `cards` that serve now (`_SERVING`), of `members`."""
+    return (
+        card
+        for card in cards
+        if card.get("type") == "registration"
+        and card.get("state") in _SERVING
+        and card.get("namespace") in members
+    )
 
 
 def _card_operations(card: Mapping[str, Any]) -> list[Mapping[str, Any]]:

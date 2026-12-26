@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from server.core.diagnostics import public_only
 from server.observability.metrics import _short_label
 from server.settings import settings as _settings
 
@@ -37,6 +38,13 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
+# The steps `after_write.schedule` queued on this process (not detached), most after a
+# request's answer, that have not ended, each by its task with its step's name and when it
+# was queued (monotonic seconds); a step that falls behind shows as a growing age.
+_steps_running: dict[object, tuple[str, float]] = {}
+# The names of the steps this process has queued: one with none running reads 0, since a
+# pushed series that stops keeps its last age.
+_steps_seen: set[str] = set()
 # The age of the oldest privacy removal not yet purged and when it was read (Unix
 # seconds), set at each pass of `knowledge_document_purge`
 # (`server/knowledge/workers/document_purge.py`).
@@ -595,6 +603,20 @@ def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | No
         callbacks=[_cached_series(cache, "search_leg_searches")],
         description="Searches whose statements read in a leg over the last 10 minutes, by leg",
         unit="{search}",
+    )
+
+
+def _register_decision_strata_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The decision strata below the quality gate, per origin. No probe, no gauge. Cached
+    five minutes: a report moves it, at an admin's request."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.decision.stratum.below_gate",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "decision_strata_below_gate")],
+        description="Namespaces whose open decision stratum task's latest report has a "
+        "figure below the decision quality gate for this `origin`; 0 for an origin none has",
+        unit="{namespace}",
     )
 
 
@@ -1465,8 +1487,8 @@ def _register_code_plane_gauges(meter: Any, series: Callable[[str], Callable[[An
 
 
 def _register_worker_gauges(meter: Any) -> None:
-    """Supervised worker failures and walks, what the workers' passes last read, and the
-    Langfuse breaker; no store is touched."""
+    """Supervised worker failures and walks, the ages of after-write steps, what the
+    workers' passes last read, and the Langfuse breaker; no store is touched."""
 
     def _streaks(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1506,6 +1528,15 @@ def _register_worker_gauges(meter: Any) -> None:
         description="Seconds since the current walk of a repair scan over loom.memory "
         "began, per worker (embedding_worker, entity_extractor). It grows past the "
         "walk's usual length when the walk stalls.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.after_write.oldest_step_seconds",
+        callbacks=[_oldest_steps],
+        description="Age of this process's oldest unfinished step of each kind that "
+        "after_write.schedule queued (not detached), from its queueing; 0 for a step it "
+        "queued before with none running.",
         unit="s",
     )
 
@@ -2276,6 +2307,7 @@ def register_state_gauges(
     restore_drill_probe: Callable[[], CodeSeries] | None = None,
     replicas_probe: Callable[[], CodeSeries] | None = None,
     search_leg_probe: Callable[[], CodeSeries] | None = None,
+    decision_strata_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -2306,6 +2338,9 @@ def register_state_gauges(
 
     `search_leg_probe` feeds the searches and the CPU per search of each search leg, from
     one `system.query_log` read over every replica on the lease holder.
+
+    `decision_strata_probe` feeds the decision strata below the quality gate, per origin,
+    from one `loom.decision_strata` read on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -2326,6 +2361,7 @@ def register_state_gauges(
         _register_restore_drill_gauge(meter, restore_drill_probe)
         _register_replica_gauges(meter, replicas_probe)
         _register_search_leg_gauges(meter, search_leg_probe)
+        _register_decision_strata_gauge(meter, decision_strata_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_config_changed_gauge(meter)
@@ -2566,6 +2602,28 @@ def set_repair_walk_started(worker: str, started: float) -> None:
     try:
         with _worker_failure_lock:
             _repair_walk_started[_short_label(worker)] = float(started)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def note_step_queued(task: object, step: str) -> None:
+    """Publish that `after_write.schedule` just queued the step `task`, unless private work
+    queued it. Never raises."""
+    try:
+        with _worker_failure_lock:
+            name = _short_label(step)
+            _steps_running[task] = (name, time.monotonic())
+            _steps_seen.add(name)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def note_step_ended(task: object) -> None:
+    """Publish that `task` ended. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _steps_running.pop(task, None)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2977,6 +3035,18 @@ def _live_probe_failing_reading(_options: Any) -> Any:
             return []
         failing = _live_probe_failing
     return [Observation(failing)]
+
+
+def _oldest_steps(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    now = time.monotonic()
+    with _worker_failure_lock:
+        running = list(_steps_running.values())
+        ages = dict.fromkeys(_steps_seen, 0.0)
+    for step, queued in running:
+        ages[step] = max(ages[step], now - queued)
+    return [Observation(age, attributes={"step": s}) for s, age in ages.items()]
 
 
 def _repair_walk_ages(_options: Any) -> Any:

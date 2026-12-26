@@ -9,7 +9,9 @@ six hours, and sweeps it with the cascade after a write, a change to the documen
 edges cite or a sweep that left work, or every six hours; `decision_cascade_enabled` off
 stops the cascade. Its review leg reads the decisions with a review record written since
 its last pass, and stores the record of each attestation no record explains
-(`review_records_backfilled`) (`server.memory.app.decision_cascade`;
+(`review_records_backfilled`). Once no live server stores the extractor as a mined
+decision's maker, it empties the extractor from the decision maker of each record an
+older build mined (`makers_emptied`) (`server.memory.app.decision_cascade`;
 docs/architecture/decision-lineage.md, docs/architecture/memory-architecture.md
 "Decision reviews")."""
 

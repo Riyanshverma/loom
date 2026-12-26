@@ -13,7 +13,10 @@ must name a proof. A row of an op that echoes the audience it read for names
 `"audience": "audience"`: an SDK then counts an `X-Loom-Audience` request header as an
 audience sent, and an answer without the echo as not applied. The generators' table
 (`scripts/codegen/common.py` `applied_fields()`) adds `reply_offset` to every op whose input
-takes `ReplyResume`: a server a release behind serves a continuation from the start."""
+takes `ReplyResume`, since a server a release behind serves a continuation from the start,
+and to every op with a contract each field `contract_fields` returns that its row here
+lacks and `UNCHECKED_CONTRACT_FIELDS` does not name, with no proof: an SDK checks every
+other field of a pinned op, whether or not its row here names it."""
 
 # The fields a labelled write declares its derivation with, and the answer field a server
 # that applies them sends.
@@ -81,11 +84,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # nothing that proves a default answer set. A call that sends only
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
-    # and stores nothing.
+    # and stores nothing. A server that does not keep decision categories treats
+    # `decision_categories` alike: it names the field in `ignored_args` beside another
+    # setting it writes, and refuses a call that sends only the list with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
         "default_label": "",
@@ -149,7 +155,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that does not restrict names `classification` and stores nothing of it, and
     # one that does not keep the memory protection, the automatic clean-up or the person
     # grouping names it. A server that stores `label_person_writes` echoes it; one a release
-    # behind names the other label settings in `ignored_args`, and a default answer set.
+    # behind names the other label settings in `ignored_args`, a default answer set and
+    # `decision_categories` likewise.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -158,6 +165,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "attribution_opt_out_remove": "",
         "classification": "classification",
         "clean_up_auto": "",
+        "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
         "default_label": "",
@@ -186,10 +194,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "transitive": "",
         "usage_notes": "",
     },
-    # A server a release behind answers every entry, unfiltered, and names `names` in
-    # `ignored_args`; it counts no entity and names `counts` there. A count that failed
-    # answers `type_counts: null` with the entries, which is no refusal of the field.
-    "namespace.list_ontology": {"counts": "", "names": ""},
+    # A server a release behind answers every entry, unfiltered, and no applied files,
+    # and names `names` and `files_source` in `ignored_args`; it counts no entity and
+    # names `counts` there. A count that failed answers `type_counts: null` with the
+    # entries, which is no refusal of the field.
+    "namespace.list_ontology": {"counts": "", "files_source": "", "names": ""},
     # A server a release behind drafts from the namespace's memories alone, none from
     # code, and names the three fields in `ignored_args`.
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
@@ -534,13 +543,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # as for knowledge.search. A server a release behind gives the live sources its own
     # deadline and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude`,
-    # `collapse_documents` and the unchecked `prefer` and `rewrite` as for knowledge.search.
-    # One a release behind searches its default scope for `namespaces`, and serves the
-    # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
-    # names each in `ignored_args`. The ranking options change the order, not what is
-    # read, so they are not checked. `recheck_permissions`, `expand` and the link filters
-    # as for knowledge.search, and so are the facet fields.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude` and
+    # `collapse_documents` as for knowledge.search. One a release behind searches its
+    # default scope for `namespaces`, and serves the documents without `session_ids`,
+    # `source_classes`, `formats` or `block_types`; it names each in `ignored_args`.
+    # `recheck_permissions`, `expand` and the link filters as for knowledge.search, and so
+    # are the facet fields. The ranking options, `prefer` and `rewrite` among them, change
+    # the order, not what is read, and this row leaves them out; the op has a contract, so
+    # an SDK checks them all the same.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -609,4 +619,46 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "working_memory.append": _RUN_LABEL_FIELDS,
     "working_memory.replace": _RUN_LABEL_FIELDS,
     "working_memory.set": _RUN_LABEL_FIELDS,
+}
+
+# The fields of an op with a contract that no SDK checks, each with why. A field is here for
+# one of two reasons:
+# - a server a release behind names it in `ignored_args`, but what changes without it is
+#   when the answer returns, not what is stored or read, and SDK tools send it on every
+#   call, so an error would refuse calls the server served;
+# - a server that knows it may still name it in `ignored_args` for a reason the caller
+#   cannot see in its own request, such as its role, so an error would refuse a call
+#   served as designed that the caller could not avoid; the caller reads `ignored_args`
+#   for it itself, as `loom sources catalog --lint` does.
+# A field a current server names for a reason the request shows stays checked and is
+# declared in `NAMED_CONTRACT_FIELDS` below.
+UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
+    "knowledge.catalog": {
+        "lint": (
+            "named for the caller's role, which its request does not show: a caller who is "
+            "no admin of a namespace it read, or who reads for an audience, gets no card_lint"
+        ),
+    },
+    "memory.set": {
+        "wait_for_verdict": (
+            "the SDK tools and framework adapters send it on every remember; a server that "
+            "does not know it stores the memory and answers before the verdict, and an error "
+            "there would only make a caller that retries write it twice"
+        ),
+    },
+}
+
+# The fields of an op with a contract that a server of this release names in
+# `ignored_args` on purpose, for a reason the caller's own request shows, each with that
+# reason. Every SDK checks them like any other contract field: the caller can leave the
+# field out. `tests/unit/test_ignored_args_census.py` holds every contract field that a
+# pinned op's handler module, or a `server.` module it imports, names in `ignored_args` to
+# this table or to `UNCHECKED_CONTRACT_FIELDS`.
+NAMED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
+    "knowledge.get": {
+        "links": (
+            "named at a past time, where links are read only as they stand now, and for a "
+            "catalogue card, which no link names: the request shows both"
+        ),
+    },
 }

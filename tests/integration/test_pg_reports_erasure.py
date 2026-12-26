@@ -20,7 +20,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import mode_steps, pg, pg_code_repos
+from server.core import label_scope, mode_steps, pg, pg_code_repos
 from server.erasure.domain.person_keys import person_keys
 from server.erasure.store import steps_ledgers, steps_pg
 from server.knowledge.domain import reports as rules
@@ -55,7 +55,7 @@ async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
 
 def _row(org: str, ns: str, report_id: str, **cols: Any) -> dict[str, Any]:
-    """A report row as the ClickHouse store answers it."""
+    """A report as the Postgres head holds it, without ClickHouse label columns."""
     row: dict[str, Any] = {
         "org": org,
         "namespace": ns,
@@ -400,7 +400,7 @@ async def test_a_user_erasure_leaves_what_the_clickhouse_step_leaves(admin: Any)
     await _insert(seed)
     async with stores() as ch:
         for row in seed:
-            await reports.insert_version(row, ch=ch)
+            await reports.insert_version({**label_scope.head_defaults(), **row}, ch=ch)
         await steps_ledgers.delete_knowledge_reports_by_user(org, spellings, ch=ch)
         found = await ch.query_all(
             f"SELECT {', '.join(reports.COLUMNS)} FROM loom.knowledge_reports FINAL"
@@ -410,11 +410,15 @@ async def test_a_user_erasure_leaves_what_the_clickhouse_step_leaves(admin: Any)
     assert await steps_pg.delete_pg_reports_by_user(org, spellings) == 10
     expected = {(r["org"], r["report_id"]): dict(r) for r in found}
     rows = await admin.fetch(
-        f"SELECT {', '.join(pg_reports.COLUMNS)} FROM loom.knowledge_reports"
+        f"SELECT {', '.join(rules.PG_COLUMNS)} FROM loom.knowledge_reports"
         " WHERE org = ANY($1::text[])",
         [org, other_org],
     )
-    actual = {(r["org"], r["report_id"]): pg_reports.HEADS.out(r) for r in rows}
+    # The label columns live only in ClickHouse. Compare them to the defaults we wrote.
+    actual = {
+        (r["org"], r["report_id"]): {**label_scope.head_defaults(), **pg_reports.HEADS.out(r)}
+        for r in rows
+    }
     assert actual == expected
     assert set(actual) == {
         (org, r)
@@ -492,6 +496,7 @@ async def test_a_users_page_reads_only_the_reports_that_name_the_user(
     assert heap["Actual Rows"] == min(named, limit)
 
 
+@pytest.mark.usefixtures("erasure_history")
 @pytest.mark.parametrize("every", [1_000, 1])
 async def test_a_users_counts_read_only_the_reports_that_name_the_user(
     admin: Any, monkeypatch: pytest.MonkeyPatch, every: int
@@ -521,6 +526,7 @@ async def test_a_users_counts_read_only_the_reports_that_name_the_user(
         assert (gin["Index Name"], gin["Actual Rows"]) == ("knowledge_reports_person_keys", named)
 
 
+@pytest.mark.usefixtures("erasure_history")
 async def test_the_census_and_the_failover_guard_count_what_the_step_changes(
     admin: Any,
 ) -> None:

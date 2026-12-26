@@ -66,6 +66,11 @@ For a `_CENSUS` table:
 - `session_step` names the owner step in the session scope, where the census finds the
   session's rows by the table's column in `SESSION_TABLES` (`server/erasure/domain/scopes.py`),
   or org-wide when `ns_pred` is `"1"`; empty means the session scope does not count the table.
+- `session_where` is the session-scope predicate of a table whose rows do not name their
+  session in a column, used in place of `SESSION_TABLES`: a turn's copy in the conversation
+  graph tables leaves `session_id` at `'-'`, and `SESSION_TURN_COPIES`
+  (`server/erasure/store/predicates.py`) finds it by its key. `None` leaves the session's
+  rows to the rule above.
 - `speaker_step` names the owner step in the speaker scope; empty means the speaker scope
   does not count the table.
 - `not_residue` is the predicate of the rows in scope that no count takes as residue.

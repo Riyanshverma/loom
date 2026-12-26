@@ -155,6 +155,11 @@ is stored and served as that string: no op answers it in another spelling, and
 the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one the write
 answered.
 
+The JSON column names a field by its path, so it cannot hold an object that gives one path
+two values, such as `{"a.b": 1, "a": {"b": 2}}`, or a value and members, such as
+`{"a": 1, "a.b": 2}`. Such a value is stored in the row's text alone and every op serves it
+as written. Its JSON column holds `{}`.
+
 An op reads the object from the row's text. Three reads take it from the row's JSON column
 instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), the `value_json`
 field of `namespace.snapshot`, and an op's read of a row whose text is no object (an
@@ -176,6 +181,16 @@ delete, a restore) carries the row's text byte for byte: the spacing and key ord
 writer stored, a whole float as `1.0`, a null member. A row whose text was written by a
 build that copies the served value holds the object as ClickHouse renders it, and keeps
 that text until `memory.set` stores the key's value again.
+
+Under the Postgres authority `memory.get` serves and hashes a head's text, whatever its JSON
+column holds. A row restored from a snapshot made on ClickHouse, or reinstated by
+`namespace.rollback` from ClickHouse's history, holds the object in that column as ClickHouse
+renders it (a whole float as an integer, no null member). `memory.set` counts a value as said
+again when its hash is the one stored with the row: that of the text, except in a row
+[verified on ClickHouse](../features/memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore).
+A read at a past time comes from ClickHouse's copy and serves an object as the
+JSON type renders its text. A number `memory.aggregate` reads and the SQL views come from
+that copy's JSON column.
 
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,

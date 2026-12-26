@@ -34,7 +34,12 @@ late writer left that stay in the table. Of the staged build: a killed graph mut
 sent again, a finished one ClickHouse no longer lists read as killed, a mutation that
 ended between the build's reads sent again, an old graph served past an audit period
 from the build's start or by figures its parts left behind, and a ready index left
-without its stamp behind the fleet gate. Of the warm-ups: a graph whose warm-up read
+without its stamp behind the fleet gate. Of the moves to a scan or to clusters: a
+move's graph dropped before its check passed, or served after a process below the
+migration beat past its kept stamp, a move a graph turn wrote over turned off
+or taken by an `ivf` build, a memory namespace set to a scan left queued for a check
+no pass runs, and the rows of a graph an earlier release's `ivf` build left behind
+kept. Of the warm-ups: a graph whose warm-up read
 fails on the index itself still called warm on any replica, one whose read met a busy
 or unreachable ClickHouse called cold, and search counts read for an index no search
 reads. The statements run on a real ClickHouse in
@@ -64,13 +69,16 @@ from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.store import steps_index_vectors
 from server.knowledge.app import vector_index_build as build
+from server.knowledge.app import vector_method_move
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_build
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.settings import settings
 from server.workers import pass_context, registry
 from tests.unit.ch_fake import RecordingCH
@@ -97,6 +105,8 @@ WALKS = {
 FILLS = {reads.fill: key for key, reads in WALKS.items()}
 MISSINGS = {reads.missing: key for key, reads in WALKS.items()}
 COUNTS = {sql: key for key, sql in repo._COUNTS.items()}
+# The class indexes' state reads a pass makes for the budget: no class has a graph here.
+_CLASS_BUILD_STATES = {index_state.sql(spec).build_states for spec in CLASS_INDEXES.values()}
 # The staging statements every plane shares, as the document index sends them.
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
 REPLACE = staging.replace_sql(DOCUMENT_INDEX)
@@ -207,7 +217,7 @@ class _CH:
         self.index[scope] = [k for k, live in self.chunks.get(scope, {}).items() if live]
         times = {vi.STARTED_AT: 700, vi.DROPPED_AT: 690, vi.READY_AT: 600, vi.AUDITED_AT: 600}
         named = {"reset": 0, "model": MODEL, "width": WIDTH, **times, **detail}
-        self.times[scope] = {k: int(named.pop(k) * 1000) for k in list(named) if k in engine._TIMES}
+        self.times[scope] = {k: int(named.pop(k) * 1000) for k in list(named) if k in vi.ROW_TIMES}
         self._row(scope).update(
             build=vi.READY, build_detail=json.dumps(named), build_age_ms=int(age_s * 1000)
         )
@@ -340,13 +350,21 @@ class _CH:
             return [self._shown(s) for s in sorted(self.rows)]
         if sql == index_state.sql(MEMORY_INDEX).build_states:
             return list(self.memory_states)
+        if sql in _CLASS_BUILD_STATES:
+            return []
+        if sql == index_state.sql(MEMORY_CHUNK_INDEX).build_states:
+            return []  # the memory chunk index holds no build here
         if sql == S.build_state:
             return [self._shown(scope)] if scope in self.rows else []
-        if sql == repo.ORPHANS:
+        if sql == repo.INDEXED_NAMED:
             return [
-                {"org": o, "namespace": n}
+                {
+                    "org": o,
+                    "namespace": n,
+                    "named": int(bool(self.rows.get((o, n), {}).get("method"))),
+                }
                 for (o, n), keys in sorted(self.index.items())
-                if keys and not self.rows.get((o, n), {}).get("method")
+                if keys
             ]
         if sql == STAGED:
             return [
@@ -615,6 +633,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     hooks = replace(
         build.HOOKS, delete_build_row=delete_build_row, audit=audit, expiry_days=expiry_days
     )
+    # The check of a move to a scan or to clusters audits through the audit log itself.
+    monkeypatch.setattr(vector_method_move.audit, "emit", audit)
     monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
     # The fake's model: a part's graph takes a byte a row, so a test sets a graph's
     # loaded bytes as its part's rows. tests/unit/test_vector_budget.py checks the model.
@@ -2761,7 +2781,7 @@ async def test_a_ready_build_is_vouched_for_each_pass(ch: _CH) -> None:
 
     assert ch.written() == [vi.READY] and ch.state().build_age_ms == 0
     assert ch.builds[0][2] == [] and ch.state().detail["graph_bytes"] == 77
-    assert ch.statements("INSERT INTO loom.chunk_vector_state")[0]["keep"] == list(engine._TIMES)
+    assert ch.statements("INSERT INTO loom.chunk_vector_state")[0]["keep"] == list(vi.ROW_TIMES)
     (read,) = [c for c in ch.calls if c[1] == WARM]
     assert (read[2]["of_uri"], read[2]["of_idx"], read[2]["of_v"]) == _doc(1)[0]
     assert read[3]["max_execution_time"] == vi.VERIFY_READ_SECONDS
@@ -3316,7 +3336,7 @@ async def test_turning_off_drops_after_the_wait(ch: _CH) -> None:
     # Off is where it stays: the next pass reads the state and nothing else.
     held = len(ch.calls)
     await build.run_once()
-    assert _build_statements(ch, held) == [S.build_states, repo.ORPHANS, STAGED]
+    assert _build_statements(ch, held) == [S.build_states, repo.INDEXED_NAMED, STAGED]
 
 
 async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
@@ -3335,6 +3355,314 @@ async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
     ch.elapse(1)
     await build.run_once()
     assert _drops(ch) == 1 and ch.builds == [(vi.OFF, {}, [])]
+
+
+def _switched(ch: _CH, target: str, value: str = vi.QUEUED, *, age_s: float = 0) -> None:
+    """The namespace's graph moved to `target` `age_s` ago, as `methods.switch` writes
+    the move: its `build` row first, which names the target and keeps the graph serving,
+    with the graph's figures, reset, model and width, vouched for when the move began;
+    then the `method` row."""
+    graph = {"rows": len(ch.index[SCOPE]), "estimate": 5}
+    detail = {"method": target, vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+    detail |= {"reset": 0, "model": MODEL, "width": WIDTH}
+    ms = int(age_s * 1000)
+    ch.times[SCOPE] = dict.fromkeys((vi.QUEUED_AT, vi.STARTED_AT, vi.GRAPH_VERIFIED_AT), ms)
+    ch._row(SCOPE).update(build=value, build_detail=json.dumps(detail), build_age_ms=ms)
+    ch.method(target, age_s=age_s)
+
+
+def _moved(ch: _CH, target: str, value: str = vi.QUEUED, *, age_s: float = 60) -> None:
+    """The namespace's ready graph moved to `target` `age_s` ago (`_switched`)."""
+    ch.ready()
+    _switched(ch, target, value, age_s=age_s)
+
+
+async def test_a_move_keeps_its_graph_serving_until_its_check_passes_then_drops_it(
+    ch: _CH,
+) -> None:
+    """A move of a ready graph to `exact` keeps the graph serving: its turn vouches for
+    it as for a build's graph, the check in the same pass finds recall 1 and writes the
+    move `ready` with `exact` serving, audited. The graph's partitions stay until no
+    search that read it serving can still read it, and the row then says `off`."""
+    ch.add(1, 2, 3)
+    _moved(ch, vi.EXACT)
+    assert _readable(ch.state())
+
+    await build.run_once()
+
+    assert ch.written() == [vi.QUEUED, vi.READY]
+    (_, vouched, stamps), (_, passed, ready_stamps) = ch.builds
+    assert stamps == [vi.GRAPH_VERIFIED_AT] and vouched[vi.SERVING] == vi.HNSW
+    assert vouched[vi.GRAPH]["rows"] == 6 and vi.WARM in vouched
+    assert (passed["method"], passed[vi.SERVING], passed["recall"]) == ("exact", "exact", 1.0)
+    assert ready_stamps == [vi.READY_AT]
+    assert ch.audits == [
+        (
+            engine.METHOD_SERVING_EVENT,
+            SCOPE,
+            {"index": "chunk_vectors", "method": "exact", "recall": 1.0, "moved_from": "hnsw"},
+        )
+    ]
+    assert not _readable(ch.state()) and _drops(ch) == 0
+
+    await build.run_once()
+    assert _drops(ch) == 0 and ch.written()[-1] == vi.READY  # a search may still read it
+    ch.elapse(3600)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    assert ch.builds[-1] == (vi.OFF, {}, [])
+
+
+async def test_a_failed_move_turns_from_its_graph_an_audit_period_on_and_drops_it(
+    ch: _CH,
+) -> None:
+    """A move whose check failed keeps the graph it moved from serving for an audit
+    period from the move's start, as a failed build does: no pass audits that graph
+    meanwhile. Searches then scan, and once none can still read the graph its
+    partitions are dropped; the row stays `failed`, saying so, and nothing more is
+    done."""
+    ch.add(1, 2)
+    _moved(ch, vi.CODES_FIRST, vi.FAILED, age_s=vi.AUDIT_SECONDS - 60)
+
+    await build.run_once()
+    assert ch.written() == [vi.FAILED] and ch.builds[-1][2] == [vi.GRAPH_VERIFIED_AT]
+    assert _readable(ch.state())
+    ch.elapse(60)
+    await build.run_once()
+
+    value, unserved, stamps = ch.builds[-1]
+    assert (value, unserved[vi.SERVING], stamps) == (
+        vi.FAILED,
+        vi.BRUTE_FORCE,
+        [vi.GRAPH_UNSERVED_AT],
+    )
+    assert vi.GRAPH not in unserved and not _readable(ch.state()) and _drops(ch) == 0
+    ch.elapse(3600)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    value, dropped, stamps = ch.builds[-1]
+    assert (value, dropped["method"], stamps) == (vi.FAILED, vi.CODES_FIRST, [vi.DROPPED_AT])
+    held = len(ch.builds)
+    await build.run_once()
+    assert len(ch.builds) == held and _drops(ch) == 1
+
+
+@pytest.mark.parametrize("why", ["switched_off", "reset", "beat"])
+async def test_a_move_turns_from_its_graph_at_once_where_no_search_may_read_it(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """With every index switched off, a reset newer than the graph's, or a process below
+    the migration that beat after the graph's kept stamp, though before the move began,
+    the graph a move keeps stops serving in the next pass; the move is still checked."""
+    ch.add(1)
+    _moved(ch, vi.EXACT)
+    if why == "reset":
+        ch.reset(1)
+    elif why == "beat":
+        # The move kept a ready row vouched for 300 s ago; the process beat 120 s ago.
+        ch.times[SCOPE][vi.GRAPH_VERIFIED_AT] = 300_000
+        ch.below = (120_000, False)
+    else:
+        monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+
+    await build.run_once()
+
+    (value, unserved, stamps), (passed, *_rest) = ch.builds
+    assert (value, unserved[vi.SERVING], stamps) == (
+        vi.QUEUED,
+        vi.BRUTE_FORCE,
+        [vi.GRAPH_UNSERVED_AT],
+    )
+    assert passed == vi.READY
+
+
+@pytest.mark.parametrize("target", [vi.EXACT, vi.IVF])
+async def test_a_move_a_graph_pass_wrote_over_is_queued_again_with_the_scan_serving(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A set that lands between a pass's state read and its `ready` write loses the
+    move's row to that write: the `method` row names the target, the `build` row is the
+    graph's. The next pass queues the move again, the scan serving, where a method
+    turned off would drop the graph, and no `ivf` build begins over the graph's row.
+    The move is then checked, and the graph dropped once it passed, from that row."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready()
+    _during(ch, monkeypatch, WARM, lambda: _switched(ch, target))
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and ch.state().method == target
+    assert ch.state().move() is None
+    ch.builds.clear()
+    ch.elapse(3600)
+    outcome = await build.run_once()
+
+    assert outcome[engine.REQUEUED] == 1 and not any(k.startswith("ivf.") for k in outcome)
+    assert ch.builds == [
+        (vi.QUEUED, {"method": target, vi.SERVING: vi.BRUTE_FORCE}, [vi.QUEUED_AT, vi.STARTED_AT])
+    ]
+    assert _drops(ch) == 0 and not _readable(ch.state())
+    if target == vi.IVF:
+        return  # the check of clusters reads the copy, which tests/unit/test_vector_method_move.py fakes
+    await build.run_once()
+    assert ch.written()[-1] == vi.READY and ch.state().detail[vi.SERVING] == vi.EXACT
+    assert _drops(ch) == 0
+    ch.elapse(3600)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    assert ch.builds[-1] == (vi.OFF, {}, [])
+
+
+async def test_a_set_whose_method_row_is_still_to_come_is_left_to_it(ch: _CH) -> None:
+    """A set writes the move's row before the `method` row: a pass that reads the two
+    between those writes, the row a move to another method than the `method` row still
+    names, leaves the row to the set. A set whose `method` row never came is queued
+    again from the `method` row once no set can still be writing."""
+    ch.add(1)
+    ch.method(vi.EXACT)
+    moved = {"method": vi.IVF, vi.SERVING: vi.EXACT}
+    ch._row(SCOPE).update(build=vi.QUEUED, build_detail=json.dumps(moved), build_age_ms=0)
+    ch.times[SCOPE] = {vi.QUEUED_AT: 0, vi.STARTED_AT: 0}
+
+    outcome = await build.run_once()
+
+    assert engine.REQUEUED not in outcome and ch.written() == []
+    ch.elapse(3600)
+    await build.run_once()
+    assert ch.builds == [
+        (vi.QUEUED, {"method": vi.EXACT, vi.SERVING: vi.BRUTE_FORCE}, [vi.QUEUED_AT, vi.STARTED_AT])
+    ]
+
+
+@pytest.mark.parametrize("serving", [vi.HNSW, vi.CODES_FIRST])
+async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build_row_names(
+    monkeypatch: pytest.MonkeyPatch, serving: str
+) -> None:
+    """The memory build checks no move. A memory namespace set to `exact`, from its graph
+    or from the coded scan, holds a `build` row that names `exact` with what served
+    beside it, which reads as a move (`vi.move_of`): once every writer and search read
+    the method, the pass drops its partitions and writes `off`, as for any method turned
+    off."""
+    held = vi.IndexState(
+        ORG,
+        NS,
+        vi.EXACT,
+        3_600_000,
+        0,
+        False,
+        vi.QUEUED,
+        3_600_000,
+        {"method": vi.EXACT, vi.SERVING: serving},
+        {vi.QUEUED_AT: 3_600_000},
+    )
+    assert held.move() == vi.Move(vi.EXACT, serving)
+    dropped: list[tuple[str, str]] = []
+    written: list[tuple[str, str]] = []
+
+    async def build_states(spec: vi.IndexSpec, **_: Any) -> list[vi.IndexState]:
+        assert spec == MEMORY_INDEX
+        return [held]
+
+    async def fill_wait_seconds(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
+        written.append((value, kw["detail"]))
+
+    async def drop(org: str, ns: str) -> int:
+        dropped.append((org, ns))
+        return 1
+
+    async def no_org_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    monkeypatch.setattr(index_state, "write_build", write_build)
+    monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
+    hooks = replace(memory_build.MEMORY.hooks, drop=drop, check_stop=lambda: None)
+    plane = replace(memory_build.MEMORY, hooks=replace(hooks, resume_cursor=lambda: "9e99"))
+
+    assert await engine.run_once(plane) == {vi.OFF: 1}
+    assert dropped == [(ORG, NS)] and written == [(vi.OFF, "{}")]
+
+
+async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_ivf_build(
+    ch: _CH,
+) -> None:
+    """The release before this one took a queued move to `ivf` for its own build and left
+    the graph's rows in the index table. The hourly sweep drops them once the `ivf`
+    build's row is old enough that no writer or search still reads the graph under the
+    move's; a row written just now, or a move's, keeps them. A namespace whose index
+    holds no row costs no partition read: the sweep's one read of the index table's
+    namespaces, which finds the orphans, finds those that hold rows."""
+    ch.add(1, 2)
+    ch.ready()
+    ch.method(vi.IVF)
+    clustering = {"method": vi.IVF, "reset": 0, "model": MODEL, "rows": 4, "phase": "fill"}
+    ch._row(SCOPE).update(build=vi.CLUSTERING, build_detail=json.dumps(clustering))
+    ch._row(SCOPE)["build_age_ms"] = 0
+
+    assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
+    _moved(ch, vi.IVF, age_s=3600)
+    assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
+    assert _drops(ch) == 0 and ch.index[SCOPE]
+
+    ch._row(SCOPE).update(build=vi.CLUSTERING, build_detail=json.dumps(clustering))
+    assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 1
+    assert ch.index[SCOPE] == []
+    held = len(ch.calls)
+    assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
+    assert [sql for _, sql, _, _ in ch.calls[held:] if "_partition_id" in sql] == []
+    assert len(ch.statements(repo.INDEXED_NAMED)) == 4
+
+
+@pytest.mark.parametrize("method", [vi.EXACT, vi.CODES_FIRST])
+async def test_a_class_scan_word_turns_the_index_off(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A class's scan words take its namespace off the graph as `brute_force` does: the
+    class build checks no move, so once every writer and search read the method, the
+    pass drops the ready graph's partitions and writes `off`."""
+    plane = class_index_build.PLANES["code"]
+    held = vi.IndexState(
+        ORG, NS, method, 3_600_000, 0, False, vi.READY, 3_600_000, {}, {vi.READY_AT: 3_600_000}
+    )
+    dropped: list[tuple[str, str]] = []
+    written: list[tuple[str, str]] = []
+
+    async def build_states(spec: vi.IndexSpec, **_: Any) -> list[vi.IndexState]:
+        assert spec == plane.spec
+        return [held]
+
+    async def fill_wait_seconds(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
+        written.append((value, kw["detail"]))
+
+    async def drop(org: str, ns: str) -> int:
+        dropped.append((org, ns))
+        return 1
+
+    async def no_org_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    monkeypatch.setattr(index_state, "write_build", write_build)
+    monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
+    hooks = replace(plane.hooks, drop=drop, check_stop=lambda: None)
+    plane = replace(plane, hooks=replace(hooks, resume_cursor=lambda: "9e99"))
+
+    assert await engine.run_once(plane) == {vi.OFF: 1}
+    assert dropped == [(ORG, NS)] and written == [(vi.OFF, "{}")]
 
 
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(
@@ -3392,8 +3720,8 @@ async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> No
 
     for last_sweep, expected in (
         (now - 60, [S.build_states]),
-        (now - 3600, [S.build_states, repo.ORPHANS, STAGED]),
-        ("", [S.build_states, repo.ORPHANS, STAGED]),
+        (now - 3600, [S.build_states, repo.INDEXED_NAMED, STAGED]),
+        ("", [S.build_states, repo.INDEXED_NAMED, STAGED]),
     ):
         ch.calls.clear()
         ctx = pass_context.begin(build.WORKER, resume_cursor=str(last_sweep))
@@ -3878,7 +4206,7 @@ def test_the_state_read_computes_every_age_and_a_write_carries_the_times(
     assert (held.method, held.build, held.reset_pending) == (vi.HNSW, vi.BUILDING, False)
     assert 99_000 <= held.method_age_ms < 160_000 and 0 <= held.build_age_ms < 60_000
     assert held.reset > 0
-    assert {k: v for k, v in held.detail.items() if k not in engine._TIMES} == {"phase": "fill"}
+    assert {k: v for k, v in held.detail.items() if k not in vi.ROW_TIMES} == {"phase": "fill"}
     assert set(held.ages_ms) == {vi.STARTED_AT, vi.DROPPED_AT}
     assert 0 <= held.ages_ms[vi.DROPPED_AT] <= held.ages_ms[vi.STARTED_AT] < 60_000
     assert vi.FILL_STARTED_AT in held.detail  # carried: the drop of an erasure waits on it
@@ -3897,7 +4225,7 @@ def test_the_state_read_computes_every_age_and_a_write_carries_the_times(
 
 
 @needs_clickhouse
-def test_the_orphans_are_the_namespaces_with_index_rows_and_no_method_row(
+def test_the_indexed_namespaces_say_whether_each_holds_a_method_row(
     tmp_path: Path,
 ) -> None:
     ch = _Local(tmp_path, "chunk_vector_state", "chunk_vectors")
@@ -3912,9 +4240,11 @@ def test_the_orphans_are_the_namespaces_with_index_rows_and_no_method_row(
     ch.run(_STATE_ROW, ns="off", slot="method", value="brute_force", detail="{}", ago=1)
     ch.run(_STATE_ROW, ns="orphan", slot="build", value="building", detail="{}", ago=1)
 
-    assert ch.run(repo.ORPHANS) == [
-        {"org": "o", "namespace": "orphan"},
-        {"org": "o2", "namespace": "indexed"},
+    assert ch.run(repo.INDEXED_NAMED) == [
+        {"org": "o", "namespace": "indexed", "named": True},
+        {"org": "o", "namespace": "off", "named": True},
+        {"org": "o", "namespace": "orphan", "named": False},
+        {"org": "o2", "namespace": "indexed", "named": False},
     ]
 
 
@@ -3949,7 +4279,7 @@ async def test_the_budget_at_zero_drops_a_ready_index_after_the_wait(
     held = len(ch.calls)
     await build.run_once()
     issued = [sql for _, sql, _, _ in ch.calls[held:]]
-    assert issued[:2] == [S.build_states, repo.ORPHANS] and _drops(ch) == 1
+    assert issued[:2] == [S.build_states, repo.INDEXED_NAMED] and _drops(ch) == 1
     assert not any("loom.instances" in sql or sql in (S.write_build, repo.FILL) for sql in issued)
 
 
@@ -4089,12 +4419,14 @@ async def test_each_drop_of_a_pass_is_inside_the_builds_journal_path(
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.index_table
+    "plane",
+    [build.DOCUMENTS, memory_build.MEMORY, memory_build.MEMORY_CHUNKS],
+    ids=lambda p: p.spec.index_table,
 )
 async def test_a_build_drops_either_index_table_inside_its_journal_path(
     monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
 ) -> None:
-    """The document index and the memory index are dropped by the same build, each
+    """The document index and the memory indexes are dropped by the same build, each
     through its plane's erasure step, the staging table's partition first: every table
     is the build's path's."""
     drops = RecordingCH().on("_partition_id", [{"partition_id": "0af3", "n": 2}])
@@ -4112,13 +4444,20 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
     assert governance_journal.bypasses() == []
     assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
         table
-        for p in (build.DOCUMENTS, memory_build.MEMORY)
-        for table in (p.spec.index_table, p.spec.staging_table, p.spec.state_table)
+        for spec in (
+            build.DOCUMENTS.spec,
+            memory_build.MEMORY.spec,
+            memory_build.MEMORY_CHUNKS.spec,
+            *CLASS_INDEXES.values(),
+        )
+        for table in (spec.index_table, spec.staging_table, spec.state_table)
     }
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.state_table
+    "plane",
+    [build.DOCUMENTS, memory_build.MEMORY, memory_build.MEMORY_CHUNKS],
+    ids=lambda p: p.spec.index_table,
 )
 async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
     monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
@@ -4129,7 +4468,7 @@ async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_jour
     state table. Fails when the delete runs outside the build's path: the sweep raises,
     and a server counts a governance bypass."""
     sent = RecordingCH()
-    sent.on("NOT IN (SELECT org, namespace FROM loom.", [])  # no orphan partitions
+    sent.on(f"FROM {plane.spec.index_table} GROUP BY", [])  # no index rows
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows
     sent.on("system.mutations", [{"is_done": 1}])
     sent.install(monkeypatch)
@@ -4140,7 +4479,9 @@ async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_jour
 
     [delete] = sent.statements("DELETE FROM", kind="execute")
     assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
-    assert "slot = 'build'" in delete.sql
+    # The index's own build row: the chunk index's shares the memory index's table.
+    assert "slot = {slot:String}" in delete.sql
+    assert delete.params["slot"] == plane.spec.slot(vi.BUILD)
     assert governance_journal.bypasses() == []
     # Outside the sweep the guard refuses the same step's delete.
     with pytest.raises(GovernanceBypass, match=plane.spec.state_table):

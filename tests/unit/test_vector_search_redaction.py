@@ -182,8 +182,9 @@ async def test_a_viewer_reads_the_agent_scopes_in_the_order_of_their_labels(
     order, some the other way round, and the scopes follow their labels under both."""
     # One agent's scope holds an override and the other's clears it: they tell the
     # two apart without their ids.
+    slots = world.slots_of("conversations")
     for agent, method in zip(AGENTS, ("exact", "default"), strict=True):
-        world.slots[(NS, methods.slot("method", "conversations", agent))] = method
+        slots[(NS, methods.slot("method", "conversations", agent))] = method
     world.admin = False
     sources = set()
     for n in range(16):

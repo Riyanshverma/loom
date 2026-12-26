@@ -386,6 +386,7 @@ async def test_a_users_page_reads_only_the_corrections_that_name_the_user(
     assert heap["Actual Rows"] == min(named, limit)
 
 
+@pytest.mark.usefixtures("erasure_history")
 @pytest.mark.parametrize("every", [1_000, 1])
 async def test_a_users_counts_read_only_the_corrections_that_name_the_user(
     admin: Any, monkeypatch: pytest.MonkeyPatch, every: int
@@ -415,6 +416,7 @@ async def test_a_users_counts_read_only_the_corrections_that_name_the_user(
         assert (gin["Index Name"], gin["Actual Rows"]) == ("corrections_person_keys", named)
 
 
+@pytest.mark.usefixtures("erasure_history")
 async def test_the_census_and_the_failover_guard_count_what_the_step_changes(
     admin: Any,
 ) -> None:

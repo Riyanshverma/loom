@@ -418,3 +418,103 @@ async def test_under_a_connection_budget_a_bundle_fits_itself_and_names_what_it_
         assert [f["path"] for f in json.loads(again["content"][0]["text"])["bundle"]["files"]] == [
             rest
         ]
+
+
+async def test_file_declarations_are_scoped_and_rechecked_after_a_name_repair() -> None:
+    from server.code.app import file_declarations
+
+    org, ns = unique_org("file-declarations"), "code-declarations"
+    files, symbols = _files(1, 2, 1)
+    root = {**files[0], "path": "main.py"}
+    rows = [root, files[1]]
+    await _seed(org, ns, rows, [symbols[1]])
+    await _seed(org, "code-other", rows, [{**symbols[0], "path": root["path"]}])
+    async with _repo() as repo:
+        before = await file_declarations.generation(repo, org, ns)
+        listed, total = await repo.list_files(org, ns, glob_re="^.*$", limit=500)
+        assert total == 2
+        found = await file_declarations.listing(repo, org, ns, listed, before, include_links=False)
+        assert found is not None
+        result, head = found
+        assert head == HEAD
+        assert result[0]["path"] == "main.py" and result[0]["declarations"] == []
+        assert result[1]["declarations"] == [
+            {
+                "name": "handler_0_1_0",
+                "qualified_name": "handler_0_1_0",
+                "kind": "function",
+                "tier": "treesitter",
+                "start_line": 1,
+                "end_line": 12,
+            }
+        ]
+        await repo.set_state(org, ns, "name_table", HEAD)
+        assert (
+            await file_declarations.listing(repo, org, ns, listed, before, include_links=False)
+            is None
+        )
+
+
+async def test_file_links_check_chunk_paths_when_symbol_keys_collapse(monkeypatch) -> None:
+    import uuid
+
+    from server.code.app import file_declarations, file_links
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
+
+    org, ns = unique_org("link-owners"), "code-owners"
+    files, symbols = _files(1, 3, 1)
+    caller, target, other = symbols
+    model = served_model_label(settings.embedding_model)
+    # This checks the store's owner evidence without depending on machine load.
+    monkeypatch.setattr(file_links, "_SECONDS", 10)
+    await _seed(org, ns, files[:2], [caller, target])
+
+    def chunk(symbol: dict, namespace: str = ns) -> dict:
+        return build_row(
+            "code_chunks",
+            org=org,
+            namespace=namespace,
+            embedding_model=model,
+            path=symbol["path"],
+            chunk_id=str(uuid.uuid4()),
+            symbol_ids=[symbol["symbol_id"]],
+            indexed_commit=HEAD,
+        )
+
+    twin = {**target, "path": other["path"]}
+    async with _repo() as repo:
+        await repo.insert_rows(
+            "code_chunks",
+            [chunk(caller), chunk(target), chunk(target), chunk(twin, "code-other")],
+        )
+        edge = build_row(
+            "code_edges",
+            org=org,
+            namespace=ns,
+            path=caller["path"],
+            line=2,
+            from_symbol_id=caller["symbol_id"],
+            to_symbol_id=target["symbol_id"],
+            from_qualified_name=caller["qualified_name"],
+            to_qualified_name=target["qualified_name"],
+            indexed_commit=HEAD,
+        )
+        await repo.insert_rows("code_edges", [edge])
+
+        async def listing() -> list[dict]:
+            before = await file_declarations.generation(repo, org, ns)
+            paths, _ = await repo.list_files(org, ns, glob_re="^.*$", limit=500)
+            out = await file_declarations.listing(repo, org, ns, paths, before, include_links=True)
+            assert out is not None
+            return out[0]
+
+        assert [f["links"] for f in await listing()] == [[[0, 1, 0, "calls"]], []]
+        # Like two platform files with the same signature, the paths share
+        # a parser id and qualified name. Only one symbol survives FINAL.
+        await _seed(org, ns, files[2:], [twin])
+        await repo.insert_rows("code_chunks", [chunk(twin)])
+        rows = await listing()
+        assert len(rows) == 3
+        assert sum(len(f["declarations"]) for f in rows) == 2
+        assert all("links" not in f for f in rows)

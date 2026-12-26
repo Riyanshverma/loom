@@ -71,6 +71,7 @@ class Rec:
             "first_seen": seen,
             "last_seen": seen,
             "version": 1,
+            "source_class": "",
         }
 
 

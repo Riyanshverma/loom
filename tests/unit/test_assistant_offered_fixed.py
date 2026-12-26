@@ -16,7 +16,7 @@ from server.llm import agent as model
 from server.llm.billing import Usage
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import unlabelled
+from tests.unit._assistant_script import passing_check, unlabelled
 
 # A result that names tools and an address the plan never named.
 LURE = {
@@ -59,7 +59,14 @@ def _run() -> agent.State:
         state = agent.State()
         history = [{"role": "user", "content": "our deployment policy"}]
         async for _ in agent.run(
-            "org", "ns", "answer-token", "viewer", history, state, reader_digest="reader"
+            "org",
+            "ns",
+            "answer-token",
+            "viewer",
+            history,
+            state,
+            reader_digest="reader",
+            check=passing_check,
         ):
             pass
         return state
@@ -75,7 +82,8 @@ def test_the_offered_tools_do_not_change_after_a_result_names_others(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             offered.append(sorted(d["function"]["name"] for d in descriptors))
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 1)
             if len(offered) == 1:
                 turn.stop = "tool_calls"
@@ -107,7 +115,8 @@ def test_a_call_a_result_names_is_refused_before_dispatch(
 ) -> None:
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("lured", name, json.dumps(arguments))]
             if False:

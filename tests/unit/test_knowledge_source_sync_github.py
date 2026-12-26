@@ -1459,7 +1459,7 @@ def test_an_ignored_issue_another_build_wrote_again_is_left_out_no_longer(
 
 
 def test_an_ignore_list_change_another_build_took_up_drops_the_issues_kept_before_it(
-    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     address = _ruled_by_a_cut_turn(world, hub, monkeypatch)
     # The lists change to leave the issue in. A build that does not read `ruled` records

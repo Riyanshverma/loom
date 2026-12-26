@@ -1500,9 +1500,18 @@ def grep_items(input: Any, out: Any) -> list[Item]:
 
 
 def live_query_items(input: Any, out: Any) -> list[Item]:
-    """live.query: no stored item. Each live leg its calls ran has its rows (`_live_legs`
-    on the answer), which the wrapper adds; a page read of a stored result ran none."""
-    return []
+    """live.query: the proven-query records a refused call's rewrite offers
+    (`rewrite.proven_queries`), each by key in its live source's namespace, at the
+    revision the offer's read noted (`keyed_items`). Each live leg its calls ran has its
+    rows (`_live_legs` on the answer), which the wrapper adds; a page read of a stored
+    result ran none."""
+    return keyed_items(
+        (call.source.namespace, str(offered.get("memory_key") or ""))
+        for call in out.calls
+        if call.source is not None and isinstance(call.rewrite, Mapping)
+        for offered in call.rewrite.get("proven_queries") or ()
+        if isinstance(offered, Mapping)
+    )
 
 
 def keyed_items(pairs: Iterable[tuple[str, str]]) -> list[Item]:

@@ -137,12 +137,6 @@ _ROW_KEYS = (
 
 def _file_display(query: str, result: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
     data = result["data"]
-    if data.get("degraded") or data.get("note") not in (
-        None,
-        "",
-        'Preview omits results. Use bodies="auto" to page the ranking.',
-    ):
-        return result, []
     first, paths = tool_files(_file_topic(query) or query, result["scope"]["namespace"], data)
     if first:
         rows = sorted(data["results"], key=lambda row: row["path"] != first)

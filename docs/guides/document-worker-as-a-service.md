@@ -1900,9 +1900,10 @@ field `put()` does not check, such as an author past its length, makes the serve
 the whole batch: the session sends the batch again in halves until that document goes
 alone, counts it `validation_failed`, or `too_large` for a request over the size cap, and
 goes on. A dependency the server reports down ends the turn: the session raises
-`PushError` with the server's code and `retry_after_s`, and never waits inside a turn.
-Run the session again after the wait; the documents it already sent are found stored. An
-embedding call Loom does not send for its endpoint ends the turn the same way, with code
+`PushError` with the server's code, `retry_after_s` and the class the server gave the
+failure (`category` and `retryable`), and never waits inside a turn. Run the session
+again after the wait; the documents it already sent are found stored. An embedding call
+Loom does not send for its endpoint ends the turn the same way, with code
 `MODEL_ENDPOINT_INSECURE`, the category `configuration` and no wait: the session fails
 again until the endpoint is fixed
 ([model endpoint posture](../architecture/security.md#model-endpoint-posture)). An

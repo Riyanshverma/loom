@@ -2,13 +2,15 @@
 cannot read answers as a missing operation, a source whose ad hoc SQL is off and a
 statement whose text breaks a guard rule are refused with the operations to use and a
 schema excerpt, and anything else runs as a leg that sends the target's plan of the
-statement first, judges it, and only then runs the statement, marked `generated`."""
+statement first, judges it, and only then runs the statement, marked `generated`, in a
+reply an answer's checks keep as a proven query when the answer cites it."""
 
 from __future__ import annotations
 
 import json
 import logging
 import time
+from collections.abc import Coroutine
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -19,6 +21,10 @@ import pydantic
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.assistant.app import agent, evidence, runtime
+from server.assistant.app.tools import Receipt
+from server.assistant.domain import live_cites
+from server.assistant.domain.answer_set import AnswerSet
 from server.clients import upstream_draw
 from server.core import read_envelope, upstream_budget
 from server.core.errors import ValidationError
@@ -192,6 +198,78 @@ async def test_an_ad_hoc_result_is_receipted_and_its_handle_holds_no_statement(
         await query.handle_live_query(LiveQueryInput(org="acme", handle=call.handle.id))
     assert expired.value.extra["reason"] == "handle_expired"
     assert "next" not in expired.value.extra
+
+
+async def test_two_statements_that_answer_the_same_rows_have_two_receipts(
+    caller: ScriptedReach, rows: dict[Any, SourceRow], engine: SqlEngine
+) -> None:
+    """Fails when an ad hoc receipt leaves its statement out: a citation of the result of
+    one statement would then match the result of another that read the same rows."""
+    other = "SELECT count() AS n FROM db.events WHERE day = yesterday()"
+    first = await _ask(source="team/events", sql=COUNT)
+    second = await _ask(source="team/events", sql=other)
+    assert first.rows == second.rows == [{"n": 3}]
+    assert first.receipt is not None and second.receipt is not None
+    assert first.receipt.params_digest == digests.statement_digest(COUNT)
+    assert second.receipt.params_digest == digests.statement_digest(other)
+    assert first.receipt.digest != second.receipt.digest
+    # The same statement again: the same receipt.
+    again = await _ask(source="team/events", sql=COUNT)
+    assert again.receipt is not None and again.receipt.digest == first.receipt.digest
+
+
+async def test_an_answer_keeps_the_statement_it_cites_from_the_live_reply_and_no_other(
+    caller: ScriptedReach,
+    rows: dict[Any, SourceRow],
+    engine: SqlEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the reply the live handler answers stops carrying what an answer's checks
+    bind a cited statement by (its source address, `generated`, an answered status and
+    the statement's digest): every answer would then keep no proven query, and no other
+    test would fail. The call the answer does not cite is not kept, and what both read is
+    handed on."""
+    other = "SELECT count() AS n FROM db.events WHERE day = yesterday()"
+    sent = [{"source": "team/events", "sql": COUNT}, {"source": "team/events", "sql": other}]
+    arguments = {"org": "acme", "calls": sent}
+    out = await query.handle_live_query(LiveQueryInput.model_validate(arguments))
+    result = live_cites.annotate(out.model_dump(mode="json"))
+    cited, uncited = live_cites.calls(result)
+    assert cited["cite"] != uncited["cite"]
+    kept: list[tuple[list[str], frozenset[str]]] = []
+    tasks: list[Coroutine[Any, Any, Any]] = []
+
+    async def keep(org: str, run_id: str, statements: Any, reads: frozenset[str]) -> None:
+        kept.append(([s.sql for s in statements], reads))
+
+    async def nothing(*_: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(runtime.live_proven, "keep", keep)
+    monkeypatch.setattr(runtime, "create_deferred_task", lambda coro, *, name: tasks.append(coro))
+    monkeypatch.setattr(runtime.citation_rows, "fill", nothing)
+    answer_set = AnswerSet("team", ("team",))
+    ticket = runtime.Ticket(
+        org="acme",
+        namespace="team",
+        token="t",
+        slot=1,
+        asker="",
+        answer_set=answer_set,
+        reader_digest="reader",
+    )
+    for text in (f"Three events today {cited['cite']}.", "Three events today."):
+        state = agent.State(receipts=[Receipt(live_cites.LIVE_OP, arguments, result, "model", 1)])
+        state.checked = evidence.check(text, state.receipts, unknown_names=[], require_quotes=False)
+        answer = runtime.Answer(
+            run_id=state.run_id, text=[text], state=state, answer_set=answer_set
+        )
+        await runtime._verify(ticket, answer, require_quotes=False)
+        for task in tasks:
+            await task
+        tasks.clear()
+    # The answer that cites nothing keeps nothing.
+    assert kept == [([COUNT], {"team/events"})]
 
 
 @pytest.mark.parametrize("source", ["hidden/events", "team/nothing", "team", "team/composite"])

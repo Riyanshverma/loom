@@ -40,7 +40,7 @@ from server.knowledge.api.models_discussion import (
 )
 from server.knowledge.api.models_knowledge import _CitedChunk, _SearchHit
 from server.knowledge.app import hit_documents
-from server.knowledge.domain import discussion, media, source_fields
+from server.knowledge.domain import discussion, hidden_text, media, source_fields
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.source_controls import ControlsUnreadable, decode_controls
 from server.knowledge.domain.sources import json_object
@@ -142,20 +142,45 @@ def row_source(row: DocumentRow) -> tuple[str | None, datetime | None]:
     return link, _source_time(date)
 
 
+def _served_turns(turns: Sequence[discussion.Turn], cuts: Sequence[tuple[int, int]]) -> list[Turn]:
+    """`turns` as the wire serves them in the text a read serves of the document, which
+    leaves `cuts` of the stored text out (`hidden_text.ranges_in_served`): each range
+    moved left past the cuts before it and shrunk by one inside it, so `content[start:end]`
+    is the turn's served text. A turn the cuts leave out whole is not served, as its text
+    is not."""
+    placed = hidden_text.ranges_in_served(cuts, [(t.char_start, t.char_end) for t in turns])
+    return [
+        wire_turn(replace(t, char_start=at[0], char_end=at[1]))
+        for t, at in zip(turns, placed, strict=True)
+        if at is not None
+    ]
+
+
 def _spans_in(
-    tm: discussion.TurnMap, lo: int, hi: int, *, base: int = 0, limit: int | None = None
+    tm: discussion.TurnMap,
+    lo: int,
+    hi: int,
+    *,
+    base: int = 0,
+    limit: int | None = None,
+    cuts: Sequence[tuple[int, int]] = (),
 ) -> list[LowConfidenceSpan]:
-    """The low-confidence spans that share a char with `[lo, hi)` of the document's text,
-    their ranges served as `wire_turn` serves a turn's."""
+    """The low-confidence spans that share a char with `[lo, hi)` of the document's
+    stored text, their ranges served as `wire_turn` serves a turn's in a text that
+    leaves `cuts` of the stored text out, as `_served_turns` serves them; a span the cuts
+    leave out whole is not served."""
+    over = [s for s in tm.low_confidence if s[0] < hi and s[1] > lo]
+    placed = hidden_text.ranges_in_served(cuts, [(a, b) for a, b, _, _ in over])
     spans = []
-    for a, b, score, offset in tm.low_confidence:
-        if a < hi and b > lo:
-            start, end = _served_range(a, b, base, limit)
-            spans.append(
-                LowConfidenceSpan(
-                    char_start=start, char_end=end, asr_confidence=score, offset_ms=offset
-                )
+    for (_, _, score, offset), at in zip(over, placed, strict=True):
+        if at is None:
+            continue
+        start, end = _served_range(*at, base, limit)
+        spans.append(
+            LowConfidenceSpan(
+                char_start=start, char_end=end, asr_confidence=score, offset_ms=offset
             )
+        )
     return spans
 
 
@@ -183,18 +208,20 @@ async def document_discussion(
     start: int = 0,
     persons: bool,
     holders: person_identity.HoldersMemo | None = None,
+    cuts: Sequence[tuple[int, int]] = (),
 ) -> DiscussionDocument | None:
     """The meeting or chat fields of `row`'s revision from `tm`, its turn map as
     `turn_map_of` read it (with its turns for `include_turns`); with `include_turns`, the
     page of its turns from index `start` (`turns_start`) and where each turn a program
-    wrote sits (`_machine_spans`), on the page or not. None for a document that is no
-    meeting or chat; `section` with no turns for one whose revision has no map (`tm`
-    None). With `persons`, the participants that hold person keys are served their person
-    addresses (`_persons`, which does not raise), and an answer that looked any up is
-    marked `_persons_read`, for its caller to price it as PERSONS_SHAPE in the request's
-    context; a read whose `fields` leave the discussion out passes False and looks up
-    none. `holders` is the memo of the call of several documents the read is an item of,
-    None for a read of one."""
+    wrote sits (`_machine_spans`), on the page or not, every range in the text the read
+    serves, which leaves `cuts` of the stored text out (`_served_turns`). None for a
+    document that is no meeting or chat; `section` with no turns for one whose revision
+    has no map (`tm` None). With `persons`, the participants that hold person keys are
+    served their person addresses (`_persons`, which does not raise), and an answer that
+    looked any up is marked `_persons_read`, for its caller to price it as PERSONS_SHAPE
+    in the request's context; a read whose `fields` leave the discussion out passes False
+    and looks up none. `holders` is the memo of the call of several documents the read is
+    an item of, None for a read of one."""
     kind = kind_of(row)
     if not kind:
         return None
@@ -231,21 +258,23 @@ async def document_discussion(
         recording_files=tm.recording_files,
         time_precision=tm.time_precision,
         confidence_available=tm.confidence_available,
-        low_confidence_spans=_spans_in(tm, page[0].char_start, page[-1].char_end) if page else [],
+        low_confidence_spans=_spans_in(tm, page[0].char_start, page[-1].char_end, cuts=cuts)
+        if page
+        else [],
         participants=[
             DiscussionParticipant(
                 name=p.name, email=(p.email or None) if admin else None, person=person
             )
             for p, person in zip(tm.participants, found, strict=True)
         ],
-        turns=[wire_turn(t) for t in page],
+        turns=_served_turns(page, cuts),
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
         transcribed_by=by,
     )
-    if include_turns:  # in the stored text's offsets, which a read without turns may cut
-        answer._machine_spans = tuple(
-            (t.char_start, t.char_end) for t in tm.turns if tm.author_of(t)[1] is True
-        )
+    if include_turns:  # in the served text's offsets, as the answer's `range` counts
+        machine = [(t.char_start, t.char_end) for t in tm.turns if tm.author_of(t)[1] is True]
+        placed = hidden_text.ranges_in_served(cuts, machine)
+        answer._machine_spans = tuple(r for r in placed if r is not None)
     answer._persons_read = bool(keyed)
     return answer
 

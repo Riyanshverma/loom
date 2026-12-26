@@ -188,7 +188,9 @@ VERDICTS = {
                     "link": {"relation": "caused_by", "extractor": "pr_refs"},
                 }
             },
-            "authors": [TRIAGE, REVIEW],
+            # The issue is no thread, so its block's author is the item's own, known
+            # by name alone: a `name:` entry lists it, an email entry never matches.
+            "authors": [f"name:{TRIAGE}", f"name:{REVIEW}"],
         }
     ],
     "trust": [
@@ -200,7 +202,7 @@ VERDICTS = {
 async def verdict(db: TrackerContractDb, ch_client: Any, author: str) -> None:
     """Issue 1 synced into `pub` by a source with the `VERDICTS` profile, its text holding
     a verdict block by `author` that names PR 41 as the cause, and its links derived."""
-    from server.auth.context import current_auth_var
+    from server.auth.context import current_auth, set_current_auth
     from server.auth.jwt import AuthInfo
     from server.knowledge.app import item_links_write, source_profile
     from server.knowledge.app.document_effects import WriteContext
@@ -223,11 +225,12 @@ async def verdict(db: TrackerContractDb, ch_client: Any, author: str) -> None:
         roles=(Role.ADMIN,),
         is_service_account=True,
     )
-    token = current_auth_var.set(admin)
+    before = current_auth()
+    set_current_auth(admin)
     try:
         await source_profile.apply(src, SourceProfile.model_validate(VERDICTS))
     finally:
-        current_auth_var.reset(token)
+        set_current_auth(before)
     row = await document(
         db.org,
         "pub",
@@ -249,7 +252,7 @@ async def verdict(db: TrackerContractDb, ch_client: Any, author: str) -> None:
 async def answer(db: TrackerContractDb, *also: str) -> dict[str, Any]:
     """The bisect of issue 1, as a viewer of the code namespace, the public tracker
     namespace, `pub` and `also`, without its trace id."""
-    from server.auth.context import current_auth_var
+    from server.auth.context import current_auth, set_current_auth
     from server.auth.jwt import AuthInfo
     from server.code.api.models_history import CodeBisectCandidatesInput
     from server.code.app.bisect import handle_code_bisect_candidates
@@ -262,11 +265,14 @@ async def answer(db: TrackerContractDb, *also: str) -> dict[str, Any]:
         roles=(Role.VIEWER,),
         is_service_account=True,
     )
-    token = current_auth_var.set(caller)
+    # Bound as a transport binds a request's caller, which forgets what the caller before
+    # resolved: the namespaces a caller fans out to are kept for its request.
+    before = current_auth()
+    set_current_auth(caller)
     try:
         out = await handle_code_bisect_candidates(
             CodeBisectCandidatesInput(org=db.org, namespace=CODE_NS, issue_number=ISSUE)
         )
     finally:
-        current_auth_var.reset(token)
+        set_current_auth(before)
     return out.model_dump(mode="json", exclude={"trace_run_id"})

@@ -413,6 +413,21 @@ def stored_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[
     return at, max(at, _stored_at(cuts, end, past=False))
 
 
+def ranges_in_served(
+    cuts: Sequence[tuple[int, int]], ranges: Sequence[tuple[int, int]]
+) -> list[tuple[int, int] | None]:
+    """Each of `ranges` of the stored text in the served text that leaves `cuts` of it
+    out (`unfurl.served_ranges`), so that the served text's `[start:end]` is what the read
+    serves of the range. None for a range the cuts leave out whole, of which the read
+    serves nothing; an empty range stays one. It undoes `stored_span` for a range no cut
+    overlaps."""
+    served = unfurl.served_ranges(ranges, cuts)
+    return [
+        None if start < end and at == to else (at, to)
+        for (start, end), (at, to) in zip(ranges, served, strict=True)
+    ]
+
+
 def _stored_at(cuts: Sequence[tuple[int, int]], pos: int, *, past: bool) -> int:
     """Offset `pos` of a served text in the stored text; a cut made exactly there is
     passed over when `past` (the character at `pos` follows it), else not."""

@@ -921,7 +921,9 @@ go on. Such a session says so when it starts:
   defaults name a reranker or a model-backed leg runs neither for a prompt.
   The pick, for a bug report on a server that names a pick model, and the
   pick model's second call for the cause sentence after a pick that said
-  `high` are the only other model calls (below).
+  `high` are the only other model calls (below). Under
+  `LOOM_PROMPT_PLAN=compact` the request names `rerank: "none"` for every
+  prompt, and no pick is asked for.
 - **Compact pointers.** With `LOOM_PROMPT_PLAN=compact`, set `LOOM_PROMPT_FOCUS=on`
   to let up to eight recently read or edited source paths break search ties in the
   checkout's own index. The hook keeps relative paths and read metadata in a

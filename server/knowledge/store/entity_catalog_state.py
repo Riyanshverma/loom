@@ -58,10 +58,10 @@ async def read_state(
     no row. A read that decides a write: its caller holds the state lease and reads
     sequentially. OverloadedError (`state_unreadable`) for a row this build cannot read,
     which a later build may have written: read as a first run's, it would pass every
-    partition through the removal guard and lose the counts that build keeps. A caller
-    an op reaches reads before it writes anything, so the refusal is resendable on an op
-    that is not idempotent too (`retryable`): a server of that build answers the same
-    call."""
+    partition through the removal guard and lose the counts that build keeps. Every
+    caller on an op's path reads before it writes anything, so the refusal is resendable
+    on an op that is not idempotent too (`retryable`): a server of that build answers the
+    same call."""
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT detail FROM {STATE_TABLE} FINAL "

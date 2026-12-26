@@ -333,11 +333,13 @@ adding its row.
 | `code_scip_py_delta` | Python compiler-tier deltas per merge. | `LOOM_CODE_SCIP_PY_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_PY_DELTA_INTERVAL_SECONDS` | 600 |
 | `code_scip_ts_delta` | Per-merge compiler-tier freshness for TypeScript. | `LOOM_CODE_SCIP_TS_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_TS_DELTA_INTERVAL_SECONDS` | 600 |
 | `code_summary` | Weekly LLM file/module summary cards for code.map orientation. | `LOOM_CODE_SUMMARY_ENABLED`; needs a server-side LLM | False | `LOOM_CODE_SUMMARY_INTERVAL_SECONDS` | 604800 |
+| `code_vector_index` | Build, verify and drop the code vector index (chunks and file cards) of each namespace whose code method is `hnsw`. | always on |  | fixed | 60 |
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`; needs a server-side LLM | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
 | `content_key_retire` | content_key_retire — retires the content key wraps that key deletes made owed, so the keys an erasure, a purge or a document's key drop deleted cannot be unwrapped (storage-authority.md, "Content… | always on under the Postgres memory authority |  | fixed | 10 |
 | `context_offload_gc` | Deletes the context offload objects no head names, once a day old, under the Postgres authority. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` under the Postgres memory authority | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `conversation_embed_repair` | Conversation embedding repair: embed the recent turns left without a vector. | `LOOM_CONVERSATION_EMBED_REPAIR_ENABLED` | True | `LOOM_CONVERSATION_EMBED_REPAIR_INTERVAL_SECONDS` | 60 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED`; needs a server-side LLM | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
+| `conversations_vector_index` | Build, verify and drop the conversation vector index (turns and session digests) of each namespace whose conversation method is `hnsw`. | always on |  | fixed | 60 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
 | `credential_upkeep` | credential_upkeep — counts, each hour, the deployment's stored credentials older than `credential_max_age_days`, by kind, for `loom.credentials.overdue` and the alert `LoomCredentialRotationDue`… | always on |  | fixed | 3600 |
 | `curator` | The curator's scheduled pass and its stored requests for opinions: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
@@ -347,6 +349,7 @@ adding its row.
 | `doc_decision_links` | Decision links: marks every document resting on a decision that changed since the document was written or confirmed, within a minute of the change; a namespace whose memory and record writes, edges… | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` | 20 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
+| `entities_vector_index` | Build, verify and drop the entity vector index (entity vectors) of each namespace whose entity method is `hnsw`. | always on |  | fixed | 60 |
 | `entity_catalog` | Refresh each entity catalogue an approved live source spec declares, every `knowledge_entity_catalog_refresh_s` (docs/features/knowledge.md#entity-catalogues). | always on |  | fixed | 60 |
 | `entity_communities` | Entity-communities worker (default-off). | `LOOM_ENTITY_COMMUNITIES_ENABLED` | False | `LOOM_ENTITY_COMMUNITIES_INTERVAL_SECONDS` | 21600 |
 | `entity_extractor` | Entity extraction worker. | `LOOM_ENTITY_EXTRACT_ENABLED` | True | `LOOM_ENTITY_EXTRACT_INTERVAL_SECONDS` | 60 |
@@ -387,7 +390,7 @@ adding its row.
 | `memory_clean_up` | The automatic clean-up worker: once a day, one pass over the namespaces that turned it on (`server.memory.app.clean_up_pass`). | always on |  | `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` | 86400 |
 | `memory_code_links` | Code link pass: link the memories written since the last pass to the code they name (and, on the first pass or after falling behind the queue, the ones written before) and keep the PRs and issues… | `LOOM_MEMORY_CODE_LINKS_ENABLED` | True | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | 60 |
 | `memory_expiry_sweep` | Memory expiry sweep worker. | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | True | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | 300 |
-| `memory_vector_index` | Build, verify and drop the memory vector index of each namespace whose method is `hnsw`. | always on |  | fixed | 60 |
+| `memory_vector_index` | Build, verify and drop the memory vector index and the memory chunk index of each namespace whose method is `hnsw`. | always on |  | fixed | 60 |
 | `memory_webhook_deliver` | Memory webhooks: POST the outbox's due events to their webhooks. | `LOOM_MEMORY_WEBHOOK_DELIVER_ENABLED` | True | `LOOM_MEMORY_WEBHOOK_DELIVER_INTERVAL_SECONDS` | 5 |
 | `namespace_gc` | namespace_gc worker — a registered bench namespace nobody writes to leaves. | `LOOM_NAMESPACE_GC_WORKER_ENABLED` | True | `LOOM_NAMESPACE_GC_INTERVAL_SECONDS` | 3600 |
 | `namespace_reminder` | The reminder worker: once an hour, one pass over the namespaces that named a reminder inbox (`server.memory.app.reminders`). | always on |  | fixed | 3600 |
@@ -400,6 +403,7 @@ adding its row.
 | `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 2 |
 | `org_usage_recount` | org_usage_recount — counts each org's live memories and live knowledge sources under the Postgres authority and corrects its usage counters (`server.core.usage_counts`… | always on under the Postgres memory authority |  | fixed | 60 |
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |
+| `other_vector_index` | Build, verify and drop the category vector index of each namespace whose method for the class other is `hnsw`. | always on |  | fixed | 60 |
 | `patch_fold` | Patch fold worker: keeps every table's lightweight-update patch parts folded into their parts within one backup interval. | always on |  | fixed | 60 |
 | `pg_delivery` | Postgres delivery worker: publishes the audit outbox, runs the publish loop over the Postgres heads with a ClickHouse projection (`server.workers.pg_publish_jobs`, `PUBLISHERS`) until half a delivery… | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `pg_journal_partitions` | pg_journal_partitions — keeps the memory journal's hourly partitions (`loom.memory_journal`) 48 hours ahead of the Postgres clock and drops those past the journal's horizon (storage-authority.md… | always on under the Postgres memory authority |  | fixed | 10 |
@@ -423,6 +427,7 @@ adding its row.
 | `tracker_embed` | The `tracker_embed` pass: every thirty minutes (the leg's query-time catch-up covers the gap on the call), for EVERY configured tracker namespace (`configured_namespaces()` — the source map; a… | `LOOM_TRACKER_EMBED_ENABLED` | True | `LOOM_TRACKER_EMBED_INTERVAL_SECONDS` | 1800.0 |
 | `tracker_links` | Daily issue–PR link recovery: for every issue opened in the last `LOOM_TRACKER_LINKS_ISSUE_DAYS` of each configured tracker namespace, rank the merged trunk PRs of the window after it by BM25F over… | `LOOM_TRACKER_LINKS_ENABLED` | True | `LOOM_TRACKER_LINKS_INTERVAL_SECONDS` | 86400.0 |
 | `tracker_test_daily` | The per-test daily roll-up of the public CI history. | `LOOM_TRACKER_TEST_DAILY_ENABLED` | True | `LOOM_TRACKER_TEST_DAILY_INTERVAL_SECONDS` | 1800 |
+| `tracker_vector_index` | Build, verify and drop the tracker vector index of each namespace whose tracker method is `hnsw`. | always on |  | fixed | 60 |
 | `usage_cost_rollup` | Under the Postgres authority, meters each org's share of the cell's ClickHouse work and of each store's bytes. | always on under the Postgres memory authority |  | fixed | 600 |
 | `usage_fold` | Usage fold-back worker. | `LOOM_USAGE_FOLD_ENABLED` | True | `LOOM_USAGE_FOLD_INTERVAL_SECONDS` | 300 |
 | `usage_reconcile` | Usage reconcile walk: under the Postgres memory authority, raises the counter rows the usage fold passed short of their totals. | `LOOM_USAGE_FOLD_ENABLED` under the Postgres memory authority | True | fixed | 300 |

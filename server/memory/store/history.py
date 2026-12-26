@@ -34,7 +34,7 @@ class HistoryVersion:
     """One version of a key as `list_history` reads it; `value` is the stored
     text ('' when the value read found none) and `value_json` the version's JSON
     column as ClickHouse holds it, which with the text gives the value a ClickHouse
-    head serves (`served_row_value`)."""
+    head serves (`clickhouse_row_value`)."""
 
     memory_id: str
     version: int

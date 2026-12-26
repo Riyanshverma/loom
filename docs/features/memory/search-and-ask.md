@@ -91,6 +91,18 @@ The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total
 | `related`     | Facet overlap (tags and `entity_filter`).        |
 | `temporal`    | Date-aware ordering.                             |
 
+The lexical arm (`lexical`, `hybrid`, `rrf`) scores the lemmas of the query's words in
+ASCII letters and, as written, its words with a letter or digit outside ASCII, such as
+Korean or Cyrillic words. Chinese, Japanese, Thai, Lao, Khmer and Myanmar text is split
+into words with ICU's dictionaries, as the term statistics split the stored text, and
+every word of such a run is scored, a Latin word written against it (`使用ClickHouse`)
+included; `bm25_hybrid` and the lexical candidate pool take those words too. A word
+written inside a sentence of these scripts is matched inside the memory's text, so `研究`
+finds `这项研究将在明年发表。` ([the word split](../../architecture/clickhouse.md#the-word-split)).
+A Latin word alone is not matched as a word of a memory that writes it against such text
+with no space: `ClickHouse` does not find `使用ClickHouse存储` in `lexical` mode. A query
+with none of those words is matched as one phrase.
+
 A request that sets neither `search_mode` nor `recipe` gets the namespace's
 `retrieval_defaults.search_mode`, else `LOOM_MEMORY_SEARCH_DEFAULT_MODE` (`semantic`).
 The Python SDK's `search` always sends `search_mode` (default `rrf`), so the server
@@ -403,7 +415,11 @@ of the facts reads do. It takes a type's name or an alias. Each namespace the se
 reads resolves the type in its own vocabulary: one where it names no accepted type is
 not searched and `type_check.skipped` names it, and the request answers 422
 `entity_type_unknown` or `entity_type_pending` only when the type resolves in none of
-them.
+them. `loom memory-search --entity-type` prints either refusal as the server words it,
+the accepted types included, with each way out it names as a `loom ontology` command:
+`loom ontology list --kind entity_type` lists the namespace's entity types,
+`loom ontology set NAME --kind entity_type --apply` adds one, and
+`loom ontology accept <type> --kind entity_type --apply` accepts the pending one.
 
 The legs read only the rows naming an entity the type rows give the type, under the
 request's agent, user and session. The namespaces the search reads share one read of the
@@ -432,7 +448,7 @@ and `explain=true` says the same in `score_explanation`. `taken_up_results` and
 itself, and `type_check` names those of them not searched or checked on their ranked
 hits alone; the caller's home is named only to its owner, as their private notes are. A
 request that combines the field with `scope: "shared"` answers 422 `entity_type_scope`
-(type rows exist for private rows only), and one with `recent_first`, `anchor_first`,
+(a shared row carries no type rows), and one with `recent_first`, `anchor_first`,
 `as_of` or `known_as_of` answers 422 naming the field. Every page of a typed search
 serves the rows its first call kept, with the `type_check` of the search's own pass, not
 of the taken-up or private-note reads beside it, less any namespace the caller no longer

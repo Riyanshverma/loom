@@ -36,6 +36,8 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import seal, unseal
@@ -43,6 +45,7 @@ from server.identity.app import namespace_ontology
 from server.knowledge.app import address_copies, gaps, legal_holds, writes
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import LIVE_CARDS_ACTOR
+from server.live.api import ops_sources
 from server.live.api.models_sources import (
     LiveSourceAddInput,
     LiveSourceListInput,
@@ -408,6 +411,13 @@ async def _refusal(call: Any) -> LoomServerError:
     with pytest.raises(LoomServerError) as e:
         await call
     return e.value
+
+
+def _remove_answer(e: LoomServerError) -> dict[str, Any]:
+    """The body HTTP answers when the remove's handler raises `e`."""
+    op, status = ops_sources.live_source_remove, e.status_code
+    assert not op.idempotent
+    return classified(handler_failure_detail(e.to_detail(), status, op.idempotent), status)
 
 
 def _adapter(**changes: Any) -> engines.EngineAdapter:
@@ -1207,12 +1217,15 @@ async def test_a_remove_waits_for_no_cards_step_past_its_bound(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cards step that keeps the claim refuses the remove before anything is retired
-    or written; the remove may be sent again."""
+    or written; the remove may be sent again. Fails when the remove, which is not
+    idempotent, answers it as a call that may have written (`retryable: false`)."""
     monkeypatch.setattr(cards, "RETIRE_WAIT_S", 0.05)
     store.seed()
     store.held.add("live.cards/acme/team/events")
     e = await _refusal(handlers.handle_remove(_remove(apply=True)))
     assert e.code == "OVERLOADED"
+    body = _remove_answer(e)
+    assert (body["retryable"], body["retry_after_s"]) == (True, int(cards.CARDS_LEASE_WAIT_S))
     assert store.retired == [] and len(store.rows) == 1
 
 
@@ -1243,7 +1256,8 @@ async def test_a_remove_waits_for_a_card_owed_to_clickhouse(
     """A card a cards step wrote that still waits on its publication to ClickHouse, which
     a page of the stored cards misses, refuses the remove before anything is retired or
     written: the card would outlive the tombstone. The remove may be sent again, and no
-    cards run is scheduled, since no card went."""
+    cards run is scheduled, since no card went. Fails when the remove, which is not
+    idempotent, answers it as a call that may have written (`retryable: false`)."""
     owed: list[tuple[str, str, str, str]] = []
 
     async def owed_under(org: str, ns: str, prefix: str, actor: str) -> bool:
@@ -1254,6 +1268,8 @@ async def test_a_remove_waits_for_a_card_owed_to_clickhouse(
     store.seed()
     e = await _refusal(handlers.handle_remove(_remove(apply=True)))
     assert e.code == "OVERLOADED" and "still being published" in e.message
+    body = _remove_answer(e)
+    assert (body["retryable"], body["retry_after_s"]) == (True, int(cards.OWED_WAIT_S))
     assert owed == [("acme", "team", "live-card:events:", LIVE_CARDS_ACTOR)]
     assert store.retired == [] and store.refreshes == []
     assert len(store.rows) == 1 and store.published == []

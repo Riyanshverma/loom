@@ -18,7 +18,8 @@ _CITED = {
     "help": "[help:features/setup.md § Install]",
     "code": "[code:src/app.py:9]",
     "sql": "```sql\nSELECT count() FROM events\n```",
-    "live": "[live:0123456789abcdef]",
+    # A quote's words are the read's, never the answer's prose.
+    "live": '[live:0123456789ab | "Seven orders shipped late this week"]',
 }
 
 

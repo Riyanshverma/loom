@@ -496,10 +496,10 @@ async def apply_mirror(
     items: list[MirrorItem], demoted: dict[IdentityKey, dict[str, Any]], *, ch: Any | None = None
 ) -> None:
     """Search reads loom.memory_embeddings, so the post-action lands there too, at the
-    memory row's version, on rows below it only: tombstone retires the key's vectors,
-    keeping the vector for `memory.restore`; anonymize retires them bare; demote copies
-    them with `demoted`'s overrides (the expiry cleared, confidence lowered). One
-    batched call per action."""
+    memory row's version, on rows below it: tombstone retires the key's vectors, keeping
+    the vector for `memory.restore`, and those above it too when the key's head is deleted
+    or 'high'; anonymize retires them bare; demote copies them with `demoted`'s overrides
+    (the expiry cleared, confidence lowered). One batched call per action."""
     import server.memory.store as memory_repo
 
     def pins(action: str) -> list[tuple[IdentityKey, int]]:

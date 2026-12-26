@@ -2,10 +2,10 @@
 a client that does not declare session protection is refused session content, whatever
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` says (docs/architecture/document-sources.md,
 The session rule). The case needs a server whose latch is absent and leaves it set: CI
-runs it, under each storage authority, after the other cases marked `undeclared`, before
-the part's own server boots with mirrored sources on, and fails there when it finds the
-latch set. Its requests declare nothing unless they name the header themselves
-(`_session_protection`).
+runs it, under each storage authority, on a database that holds no mirror, after the
+other cases that need the latch absent and before any case that makes a mirror, and
+fails there when it finds the latch set. Its requests declare nothing unless they name
+the header themselves (`_session_protection`).
 """
 
 from __future__ import annotations

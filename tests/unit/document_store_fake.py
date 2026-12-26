@@ -64,6 +64,8 @@ class DocumentStore:
         self.claims = FakeLeases.install(monkeypatch, heads=False)
         monkeypatch.setattr(documents_repo, "get_many_by_uris", self.get_many_by_uris)
         monkeypatch.setattr(documents_repo, "document_heads", self.document_heads)
+        monkeypatch.setattr(documents_repo, "head_versions", self.head_versions)
+        monkeypatch.setattr(documents_repo, "head_columns", self.head_columns)
         monkeypatch.setattr(documents_repo, "insert_many", self.insert_many)
         monkeypatch.setattr(documents_repo, "live_versions", self.document_versions)
         monkeypatch.setattr(knowledge_repo, "insert_chunks", self.insert_chunks)
@@ -100,6 +102,32 @@ class DocumentStore:
             d.source_uri: documents_repo.DocumentHead(
                 d.version, d.content_sha256, d.user_id, d.revision, d.superseded_at is not None
             )
+            for d in found
+        }
+
+    async def head_versions(self, org: str, namespace: str, uris: Any) -> dict[str, int]:
+        """No head apart from the rows: none stands above the row a read answers."""
+        return {}
+
+    async def head_columns(
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        columns: Any,
+        *,
+        deleted: bool,
+        own_write: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        found = await DocumentStore.get_many_by_uris(
+            self, org, namespace, uris, include_superseded=deleted, own_write=own_write
+        )
+        return {
+            d.source_uri: {
+                "source_uri": d.source_uri,
+                "version": d.version,
+                "superseded_at": d.superseded_at,
+            }
             for d in found
         }
 

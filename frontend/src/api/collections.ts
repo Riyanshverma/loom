@@ -69,6 +69,9 @@ export interface CollectionEntry {
   /** Whether people's writes into it are labelled from what their runs read; null when it
    *  could not be read, absent from a server a release behind. */
   label_person_writes?: boolean | null;
+  /** The categories its mined decisions take; [] while it holds none, null when they were
+   *  not read. */
+  decision_categories?: string[] | null;
   /** Its label settings; null while each holds its default. */
   label_settings?: LabelSettings | null;
 }
@@ -81,6 +84,7 @@ export interface CollectionSettingsResult {
   archived_on: string | null;
   preferred_namespaces: string[];
   archived_down_rank_factor: number | null;
+  decision_categories?: string[];
   attribution_preview?: AttributionPreview | null;
   /** The labelling of people's writes as the call stored it; null when it sent none. */
   label_person_writes?: boolean | null;

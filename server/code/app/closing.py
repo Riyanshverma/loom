@@ -185,9 +185,9 @@ async def _stored(
     REFETCH_PER_PASS cut ones at most, so the cut changes left waiting for a read keep no
     room from the others. `PrVersion.cut` tells a cut excerpt by its size in bytes; one of
     many-byte characters shorter than BODY_EXCERPT_CHARS characters is whole (`_cut`) and
-    gives its slot to the next cut change. Each read takes REFETCH_PER_PASS changes read
-    as cut, however few slots are left, so a run of whole ones costs few reads; a cut one
-    read past the last slot waits for the next pass."""
+    gives its slot to the next cut change. Each read takes up to REFETCH_PER_PASS changes
+    read as cut, however few slots are left, so a run of many-byte whole ones costs few
+    reads; a cut one read past the last slot waits for the next pass."""
     if not rereadable:
         take = [v.pr_number for v in stale[:CATCH_UP_ROWS]]
         return await repo.bodies_for(org, ns, take) if take else {}

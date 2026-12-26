@@ -74,7 +74,7 @@ def _repo(*state: str) -> CodeRepo:
     """Changes 1 and 2 touch a source file and its test; changes 3 and 4, merged later,
     touch the same source file, a file they add and the test of their fix."""
     return CodeRepo(
-        clickhouse_local.LocalCH(
+        clickhouse_local.LocalCH(  # type: ignore[arg-type]  # Only reads use this fixture.
             clickhouse_local.ddl("code_pr_history"),
             clickhouse_local.ddl("code_index_state"),
             _pr(1, _OLD),
@@ -441,7 +441,8 @@ async def test_the_row_a_pass_writes_bounds_the_reads_of_the_same_store(
                 "pr_number": i + 1,
                 "files": ["a.txt"],
                 "merge_commit_sha": sha,
-                "merged_at": datetime.fromtimestamp(_COMMITTED + 3600 * i + 1, UTC),
+                # JSONEachRow can infer offset-bearing timestamps as strings and store zero.
+                "merged_at": _COMMITTED + 3600 * i + 1,
             }
             for i, sha in enumerate(shas)
         ],
@@ -616,7 +617,7 @@ async def test_the_test_map_leg_mines_inside_the_head_and_retires_what_it_no_lon
                 "pr_number": number,
                 "files": [_SRC, test],
                 "merge_commit_sha": sha,
-                "merged_at": datetime.fromtimestamp(merged, UTC),
+                "merged_at": merged,
             }
             for number, sha, merged, test in ledger
         ],

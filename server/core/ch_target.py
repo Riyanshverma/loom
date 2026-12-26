@@ -10,9 +10,12 @@ from server.core.provider_process import client_name
 from server.settings import Settings, settings
 
 
-def ch_secure(s: Settings = settings) -> bool:
-    """TLS: `LOOM_CH_SECURE` when set, else port 8443 (ClickHouse Cloud HTTPS)."""
-    return bool(s.ch_secure) if s.ch_secure is not None else s.ch_port == 8443
+def ch_secure(s: Settings = settings, port: int | None = None) -> bool:
+    """TLS: `LOOM_CH_SECURE` when set, else port 8443 (ClickHouse Cloud HTTPS); the port is
+    `port` when given (a content shard's member), else `LOOM_CH_PORT`."""
+    if s.ch_secure is not None:
+        return bool(s.ch_secure)
+    return (s.ch_port if port is None else port) == 8443
 
 
 def connection_kwargs(*, database: str | None = None) -> dict[str, Any]:

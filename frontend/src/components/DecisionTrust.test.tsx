@@ -25,6 +25,7 @@ import {
   reviewNotice,
   SaidBy,
   SourceGoneBanner,
+  waitsInQueue,
 } from "./DecisionTrust";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -393,6 +394,8 @@ describe("ConfirmationLabel", () => {
       "Marked wrong by cy@acme.com",
     ],
     ["chat", confirmation({ needs_evidence: true }), "Unconfirmed · from Slack · A steward asked for evidence"],
+    ["email", NOBODY, "Unconfirmed · from an email thread"],
+    ["issue", confirmation({ state: "confirmed", by: [ANA] }), "Confirmed by ana@acme.com (participant)"],
   ])("labels a %s decision", (origin, c, words) => {
     render(<ConfirmationLabel origin={origin} confirmation={c} status="active" />);
     expect(screen.getByText(words)).toBeInTheDocument();
@@ -410,6 +413,12 @@ describe("ConfirmationLabel", () => {
       expect(container).toBeEmptyDOMElement();
       cleanup();
     }
+  });
+
+  it.each<DecisionOrigin>(["email", "issue"])("links an unconfirmed %s decision to the Review queue", (origin) => {
+    const queue = { namespace: "eng", memoryKey: "decision:k" };
+    render(<ConfirmationLabel origin={origin} confirmation={NOBODY} status="active" queue={queue} />);
+    expect(screen.getByRole("link", { name: "Unconfirmed: review it in the Review queue" })).toBeInTheDocument();
   });
 
   it.each(["review_records_unread (TimeoutError)", "review_records_over_cap"])(
@@ -541,5 +550,18 @@ describe("ReviewHistory", () => {
     await userEvent.click(toggle);
     await userEvent.click(toggle);
     expect(await screen.findByText("No one has reviewed this decision.")).toBeInTheDocument();
+  });
+});
+
+describe("waitsInQueue", () => {
+  it("holds an unconfirmed decision of any conversation and no other", () => {
+    const waits = (origin: DecisionOrigin) => waitsInQueue({ origin, confirmation: NOBODY });
+    expect(["meeting", "chat", "email", "issue"].map((o) => waits(o as DecisionOrigin))).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(waits("document") || waits("recorded")).toBe(false);
   });
 });

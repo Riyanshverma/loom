@@ -20,6 +20,7 @@ from server.memory.store import (
     protection_gate,
     review_gate,
 )
+from server.memory.store.pg_memory import AdmissionContendedError, SourceDeletedError
 from server.memory.store.rows import identity_key
 from server.settings import settings
 from tests.unit.test_memory_verify import _row
@@ -169,14 +170,15 @@ class _Store:
         self.rows = {str(r.memory_id): r for r in rows}
         self.beside = {identity_key(r): r for r in beside}
         self.written: dict[str, str] = {}  # memory key -> the status of its new version
-        # Rows a person changes between the read of a write and its commit.
+        # Rows a person changes, and ids deleted, between the read of a write and its commit.
         self.meanwhile: list[MemoryRow] = []
+        self.deleted: set[str] = set()
         monkeypatch.setattr(memory_repo, "heads_by_ids", self.heads_by_ids)
         monkeypatch.setattr(memory_repo, "write_versions_by_ids", self.write)
         monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", self.by_keys)
 
     async def heads_by_ids(self, _org: str, _ns: str, ids: list[str], **_: Any) -> dict[str, Any]:
-        return {mid: self.rows[mid] for mid in ids}
+        return {mid: self.rows[mid] for mid in ids if mid in self.rows}
 
     async def by_keys(self, keys: Any, **_: Any) -> dict[Any, Any]:
         return {k: self.beside[k] for k in keys if k in self.beside}
@@ -185,11 +187,14 @@ class _Store:
         self, _org: str, ids: list[str], update: Any, *, skip: Any, strong: bool, **_: Any
     ) -> int:
         assert strong  # a lagging replica would hand the next pass the row a commit refused
-        heads = [head for mid in ids if not skip(head := self.rows[mid])]
+        heads = [h for mid in ids if (h := self.rows.get(mid)) is not None and not skip(h)]
         rows = [
             build_memory_version_row(h, **{"version": h.version + 1} | update(h)) for h in heads
         ]
         self.rows |= {str(r.memory_id): r for r in self.meanwhile}
+        if self.deleted & {str(h.memory_id) for h in heads}:
+            self.rows = {mid: r for mid, r in self.rows.items() if mid not in self.deleted}
+            raise SourceDeletedError("deleted since the read")
         current = {identity_key(r): r for r in self.rows.values()} | self.beside
         protection.enforce_protection(rows, current, protection=frozenset({("o", "ns")}))
         self.written |= {r["memory_key"]: r["status"] for r in rows}
@@ -229,6 +234,56 @@ async def test_a_conflict_mark_leaves_the_peer_held_apart_and_marks_a_proposal(
     await mark(new, [str(r.memory_id) for r in (held, trial, free)])
     store.written.pop("new", None)
     assert store.written == {"trial": "proposed", "free": "conflicted"}
+
+
+@pytest.mark.parametrize("mark", [_flag_peers, _surface])
+async def test_a_conflict_mark_leaves_the_peer_deleted_since_its_read(
+    monkeypatch: pytest.MonkeyPatch, mark: Callable[[MemoryRow, list[str]], Awaitable[None]]
+) -> None:
+    """Fails when one deleted peer has the write refused for the peers beside it, or fails the
+    `memory.set` whose verdict it is."""
+    new, gone, stays = (_row(memory_key=k, memory_id=f"id-{k}") for k in ("new", "gone", "stays"))
+    store = _Store(monkeypatch, new, gone, stays)
+    store.deleted = {"id-gone"}
+    await mark(new, ["id-gone", "id-stays"])
+    store.written.pop("new", None)
+    assert store.written == {"stays": "conflicted"}
+
+
+async def test_a_batch_refused_at_every_pass_answers_contended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "pg_admission_rounds", 2)
+    passes = 0
+
+    async def write() -> None:
+        nonlocal passes
+        passes += 1
+        raise SourceDeletedError("deleted since the read")
+
+    with pytest.raises(AdmissionContendedError) as refused:
+        await protection_gate.rejudged(write)
+    assert passes == 3 and type(refused.value) is AdmissionContendedError
+
+
+async def test_a_deletion_alone_has_no_key_left_for_its_other_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass after a deletion leaves a key for the pinned memory under its other
+    name, as after a refusal of the rule: no pass has read whether the rule is on."""
+    gone, stays = (_row(memory_key=k, memory_id=f"id-{k}") for k in ("gone", "stays"))
+    beside = _row(memory_key="stays", memory_id="id-beside", namespace="ns~derived", pinned=True)
+    _Store(monkeypatch, gone, stays, beside=[beside])
+    rows, refusal = [gone, stays], [SourceDeletedError("deleted since the read")]
+
+    async def write(held: Callable[[Any], bool]) -> list[str]:
+        kept = [row.memory_key for row in rows if not held(row)]
+        if refusal:
+            rows.remove(gone)
+            raise refusal.pop()
+        return kept
+
+    assert await protection_gate.rejudged_apart(write) == ["stays"]
 
 
 @pytest.mark.parametrize("pinned", ["before", "since", "under the other name", "nowhere"])

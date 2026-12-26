@@ -2,8 +2,6 @@
   "op": "knowledge.source.update",
   "answer": {
     "name": "team-chat",
-    "confirmed": [
-      "C0DESIGN"
-    ]
+    "confirmed": ["C0DESIGN"]
   }
 }

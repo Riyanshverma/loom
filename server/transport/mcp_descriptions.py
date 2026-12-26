@@ -273,11 +273,11 @@ FACET_COUNTS_SENTENCE = (
     "predicates, whatever the ranking. "
 )
 
-# On every text that serves decisions: a meeting or chat decision no person confirmed is a
-# lead, and the person confirms it from the decision itself (a queue page of the default
-# 30 days need not hold it).
+# On every text that serves decisions: a decision mined from a conversation (a meeting, a
+# chat, an email or an issue thread) no person confirmed is a lead, and the person confirms
+# it from the decision itself (a queue page of the default 30 days need not hold it).
 UNCONFIRMED_LEADS = (
-    "Present unconfirmed meeting and chat decisions as leads to check, cite the speaker and "
+    "Present unconfirmed conversation decisions as leads to check, cite the speaker and "
     "time, and suggest that the person confirm each one in Loom from the decision itself (its "
     "Unconfirmed label) or with `loom review show <memory_id>`."
 )
@@ -1671,6 +1671,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`fields` fills only the card parts it names, and `include_items: false` lists no "
         "items. When the answer has `next`, call it to read on."
     ),
+    "knowledge.query": (
+        "Calculate over the live snapshots of ingested datasets, or over the namespace's "
+        "documents by their facets, with a typed plan and no SQL: `datasets` (a facets "
+        'dataset is {kind: "facets", fields}), then `where`, `joins`, `group_by` and '
+        "`aggregates`, or `select` for the rows themselves. Every row is read, never a "
+        "sample. The result's `receipt.sql` is the statement it ran: show it in the answer "
+        "in a fenced sql block, which is its citation. `truncated` true means more rows "
+        "matched than `limit` returned; `complete` false means the result may not cover "
+        "the source."
+    ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "
         "(symbol anchors, file anchors, then globs), each with its stale mark. Not "
@@ -2727,7 +2737,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "stale, reviews that need a person, conversation decisions, proposals, "
         "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A kind gives its total, why its "
@@ -2891,6 +2901,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs "
         "you cannot read are counted, never named."
     ),
+    "namespace.plan_ontology": (
+        "Preview what applying a loom-ontology/1 file or a starter vocabulary would change in "
+        "this namespace; writes nothing."
+    ),
+    "namespace.apply_ontology": (
+        "Apply a loom-ontology/1 file or a starter vocabulary to this namespace; send the "
+        "plan's expect to write exactly what it previewed (admin)."
+    ),
+    "namespace.list_ontology_starters": (
+        "List the starter vocabularies that namespace.plan_ontology and "
+        "namespace.apply_ontology take as starter, with their terms."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."
@@ -2958,6 +2980,31 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "task.reopen": (
         "Move a failed, wont_do or cancelled task back to todo with a reason; only the "
         "inbox's owner side may call it."
+    ),
+    # ---- Identity and delegation: a bot's own calls, and the consents people gave ----
+    "identity.members_in": (
+        "For a bot registered with audience groups, on its own token: whether every person "
+        "in `persons` (the conversation's members) is a member of `group`, one of its "
+        "registered groups, before it answers under that group's audience. The answer is "
+        "`all_members` and a count of `unresolved` persons, and names no person. Any other "
+        "caller, and a group the bot is not registered for, gets the same refusal."
+    ),
+    "delegation.consent_link": (
+        "For a bot, on its own token: a link (`url`, until `expires_at`) the person named by "
+        "`platform_user_hint` opens to approve the bot reading as them. Only that person, "
+        "signed in, approves it: send them the link, never open it yourself. `return_url` is "
+        "one of the bot's registered redirect URIs and `code_challenge` the PKCE S256 "
+        "challenge whose verifier redeems the code."
+    ),
+    "delegation.list": (
+        'The live consents that let bots read as people. `scope` "own" (the default) lists '
+        "the ones you gave and, on the first page, the org admin's group consents that hold "
+        'you (`kind` "admin_group"; `opted_out` true means the bot does not read as you '
+        "through a group consent, while a consent you gave it yourself still lets it). "
+        '`scope` "org" lists every person\'s, for an org admin, narrowed by `bot` or '
+        "`person`. Each row names the bot, the person, the namespaces it reads, its "
+        "audiences, when it ends and its last use. When `next_cursor` is set, send it as "
+        "`cursor` for the next page."
     ),
 }
 
@@ -3328,7 +3375,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "stale, reviews that need a person, conversation decisions, proposals, "
         "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "

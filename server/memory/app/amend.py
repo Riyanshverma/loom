@@ -58,7 +58,7 @@ from server.memory.domain.delete_marks import amend_trace
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.past_time import world_start
 from server.memory.domain.provenance import source_class_for
-from server.memory.store.rows import MemoryRow, amend_versions
+from server.memory.store.rows import MemoryRow, amend_versions, json_column
 
 log = logging.getLogger("loom.memory.amend")
 
@@ -136,7 +136,7 @@ async def _correction_row(
         head,
         {
             "value": serialized,
-            "value_json": serialized if isinstance(input.value, dict) else "{}",
+            "value_json": json_column(input.value, serialized),
             "content_sha256": sha,
             "version": version,
             "updated_at": memory_repo.written_now(),

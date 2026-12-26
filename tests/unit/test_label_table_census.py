@@ -99,7 +99,8 @@ def test_the_dependent_tables_carry_the_dependent_columns() -> None:
 
 def test_the_graph_index_copies_carry_no_label_column() -> None:
     # A graph table and its staging table must keep the same columns in the same order.
-    for table in ("chunk_vectors", "memory_vectors"):
+    classes = ("code", "conversations", "entities", "tracker", "other")
+    for table in ("chunk_vectors", "memory_vectors", *(f"{c}_hnsw" for c in classes)):
         assert table in tables()
         assert not set(_HEAD_TYPES) & set(columns(table)), table
 

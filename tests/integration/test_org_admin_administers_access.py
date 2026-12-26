@@ -122,12 +122,13 @@ def test_an_org_admin_grants_itself_a_role_on_a_restricted_namespace_audited(
     ]
     assert (mine["role"], mine["granted_by"]) == ("writer", "boss")
 
-    # A token that names the namespace, as a new sign-in of the org admin does, reads and
-    # writes it on the grant.
+    # The org admin's own sign-in reads and writes it on the grant from then on, as does a
+    # token that names it.
+    signed_in = _token("boss", ["boss"], roles=["org_admin"], cl="dashboard")
     named = _boss(ns)
-    assert _call(base, "memory.set", named, **key, value="x").status_code == 200
-    got = _ok(base, "memory.get", named, **key)
-    assert got["found"] is True
+    for token in (signed_in, named):
+        assert _call(base, "memory.set", token, **key, value="x").status_code == 200
+        assert _ok(base, "memory.get", token, **key)["found"] is True
     wait_until(
         lambda: _audited(base, ns, named, "namespace.restricted_access", '"grants.create"'),
         max_wait=30,

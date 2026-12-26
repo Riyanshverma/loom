@@ -623,12 +623,15 @@ def _derivation_fields(op: Operation) -> str:
 
 def _refused(out: Refusal, limit: int) -> ValidationError:
     """The 422 a refusal of the label rules answers for a label that cannot be stored: a
-    mirror among what it names, or more namespaces than `limit` or more than one person."""
+    mirror among what it names, or more namespaces than `limit` or more than one person.
+    A derivation refusal is a write's to answer (`_derivation_refused`, or pending)."""
     named, names = _listed(out.namespaces)
     if out.reason == "derived_from_mirror":
         return DerivedFromMirrorError(
             DERIVED_FROM_MIRROR_TEXT.format(names=names), namespaces=named
         )
+    if out.reason != "label_too_wide":
+        raise AssertionError(f"a {out.reason} refusal is no label that cannot be stored")
     if out.cause == "persons":
         return LabelTooWideError(
             LABEL_PERSONS_TEXT.format(names=names),
@@ -1515,10 +1518,10 @@ async def derivation_gated() -> bool:
     """Whether every live build carries a derived row's removals
     (`label_scope.DERIVED_LABEL_MIGRATION`); an unread fleet answers False. Read once per
     pass: before it, a row that carries removals feeds no derivation."""
-    return await derivation_gate() is True
+    return await derivation_fleet_state() is True
 
 
-async def derivation_gate() -> bool | None:
+async def derivation_fleet_state() -> bool | None:
     """`derivation_gated`, None for a fleet that cannot be read: for a caller that undoes
     what a derivation wrote while the gate is shut, which an unread fleet must not."""
     return await instances.fleet_state_cached(label_scope.DERIVED_LABEL_MIGRATION)

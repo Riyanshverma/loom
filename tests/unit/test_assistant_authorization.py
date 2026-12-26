@@ -27,6 +27,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.app import answer_defaults
+from server.llm import customer
 from server.observability import cost_accumulator
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.ledger import current_trace_id
@@ -140,7 +141,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "check_authorized", authorized)
     monkeypatch.setattr(runtime, "CachedGate", Gate)
     monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
-    monkeypatch.setattr(runtime, "switched_off", switched)
+    monkeypatch.setattr(customer, "switched_off", switched)
     monkeypatch.setattr(runtime, "operation_over_share", share)
     monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)
@@ -1227,7 +1228,8 @@ def native_model(monkeypatch):
     class Model:
         async def stream(self, messages, descriptors, maximum, turn):
             calls.append("stream")
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(1000, 100)
             turn.stop, turn.text = "stop", "Nothing stored in Loom answers this."
             yield turn.text
@@ -1506,7 +1508,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
 
         class Model:
             async def stream(self, messages, descriptors, maximum, turn):
-                turn.sent = True
+                turn.mark_sent()
                 async with models.model_stream(Client()):
                     try:
                         turn.text = "partial"

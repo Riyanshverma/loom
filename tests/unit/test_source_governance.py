@@ -1077,7 +1077,7 @@ def test_the_stale_copy_step_is_refused_before_it_drops_an_entry_whose_address_h
         setattr(w.doc(src, "https://gone", 3, item_type="other_document"), *row)
     read = _head_read(monkeypatch, "https://gone", (ORG, NS))
     _, ctx = _pass(w)
-    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadMoved")]
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadUnpublished")]
     assert w.sync[(ORG, NS, src.name)]["rule_stale"] == stale and w.removed() == []
     assert read.reads == [{"https://gone": version}]
 
@@ -1310,7 +1310,7 @@ def test_the_store_step_is_refused_before_it_cancels_a_candidate_whose_address_h
     read = _head_read(monkeypatch, "zoom://again", (ORG, NS))
     before = dict(w.detail(src))
     _, ctx = _pass(w)
-    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadMoved")]
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadUnpublished")]
     assert w.store_states(follow) == {"zoom://again": "candidate", "zoom://gone": "candidate"}
     assert w.removed() == [] and w.detail(src) == before
     assert read.reads == [{"zoom://again": 1}]

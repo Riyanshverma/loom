@@ -632,6 +632,13 @@ REFUSALS: dict[str, str] = {
         "it. Read it again (knowledge.get), redo your edit on it and send it without "
         "expected_revision."
     ),
+    # A guarded write whose revision is the one a read serves, at an address whose head
+    # ClickHouse does not hold (`write_outcome.Settled.unpublished`).
+    "conflict_unpublished": (
+        "Not written: {uri} has a newer version that a read of the document does not "
+        "serve until an operator's reconcile publishes or deletes it. Reading it again "
+        "and sending this write again changes nothing until then."
+    ),
     # A text write to a repository's document by anyone but the mirror (423).
     "mirrored_from_repository": (
         "{uri} is mirrored from {repo_path} in {repo}; edit that file and commit (if you are "

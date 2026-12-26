@@ -11,6 +11,13 @@ reads the changelog from the body as the release tooling does
 released final tag below the merge base with `ast`, so it runs on a checkout with no
 dependencies installed.
 
+With `--check-base-requests` it also validates each request of
+`sdk/testdata/stable_op_vectors.json` at the merge base, one per field of each pinned op,
+beside the identity the file names, with the input models of the build checked out, which
+must be the head (the workflow checks out the head, not the merge commit): while an op
+keeps its contract, a request an SDK a release behind sends is still taken. That check
+imports the build, so it needs the project installed.
+
     PR_BODY="$(gh pr view --json body -q .body)" \\
         python scripts/gates/stable_contract_changelog.py --base origin/main --head HEAD
 """
@@ -50,6 +57,7 @@ from server.operations.stable_contracts import (  # noqa: E402
 )
 
 SNAPSHOT = "tests/unit/snapshots/stable_op_contracts.json"
+VECTORS = "sdk/testdata/stable_op_vectors.json"
 BREAKING = "Backward Incompatible Change"
 
 
@@ -132,10 +140,9 @@ def _snapshot(text: str | None) -> dict[str, Any]:
     return json.loads(text) if text is not None else {"ops": {}, "routes": {}}
 
 
-def check(base: str, head: str, body: str, git: Git) -> tuple[list[str], str]:
-    """The gate's refusals, and what it found when there are none: `head` against the
-    commit it forked from `base` at."""
-    fork = git.merge_base(base, head)
+def check(fork: str, head: str, body: str, git: Git) -> tuple[list[str], str]:
+    """The gate's refusals, and what it found when there are none: `head` against `fork`,
+    the commit it forked from the base branch at."""
     old, new = _snapshot(git.show(fork, SNAPSHOT)), _snapshot(git.show(head, SNAPSHOT))
     changes = diff_contract(old, new)
     rises = bumped(old, new)
@@ -230,17 +237,66 @@ def _released(
     return errors
 
 
+def base_request_errors(fork: str, head: str, git: Git) -> list[str]:
+    """Each request of the stable-op vectors at `fork` that the input model of the build
+    checked out refuses, sent beside its op's identity (the identity keys its input takes,
+    as the generator validated it); none when `fork` has no vectors. Only an op `head` pins
+    at the vectors' contract is held to them, since a raised contract or an op that left the
+    stable set may refuse what the base sent. `check` holds a rise to its deprecation rows
+    in the newest release, and an op that left the set only to a `removed` row in `head`'s
+    deprecations."""
+    text = git.show(fork, VECTORS)
+    if text is None:
+        return []
+    from pydantic import ValidationError
+
+    from server.operations.registry import ALL_OPERATIONS
+
+    pinned = {
+        name: entry["contract"]
+        for name, entry in _snapshot(git.show(head, SNAPSHOT))["ops"].items()
+    }
+    ops = {op.name: op for op in ALL_OPERATIONS}
+    vectors = json.loads(text)
+    errors: list[str] = []
+    for vector in vectors["ops"]:
+        name = vector["op"]
+        if pinned.get(name) != vector["contract"]:
+            continue
+        for request in vector["requests"]:
+            refused = f"base request of {name} (field {request['field']}) is refused by this build"
+            op = ops.get(name)
+            if op is None:
+                errors.append(f"{refused}: it serves no {name}")
+                continue
+            try:
+                op.input_model.model_validate({**vector["identity"], **request["body"]})
+            except ValidationError as e:
+                why = "; ".join(
+                    f"{'.'.join(str(part) for part in error['loc']) or 'body'}: {error['msg']}"
+                    for error in e.errors()
+                )
+                errors.append(f"{refused}: {why}")
+    return errors
+
+
 def main(argv: Sequence[str] | None = None, body: str | None = None, git: Git | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", required=True, help="the pull request's base commit")
     parser.add_argument("--head", required=True, help="the pull request's head commit")
-    args = parser.parse_args(argv)
-    errors, found = check(
-        args.base,
-        args.head,
-        os.environ.get("PR_BODY", "") if body is None else body,
-        git or _Checkout(ROOT),
+    parser.add_argument(
+        "--check-base-requests",
+        action="store_true",
+        help="also validate the base's stable-op vectors with the build checked out",
     )
+    args = parser.parse_args(argv)
+    git = git or _Checkout(ROOT)
+    fork = git.merge_base(args.base, args.head)
+    errors, found = check(
+        fork, args.head, os.environ.get("PR_BODY", "") if body is None else body, git
+    )
+    if args.check_base_requests:
+        errors += base_request_errors(fork, args.head, git)
     for error in errors:
         print(error, file=sys.stderr)
     if not errors:

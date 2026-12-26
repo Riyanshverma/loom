@@ -673,10 +673,11 @@ def test_a_window_save_over_a_row_that_stopped_decoding_under_the_lease_writes_n
 def test_a_save_without_the_retention_over_a_row_that_does_not_decode_writes_nothing(
     world: World,
 ) -> None:
-    """Fails when a save that sends neither the retention nor `follow_store`, such as the
-    window or the scope alone, to a source whose controls row does not decode writes the
-    defaults beside it: they would clear the retention, scope and secret policy the row
-    holds. A save that sends the retention too rewrites the row."""
+    """Fails when a save that sends no retention, such as the window or the scope alone,
+    to a source whose controls row does not decode writes the defaults beside it: they
+    would clear the retention, scope and secret policy the row holds. A save that sends
+    the retention too rewrites the row. A `follow_store` save sends none either
+    (`test_turning_it_on_or_off_over_an_unreadable_row_writes_nothing`)."""
     _assigned(world)
     unreadable = store.controls_row(
         world.src, source_controls.defaults("mcp", SID), "", actor="x", version=1
@@ -684,6 +685,8 @@ def test_a_save_without_the_retention_over_a_row_that_does_not_decode_writes_not
     world.controls.append(unreadable | {"retention_scope": "every"})
     writes = world.writes()
     for body in (
+        {},
+        {"dry_run": True},
         {"backfill_days": 30},
         {"backfill_all": True},
         {"backfill_days": 30, "dry_run": True},
@@ -1259,52 +1262,22 @@ def test_turning_it_off_beside_a_pending_retention_change_is_refused(world: Worl
     assert not call(follow_store=False).follow_store
 
 
-# Fails when a follow change re-reads the unreadable row under the lease: it answered 500,
-# after the turn-off had written its ids into `unsettled`.
-def test_turning_it_on_or_off_over_an_unreadable_row_rewrites_it(world: World) -> None:
-    world.done_check()  # found nothing: on at once
-    _unreadable(world)
-    on = call(follow_store=True)
-    assert on.changed and on.follow_store and not on.retention_unreadable
-    assert world.in_lease[0] == [
-        "source",
-        "read controls",
-        "read changes",
-        "read check",
-        "controls version",
-        "insert controls",
-        "read sync state",
-        "insert sync state",
-    ]
-    assert world.newest(world.controls, "source_name")[NAME]["retention_scope"] == ""
-    assert json.loads(world.sync["detail"])["blocked"] == []
-    _unreadable(world)
-    before = len(world.in_lease)
-    off = call(follow_store=False)
-    assert off.changed and not off.follow_store and not off.retention_unreadable
-    assert world.in_lease[before] == [
-        "source",
-        "read controls",
-        "read changes",
-        "read governance row",
-        "insert governance row",
-        "controls version",
-        "insert controls",
-        "read sync state",
-        "insert sync state",
-    ]
-    assert world.newest(world.controls, "source_name")[NAME]["retention_scope"] == ""
-    assert json.loads(world.sync["detail"])["blocked"] == []
-
-
-def test_turning_it_on_over_an_unreadable_row_that_opens_a_change_holds_it_for_eleven(
-    world: World,
-) -> None:
+def test_turning_it_on_or_off_over_an_unreadable_row_writes_nothing(world: World) -> None:
+    """Fails when either switch, or its dry run, over a controls row that does not decode
+    writes the row it would save beside the defaults: they would clear the retention,
+    scope and secret policy the row holds. A save that sends the retention rewrites it."""
     world.done_check("zoom://rec/1")
     _unreadable(world)
-    assert _follow_confirmed(world).pending_change.id == "pc_1"
-    (held,) = world.in_lease[:1]
-    assert len(held) == 11 and held.count("insert controls") == 1
+    writes = world.writes()
+    for follow in (True, False):
+        for dry_run in (False, True):
+            with pytest.raises(PreconditionFailedError) as e:
+                call(follow_store=follow, dry_run=dry_run)
+            assert e.value.extra["reason"] == "retention_unreadable"
+    assert world.writes() == writes and world.in_lease == []
+    assert json.loads(world.sync["detail"])["blocked"] == ["retention_unreadable"]
+    out = call(retention_days=365)
+    assert out.changed and not out.retention_unreadable
 
 
 def test_turning_it_off_where_it_is_off_changes_nothing(world: World) -> None:

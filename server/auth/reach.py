@@ -105,7 +105,7 @@ _METERED: ContextVar[bool] = ContextVar("loom_reach_metered", default=True)
 
 # The words of a request whose audience does not resolve, by what it names; one
 # wording whether the name is unknown, held by another org or could not be read.
-_UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
+_UNRESOLVED = "{field} must be group:<id>, everyone, public or user:<person>"
 _NO_GROUP = "no group of this org with that name has members"
 _NO_PERSON = "no person of this org with that name"
 # The refusal of a bot that requires an audience and named none. It names the argument
@@ -207,8 +207,11 @@ class AudienceWithheld(PermissionError):
     reason: ClassVar[WithheldReason] = "audience"
 
 
-def _unresolved(message: str = _UNRESOLVED) -> ValidationError:
-    return ValidationError(message, reason="audience_unresolved", field="audience")
+def _unresolved(message: str = "", *, field: str = "audience") -> ValidationError:
+    """422 `audience_unresolved` on `field`, the argument that named the audience."""
+    return ValidationError(
+        message or _UNRESOLVED.format(field=field), reason="audience_unresolved", field=field
+    )
 
 
 def _tick(outcome: str) -> None:
@@ -228,15 +231,16 @@ def _refused[E: LoomServerError](error: E) -> E:
     return error
 
 
-def parse_audience(text: str) -> Audience:
+def parse_audience(text: str, *, field: str = "audience") -> Audience:
     """The audience `text` names, read for its syntax only: '' for the caller alone,
     `everyone`, `public`, `group:<id>`, `user:<handle>` or `user:<address>`, after
-    stripping and lower-casing. Anything else raises 422 `audience_unresolved`."""
+    stripping and lower-casing. Anything else raises 422 `audience_unresolved` naming
+    `field`, the argument that sent it."""
     value = text.strip().lower()
     if not value:
         return SELF
     if len(value) > AUDIENCE_MAX_CHARS:
-        raise _unresolved()
+        raise _unresolved(field=field)
     if named := _NAMED.get(value):
         return Audience(named, sent=value)
     kind, _, name = value.partition(":")
@@ -247,7 +251,7 @@ def parse_audience(text: str) -> Audience:
         or (len(name) <= _ADDRESS_MAX_CHARS and _ADDRESS.fullmatch(name))
     ):
         return Audience("user", name=name, sent=value)
-    raise _unresolved()
+    raise _unresolved(field=field)
 
 
 def header_names_audience(headers: Mapping[str, str]) -> bool:

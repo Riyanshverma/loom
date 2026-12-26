@@ -114,9 +114,18 @@ for the erasure's second reset.
 A namespace whose method row holds a scan (`brute_force`, `exact` or `codes_first`) or
 a cleared override (`default`, which no build reads as asking for a graph) is taken to
 `off`: its partitions are dropped once every writer and every search has read the row.
-An `ivf` row is not turned off: its build owns the `build` row, and a set names `ivf`
-only for a namespace with no `method` row or one turned `off` (`domain.graph_in_place`),
-so it holds no graph.
+On the plane whose pass checks moves (`methods.moves_checked`: the documents
+namespace-wide scope), a move to `exact`, `codes_first` or `ivf` (`IndexState.move`) is
+taken there only once that pass checked its recall (`Plane.after_pass`) and wrote it
+`ready`, from that row (`end_move`): until then its `build` row keeps the graph it moves
+from serving, and that graph's turn vouches for it as for a build's (`_keep_serving`),
+for an audit period from the move's start. A failed move's partitions are dropped once
+its graph stopped serving, and its row stays `failed`. A move whose row a graph turn
+that read the state before the set wrote over is queued again from the `method` row,
+the scan serving until its check passes (`lost_move`). An `ivf` row is otherwise not
+turned off: its build owns the `build` row, and begins only from none, `off` or its own.
+Every other plane turns a method row that asks for no graph `off` whatever its `build`
+row says.
 
 With every index turned off for the deployment (`budget.switched_off`: the memory
 budget is 0) no namespace takes one of those turns. Each whose method is `hnsw` is
@@ -145,7 +154,7 @@ from server.core.table_settings import table_setting
 from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import graph_class
+from server.core.vectors.index.classes import VectorClass, graph_class
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.settings import settings
 
@@ -175,9 +184,6 @@ _RECALL = "recall"
 # The copied count a catch-up walk began with: the walk copied rows when the count has
 # moved on since, whichever passes walked it.
 _WALK_FROM = "walk_from"
-# The part sizes the observed loaded bytes are of: merges that change the parts send
-# the count back to the model.
-_OBSERVED_PARTS = "observed_parts"
 # What a held row must already say for a pass that holds the build again to write
 # nothing: the setting and the graphs' figure, with how it was counted.
 _HELD_KEYS = (vi.LIMIT, vi.GRAPH_BYTES, vi.LOADED_BY)
@@ -217,17 +223,15 @@ _PROGRESS_KEYS = (
     vi.STAGING,
     vi.GRAPH,
 )
-# The figures of a ready index that a build keeps under `GRAPH` while the graph serves.
-_GRAPH_FACTS = (
-    "rows",
-    "estimate",
-    "partition_rows",
-    vi.GRAPH_BYTES,
-    vi.LOADED_BY,
-    _OBSERVED_PARTS,
-)
 # What a turn answers while a process below the staging table's migration is live.
 WAITING_FLEET = "waiting_fleet"
+# What the turn of a move to a scan or to clusters answers while it keeps the graph it
+# moves from serving (`_keep_serving`), and once a failed move's partitions are dropped
+# (`end_move`).
+MOVING = "moving"
+DROPPED = "dropped"
+# What a pass answers for a move whose lost `build` row it queued again (`requeue_move`).
+REQUEUED = "requeued"
 # Why a build begins whose ready graph keeps serving until it moves its own parts in:
 # each row of that graph is a source row's copy, and the keyed read drops a candidate
 # whose source row is gone, a dead row's or one a TTL merge removed.
@@ -235,9 +239,6 @@ _KEEPS_GRAPH = frozenset({vi.BEGAN_WORN, vi.BEGAN_EXPIRED, vi.BEGAN_UNSTAMPED})
 # The audit events of a build: it moved searches to its graph, or it failed.
 METHOD_SERVING_EVENT = "vector_index.method_serving"
 BUILD_FAILED_EVENT = "vector_index.build_failed"
-# The times of a `build` row's `detail`, each written by the state store from its own
-# clock: ClickHouse's, or Postgres's under the Postgres authority.
-_TIMES = (vi.FILL_STARTED_AT, *vi.BUILD_TIMES)
 
 # A source row's key in a namespace's index, as the store gives it. The build passes
 # keys back to the store and compares them; it reads nothing inside one.
@@ -350,7 +351,7 @@ class IndexStore(Protocol):
         seconds: int,
     ) -> dict[str, float]: ...
 
-    async def orphans(self) -> list[tuple[str, str]]: ...
+    async def indexed(self) -> dict[tuple[str, str], bool]: ...
 
     async def staging_load_probe(
         self,
@@ -558,6 +559,8 @@ async def read_pass(
     states: Sequence[IndexState],
     indexed: Sequence[IndexState],
     refused: list[str] | None,
+    *,
+    started: float | None = None,
 ) -> Pass:
     """The pass's own reads: the fleet, the serving model, the declared width, the
     window of each namespace the pass builds (`indexed`) and, when one's rows expire,
@@ -565,7 +568,8 @@ async def read_pass(
     index of the deployment, and the memory budget. `refused` is the orgs that take no
     work (`org_registry.work_refused`): their builds hold no slot. Raises when one but
     the budget cannot be read, so the pass writes no stamp; an unread budget is noted
-    and leaves `limit` None."""
+    and leaves `limit` None. The pass's budget runs from `started` when given, a pass
+    of another plane that began before it in the same worker pass, else from now."""
     spec = plane.spec
     below_age_ms, below_live, staging_live = await instances.read_below_both(
         get_client(), spec.migration, spec.staging_migration
@@ -602,6 +606,7 @@ async def read_pass(
         flights=await pass_flights(plane, states, others, refused),
         replicas=await warm.replicas(),
         evicted=await warm.evicted_replicas(spec.index_table, seconds=EVICTED_SECONDS),
+        started=time.monotonic() if started is None else started,
     )
 
 
@@ -642,9 +647,9 @@ def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:
     if "partition_rows" in parts:
         d["partition_rows"] = parts["partition_rows"]
     part_rows = sorted(parts["part_rows"])
-    if d.get(vi.LOADED_BY) == budget.OBSERVED and d.get(_OBSERVED_PARTS) == part_rows:
+    if d.get(vi.LOADED_BY) == budget.OBSERVED and d.get(vi.OBSERVED_PARTS) == part_rows:
         return
-    d.pop(_OBSERVED_PARTS, None)
+    d.pop(vi.OBSERVED_PARTS, None)
     d.update(
         {
             vi.GRAPH_BYTES: budget.graph_model_bytes(part_rows, width),
@@ -723,9 +728,11 @@ class _Turn:
         self.state, self.env = state, env
         self.plane = env.plane
         # The times stay in the row: the statement that writes it carries them over.
-        self.detail: dict[str, Any] = {k: v for k, v in state.detail.items() if k not in _TIMES}
+        self.detail: dict[str, Any] = {
+            k: v for k, v in state.detail.items() if k not in vi.ROW_TIMES
+        }
         self.stamps: list[str] = []
-        self.keep: tuple[str, ...] = _TIMES
+        self.keep: tuple[str, ...] = vi.ROW_TIMES
         # The build began in this turn: the ages the state read holds are another's.
         self.fresh = False
         # The phase the row says as last written, or its value where it names none.
@@ -770,7 +777,7 @@ class _Turn:
             stamp=list(dict.fromkeys([*self.stamps, *stamp])),
             actor=self.plane.spec.actor,
         )
-        self.stamps, self.keep = [], _TIMES
+        self.stamps, self.keep = [], vi.ROW_TIMES
         phase = d.get("phase")
         if phase is not None and phase != self.phase:
             log.info(
@@ -804,7 +811,7 @@ class _Turn:
             and not state.reset_pending
             and state.names(model=env.model, width=env.width)
         )
-        graph = {key: self.detail[key] for key in _GRAPH_FACTS if key in self.detail}
+        graph = {key: self.detail[key] for key in vi.GRAPH_FACTS if key in self.detail}
         # The replicas as this turn's warm-up left them, or as the row held them when
         # the turn ran none: a replica it found cold stays cold.
         warmth = self.detail.get(vi.WARM)
@@ -861,13 +868,17 @@ class _Turn:
 
 
 async def advance(state: IndexState, env: Pass) -> str:
-    """One turn of a namespace whose method is `hnsw`; what it left the build as, or
-    `waiting` when it wrote nothing."""
+    """One turn of a namespace whose method is `hnsw`, or whose move to another method
+    keeps its graph serving (`_moving`); what it left the build as, or `waiting` when it
+    wrote nothing."""
     if state.reset_pending or env.below_live or not env.width:
         # An erasure's drop is to come, a process that writes no index row is live, or
         # the table declares no index: no build and no stamp.
         return "waiting"
     turn = _Turn(state, env)
+    if state.method != vi.HNSW:
+        # A move to a scan or to clusters that keeps the graph serving (`_moving`).
+        return await _keep_serving(turn)
     if state.build not in _HOLDS_PARTITIONS or state.detail.get("reset") != state.reset:
         return await _begin(turn, state.reset_reason or vi.RESET_SET)
     if state.build in (vi.FAILED, vi.HELD):
@@ -914,6 +925,37 @@ async def advance(state: IndexState, env: Pass) -> str:
     return await _build(turn)
 
 
+def _moving(state: IndexState) -> bool:
+    """Whether the namespace's method is not `hnsw` and its `build` row is a move to it
+    (`IndexState.move`) that keeps the graph it moves from serving until the move's
+    check passes: the graph's turn vouches for it meanwhile (`_keep_serving`)."""
+    return (
+        state.method != vi.HNSW and state.move() is not None and state.serving_graph() is not None
+    )
+
+
+async def _keep_serving(turn: _Turn) -> str:
+    """The turn of a move that keeps the graph it moves from serving (`_moving`): the
+    graph is vouched for as a build's is (`_vouch`), for an audit period from the
+    move's start. A graph of another reset, model or width, or one a process below the
+    migration beat past since the move began or since a pass last vouched for it (the
+    kept stamp, as `IndexState.refusal` reads it, which may predate the move), turns its
+    searches to the scan at once. The plane's own pass checks the move
+    (`Plane.after_pass`), and `end_move` drops the graph once it passed."""
+    state, env = turn.state, turn.env
+    verified_ms = state.ages_ms.get(vi.GRAPH_VERIFIED_AT)
+    beaten = (
+        verified_ms is None
+        or env.below_age_ms <= verified_ms
+        or env.below_age_ms < state.ages_ms.get(vi.STARTED_AT, 0)
+    )
+    if beaten or not state.names(model=env.model, width=env.width):
+        await _unserve(turn, state.build)
+    else:
+        await _vouch(turn)
+    return MOVING
+
+
 def _unstamped(state: IndexState, env: Pass) -> bool:
     """Whether the namespace's build began before every live process gave its index rows
     their source row's time (`IndexSpec.stamped_migration`), now that every one does."""
@@ -951,10 +993,15 @@ async def _unserve(turn: _Turn, value: str) -> str:
     serving, stamped: a search that read the row before may read the graph for
     `unread_after_ms()` more, so the build moves no part into the index table until
     then (`_replace`). The graph's warm-ups go with it: the swap moves in other parts."""
-    turn.detail[vi.SERVING] = vi.BRUTE_FORCE
-    turn.detail.pop(vi.GRAPH, None)
-    turn.detail.pop(vi.WARM, None)
+    turn.detail = _unserved(turn.detail)
     return await turn.write(value, vi.GRAPH_UNSERVED_AT)
+
+
+def _unserved(detail: Mapping[str, Any]) -> dict[str, Any]:
+    """`detail` with the scan serving in place of the graph it kept serving, the graph's
+    figures and warm-ups gone."""
+    kept = {k: v for k, v in detail.items() if k not in (vi.GRAPH, vi.WARM)}
+    return {**kept, vi.SERVING: vi.BRUTE_FORCE}
 
 
 def _log_waiting(turn: _Turn, value: str, limit: str) -> None:
@@ -1199,7 +1246,7 @@ async def _admit(turn: _Turn, built: dict[str, Any] | None = None) -> str | None
         )
         if seen is not None:
             d.update({vi.GRAPH_BYTES: seen, vi.LOADED_BY: budget.OBSERVED})
-            d[_OBSERVED_PARTS] = sorted(built["part_rows"])
+            d[vi.OBSERVED_PARTS] = sorted(built["part_rows"])
             if refused := room.refusal(org, turn.graph, seen + beside):
                 return await _hold(turn, refused)
     if held:
@@ -1716,6 +1763,108 @@ async def _off(plane: Plane, state: IndexState, since_ms: int) -> str:
     return vi.OFF
 
 
+async def end_move(plane: Plane, state: IndexState, *, disabled: bool = False) -> str | None:
+    """The graph side of a namespace's move to a scan or to clusters (`IndexState.move`),
+    whose check the plane's own pass runs: once it passed (`ready`), the partitions are
+    dropped and the row says `off`, as for a method turned off (`_off`), from the
+    `ready` write; an `ivf` build begins only after that. Until then the graph it keeps
+    serving is the turn's (`_keep_serving`), but with every index turned off for the
+    deployment it stops serving here. Once a failed move's graph stopped serving, or
+    from its failure with none, its partitions are dropped, from that write, and the
+    row says so (`DROPPED_AT`) and stays `failed`. None when it writes nothing."""
+    if state.build == vi.READY:
+        return await _off(plane, state, state.build_age_ms)
+    if state.serving_graph() is not None:
+        if not disabled:
+            return None
+        plane.hooks.check_stop()
+        await rewrite(plane.spec, state, state.build, _unserved(state.detail), vi.GRAPH_UNSERVED_AT)
+        return MOVING
+    if state.build != vi.FAILED or vi.DROPPED_AT in state.ages_ms:
+        return None
+    since_ms = state.ages_ms.get(vi.GRAPH_UNSERVED_AT, state.build_age_ms)
+    if since_ms < max(whole_after_ms(), unread_after_ms()):
+        return "waiting"
+    if await index_state.fill_wait_seconds(plane.spec, state.org, [state.namespace]) > 0:
+        return "waiting"
+    await _drop(plane, state.org, state.namespace)
+    await rewrite(plane.spec, state, state.build, state.detail, vi.DROPPED_AT)
+    return DROPPED
+
+
+def lost_move(state: IndexState, cls: VectorClass) -> str | None:
+    """The scan or the clusters a namespace's `method` row moves it to
+    (`methods.configured`, `vi.MOVE_TARGETS`) when its `build` row was written for no
+    move there: by a graph turn that read the state before a set and wrote over the
+    move's row, or by a set whose `method` row never followed. None for a row that names
+    that method, `off` or none, while an erasure's drop is to come, and for a `queued`
+    row young enough to be a set's whose `method` row is still to come. A `brute_force`
+    row, which no set of this release writes, is a method turned off (`turn_off`)."""
+    if state.method in ("", vi.HNSW, vi.BRUTE_FORCE) or state.build in ("", vi.OFF):
+        return None
+    if state.reset_pending:
+        return None
+    target = methods.configured(state.method, cls)
+    if target not in vi.MOVE_TARGETS or state.detail.get("method") == target:
+        return None
+    queued_ms = state.ages_ms.get(vi.QUEUED_AT)
+    if state.build == vi.QUEUED and queued_ms is not None and queued_ms < whole_after_ms():
+        return None
+    return target
+
+
+async def requeue_move(plane: Plane, state: IndexState, target: str) -> str:
+    """Queue again the move to `target` whose `build` row was lost (`lost_move`), as
+    `methods.switch` writes a move, with the scan serving until its check passes: no
+    pass vouches for a graph the lost row names as a move's, and the writers may have
+    stopped copying rows into it since the set. The partitions are then dropped as a
+    move's (`end_move`). The state is read again first: `waiting` when the row was
+    written for the move meanwhile."""
+    with own_write_reads():
+        now = await index_state.build_state(plane.spec, state.org, state.namespace)
+    if lost_move(now, graph_class(plane.spec.index_table)) != target:
+        return "waiting"
+    detail, stamp = vi.move_row(target, vi.BRUTE_FORCE, {})
+    plane.hooks.check_stop()
+    await index_state.write_build(
+        plane.spec,
+        state.org,
+        state.namespace,
+        vi.QUEUED,
+        detail=json.dumps(detail),
+        keep=(vi.FILL_STARTED_AT,),
+        stamp=list(stamp),
+        actor=plane.spec.actor,
+    )
+    log.warning(
+        "vector index build %s/%s: the move to %s is queued again, its build row %s "
+        "having been written over",
+        log_value(state.org),
+        log_value(state.namespace),
+        target,
+        now.build,
+    )
+    return REQUEUED
+
+
+async def rewrite(
+    spec: IndexSpec, state: IndexState, value: str, detail: Mapping[str, Any], *stamp: str
+) -> None:
+    """Write the namespace's `build` row as `value` with `detail`, over the times the
+    row holds (`vi.ROW_TIMES`), which the write keeps as they are, stamped `stamp`."""
+    timeless = {k: v for k, v in detail.items() if k not in vi.ROW_TIMES}
+    await index_state.write_build(
+        spec,
+        state.org,
+        state.namespace,
+        value,
+        detail=json.dumps(timeless, sort_keys=True),
+        keep=vi.ROW_TIMES,
+        stamp=list(stamp),
+        actor=spec.actor,
+    )
+
+
 async def turn_off(plane: Plane, state: IndexState) -> str:
     """Drop the partitions of a namespace whose method row asks for no graph
     (`_TURNED_OFF`) and write `off`, once every writer and every search has read the
@@ -1765,12 +1914,19 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     whose build no longer runs in the staging table: what a pass stopped between a
     swap or a failure and its drop left. With the index turned off for the deployment,
     drop again the partitions of every namespace the build turned off: a process that
-    had not read the setting may have written index rows since. How many namespaces it
-    cleared."""
+    had not read the setting may have written index rows since. On a plane whose pass
+    checks moves, drop the index table's partitions of every namespace whose `build` row
+    is an `ivf` build's own (`_clustered`) and that holds index rows: the release before
+    this one took a queued move to `ivf` for its own build and left the graph's rows
+    behind. One read of the index table finds the namespaces that hold rows, and whether
+    each holds a `method` row (`IndexStore.indexed`). How many namespaces it cleared."""
+    moves = methods.moves_checked(graph_class(plane.spec.index_table), "")
     swept = 0
-    for org, namespace in await plane.store.orphans():
-        await _drop(plane, org, namespace)
-        swept += 1
+    indexed = await plane.store.indexed()
+    for (org, namespace), named in indexed.items():
+        if not named:
+            await _drop(plane, org, namespace)
+            swept += 1
     filling = {(s.org, s.namespace) for s in states if _fills_staging(s)}
     for org, namespace in await staging.staged(plane.spec):
         if (org, namespace) not in filling:
@@ -1785,7 +1941,23 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
             swept += 1
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace)
+    for state in states:
+        if moves and (state.org, state.namespace) in indexed and _clustered(state):
+            await _drop_partitions(plane, state.org, state.namespace, plane.spec.index_table)
+            swept += 1
     return swept
+
+
+def _clustered(state: IndexState) -> bool:
+    """Whether the namespace's `build` row is an `ivf` build's own, no move, written
+    long enough ago that no writer or search still reads a graph under an earlier row:
+    no rows of the index table are then of a graph any search reads."""
+    return (
+        state.method == vi.IVF
+        and state.detail.get("method") == vi.IVF
+        and state.move() is None
+        and state.build_age_ms >= max(whole_after_ms(), unread_after_ms())
+    )
 
 
 def _sweep_due(plane: Plane) -> bool:
@@ -1809,7 +1981,7 @@ def _turn_order(state: IndexState, cold: Mapping[tuple[str, str], int]) -> tuple
     if state.build == vi.READY and state.fresh():
         searches = cold.get((state.org, state.namespace))
         return (0, -1 - searches) if searches is not None else (0, 0)
-    if state.build in (vi.READY, vi.BUILDING):
+    if state.build in (vi.READY, vi.BUILDING) or state.move() is not None:
         return (1, 0)
     if state.held():
         return (2, 0)
@@ -1881,15 +2053,17 @@ def _cold_counts(env: Pass | None) -> dict[str, int]:
     return {r.replica: env.cold[r.replica] for r in env.replicas}
 
 
-async def run_once(plane: Plane) -> dict[str, int]:
+async def run_once(plane: Plane, *, started: float | None = None) -> dict[str, int]:
     """One pass over every namespace that holds a state row. With no namespace whose
     method is `hnsw`, and none turned off since its last build, it is the state read
     alone, and hourly the read of the index table's partitions. With every index turned
     off for the deployment no index is built or verified, and every namespace whose
     method is `hnsw` is turned off as one set to a scan is. The plane's other
-    builds then take their turns over the same read (`Plane.after_pass`)."""
+    builds then take their turns over the same read (`Plane.after_pass`). A worker that
+    runs two planes in one pass gives the second the first's `started` (`time.monotonic()`),
+    so both share one pass's budget."""
     seed_reasons(plane.spec.index_name, vi.GRAPH_FAIL_REASONS)
-    started = time.monotonic()
+    begun = time.monotonic() if started is None else started
     with own_write_reads():
         states = await index_state.build_states(plane.spec)
     outcome: Counter[str] = Counter()
@@ -1897,14 +2071,19 @@ async def run_once(plane: Plane) -> dict[str, int]:
     # An org that is not active on this cell gets no build or stamp; turning an index off
     # below only drops it.
     refused = await org_registry.work_refused()
+    cls = graph_class(plane.spec.index_table)
+    # A move keeps its graph serving only on a plane whose own pass checks it.
+    moves = methods.moves_checked(cls, "")
     indexed = [
         s
         for s in states
-        if s.method == vi.HNSW and not disabled and org_registry.takes_work(s.org, refused)
+        if (s.method == vi.HNSW or (moves and _moving(s)))
+        and not disabled
+        and org_registry.takes_work(s.org, refused)
     ]
     env: Pass | None = None
     if indexed:
-        env = await read_pass(plane, states, indexed, refused)
+        env = await read_pass(plane, states, indexed, refused, started=started)
         cold = await _cold_order(indexed, env)
         for state in sorted(indexed, key=lambda s: _turn_order(s, cold)):
             try:
@@ -1919,7 +2098,15 @@ async def run_once(plane: Plane) -> dict[str, int]:
                 )
                 outcome["errors"] += 1
     for state in states:
-        if state.method in _TURNED_OFF and state.build != vi.OFF:
+        lost = lost_move(state, cls) if moves else None
+        if lost is not None:
+            outcome[await requeue_move(plane, state, lost)] += 1
+        elif moves and state.method != vi.HNSW and state.move() is not None:
+            # A move's graph is dropped once its check passed, never while it serves.
+            ended = await end_move(plane, state, disabled=disabled)
+            if ended is not None:
+                outcome[ended] += 1
+        elif state.method in _TURNED_OFF and state.build != vi.OFF:
             outcome[await turn_off(plane, state)] += 1
         elif disabled and state.method == vi.HNSW and state.build != vi.OFF:
             outcome[await disable(plane, state)] += 1
@@ -1929,7 +2116,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
     try:
         if plane.after_pass is not None:
             flights = _flights_once(plane, states, env, refused)
-            outcome.update(await plane.after_pass(AfterPass(states, started, refused, flights)))
+            outcome.update(await plane.after_pass(AfterPass(states, begun, refused, flights)))
     finally:
         _record_levels(plane, env, outcome, disabled)
     return dict(outcome)

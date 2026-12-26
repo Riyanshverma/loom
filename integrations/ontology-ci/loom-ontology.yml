@@ -1,0 +1,389 @@
+# Copy to .github/workflows/loom-ontology.yml in the repository that keeps a Loom
+# vocabulary as a loom-ontology/1 file. README.md next to this file has the setup:
+# set LOOM_REF, LOOM_VERSION, ONTOLOGY_PATH and LOOM_NAMESPACE first.
+#
+#   plan   a pull request into the default branch: what merging it would apply, as one
+#          comment on the pull request; a refused term or an unresolved conflict fails the
+#          check
+#   apply  a push to the default branch, or Run workflow with take_file or keep_loom:
+#          applies the file and records the commit, one run at a time
+#
+# Every plan compares three versions of each term: the file, Loom's, and the file at
+# the commit Loom last applied, never the branch's previous commit. A conflict is
+# resolved by a line `Loom-Ontology: take-file KIND/NAME` or `... keep-loom KIND/NAME`
+# in the pull request body.
+name: loom-ontology
+
+on:
+  pull_request:
+    # edited: a resolution line pasted into the body, or a new base branch, plans again. No
+    # paths or branches filter: a required check that never runs waits forever, so the job
+    # says why it plans nothing.
+    types: [opened, synchronize, reopened, edited]
+  # A merge queue waits for a required check on its merge group's commit. The plan job
+  # skips there, which passes it: the pull request's own plan gated the change.
+  merge_group:
+  push:
+    branches: [main] # set to your default branch
+  workflow_dispatch:
+    inputs:
+      take_file:
+        description: Terms whose conflicts take the file's version, one KIND/NAME per line
+        type: string
+        default: ""
+      keep_loom:
+        description: Terms that keep Loom's version, one KIND/NAME per line
+        type: string
+        default: ""
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  LOOM_REF: "" # a 40-character commit SHA of LOOM_REPO: render.py comes from it
+  LOOM_REPO: ClickHouse/loom
+  LOOM_VERSION: "" # the clickhouse-loom release of LOOM_REF, such as 1.5.0
+  LOOM_BASE_URL: ${{ vars.LOOM_BASE_URL }}
+  ONTOLOGY_PATH: ontology.yaml
+  LOOM_NAMESPACE: "" # the namespace whose vocabulary the file is
+  ONTOLOGY_PRUNE: "false" # true: an apply also retires the terms the file drops
+  RENDER: .loom/integrations/ontology-ci/render.py
+  FETCH: .loom/integrations/ontology-ci/fetch.sh
+  # The id of this workflow's own comment holding MARKER. github-actions[bot] is the
+  # identity of github.token, so no comment anyone else wrote is ever edited.
+  OWN_COMMENT: >-
+    .[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.MARKER))) | .id
+
+jobs:
+  plan:
+    # Branch protection matches a required check by its name alone, so the name is one no
+    # other workflow's job uses (the instructions template has a job `plan` too).
+    name: loom-ontology plan
+    # An open pull request only: GitHub also sends `edited` for a closed or merged one, which
+    # has nothing left to plan.
+    if: github.event_name == 'pull_request' && github.event.pull_request.state == 'open'
+    # The newest event names the head and the body to plan, so an edit that cancels a
+    # synchronize run still plans the new head. GitHub may queue a job in its group before
+    # its `if:` skips it, so a run with no pull request, a merge group's among them, skips in
+    # a group of its own, which no other run can cancel.
+    concurrency:
+      group: ontology-pr-${{ github.event.number || github.run_id }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write # the plan comment
+    env:
+      PR: ${{ github.event.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      MARKER: "<!-- loom-ontology -->"
+    steps:
+      - name: require-config
+        run: |
+          if ! [[ "$LOOM_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::LOOM_REF must be a 40-character Loom commit SHA (got '$LOOM_REF')"
+            exit 2
+          fi
+          if ! [[ "$LOOM_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::LOOM_VERSION must be a clickhouse-loom release such as 1.5.0 (got '$LOOM_VERSION')"
+            exit 2
+          fi
+          if [ -z "$LOOM_NAMESPACE" ]; then
+            echo "::error::set LOOM_NAMESPACE, the namespace whose vocabulary the file is"
+            exit 2
+          fi
+          if [ -z "$LOOM_BASE_URL" ]; then
+            echo "::error::set the repository variable LOOM_BASE_URL, the Loom server's URL"
+            exit 2
+          fi
+      # The pull request's merge commit: the file as merging it would apply it.
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gate
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only a push to the default branch applies the file. The diff is against the merge
+          # base, so a later change on the default branch plans nothing here.
+          if [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then
+            said="This pull request does not merge into $DEFAULT_BRANCH, so no plan: only a push to $DEFAULT_BRANCH applies the file."
+          elif git diff --quiet "$BASE_SHA...$HEAD_SHA" -- "$ONTOLOGY_PATH"; then
+            said="$ONTOLOGY_PATH is unchanged in this pull request."
+          elif [ "$FORK" = true ]; then
+            echo "Pull requests from forks get no secrets, so no plan." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          else
+            echo "plan=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$said" >> "$GITHUB_STEP_SUMMARY"
+          # An earlier plan comment would still show its conflicts: it now says why there is none.
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq "$OWN_COMMENT")
+          if [ -n "$ids" ]; then
+            printf '%s\n%s\n' "$MARKER" "$said" > "$RUNNER_TEMP/comment.md"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" \
+              -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          fi
+      - name: checkout-loom
+        if: steps.gate.outputs.plan == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.LOOM_REPO }}
+          ref: ${{ env.LOOM_REF }}
+          path: .loom
+          sparse-checkout: integrations/ontology-ci
+          persist-credentials: false
+      - name: install
+        if: steps.gate.outputs.plan == 'true'
+        run: |
+          # -P on every Python call: the working directory is the repository's checkout, and
+          # no module in it runs, here or through the venv, beside a token.
+          python3 -P -m venv "$RUNNER_TEMP/loom-venv"
+          "$RUNNER_TEMP/loom-venv/bin/pip" install --quiet --disable-pip-version-check "clickhouse-loom==$LOOM_VERSION"
+          echo "$RUNNER_TEMP/loom-venv/bin" >> "$GITHUB_PATH"
+      - name: plan
+        if: steps.gate.outputs.plan == 'true'
+        env:
+          LOOM_API_KEY: ${{ secrets.LOOM_VIEWER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # A Loom, git or GitHub call that fails still leaves a comment saying which failed,
+          # and the exit code is render.py's.
+          set +e
+          out="$RUNNER_TEMP/loom-ontology"
+          mkdir -p "$out/commits"
+          # No Loom call without the file: render.py names it.
+          rc=0
+          [ -f "$ONTOLOGY_PATH" ] || rc=1
+          if [ "$rc" = 0 ]; then
+            python -P -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
+              --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
+            rc=$?
+          fi
+          if [ "$rc" = 0 ]; then
+            recorded=$(python -P "$RENDER" recorded "$out/applied.json")
+            rc=$?
+          fi
+          arc=$rc
+          base=()
+          no_base=none
+          since="" # the commit whose file is the base, where the commits read start
+          : > "$out/commits.txt" # with no base, the apply reads this pull request's lines alone
+          if [ "$rc" = 0 ] && [ -n "$recorded" ]; then
+            if ! git cat-file -e "$recorded^{commit}" 2> /dev/null; then
+              no_base=missing
+            elif ! git merge-base --is-ancestor "$recorded" HEAD^1 &&
+              git merge-base --is-ancestor HEAD^1 "$recorded"; then
+              # A re-run keeps the event's merge commit, and Loom has since applied a later
+              # commit of the default branch: the file at it is no base for this merge.
+              no_base=stale
+              rc=1 # no plan; render.py says why
+            else
+              no_base=""
+              since=$recorded
+              base=(--base "$out/base.yaml")
+              if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
+            fi
+          fi
+          frc=0
+          if [ "$rc" = 0 ]; then
+            # The reads the apply makes, to the default branch's commits no apply has landed
+            # yet: HEAD is the merge commit, its first parent the default branch. Their
+            # lines, then this body's, resolve what merging would apply.
+            bash "$FETCH" "$out" "$since" HEAD^1
+            frc=$?
+            rc=$frc
+          fi
+          if [ "$rc" = 0 ]; then
+            mapfile -d '' flags < "$out/flags"
+            python -P -m loom ontology apply "$ONTOLOGY_PATH" --namespace "$LOOM_NAMESPACE" \
+              "${base[@]}" "${flags[@]}" --json > "$out/plan.json"
+            rc=$?
+          fi
+          python -P "$RENDER" plan --rc "$rc" --applied-rc "$arc" --fetch-rc "$frc" \
+            --no-base "$no_base" --dir "$out"
+          code=$?
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq "$OWN_COMMENT") || exit 1
+          if [ -n "$ids" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" \
+              -F "body=@$out/comment.md" > /dev/null || exit 1
+          else
+            gh pr comment "$PR" --body-file "$out/comment.md" > /dev/null || exit 1
+          fi
+          exit "$code"
+
+  apply:
+    # The default branch only; the environment holds the admin token, and its deployment
+    # branch rule admits the default branch alone.
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref_name == github.event.repository.default_branch
+    environment: loom-ontology
+    # One run at a time, in push order. A group spans one repository, which holds one copy
+    # of the template, so a constant name serializes every apply of its namespace. GitHub
+    # keeps one pending run per group and cancels the older one, so a run applies the
+    # resolutions of every commit since the one Loom holds. As in plan, a run this `if:`
+    # skips, a pull request's or a merge group's, takes a group of its own, so it never
+    # cancels a waiting apply.
+    concurrency:
+      group: >-
+        ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+        github.ref_name == github.event.repository.default_branch && 'ontology-apply' ||
+        format('ontology-apply-{0}', github.run_id) }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write # the comment on the merged pull request
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: require-default-branch
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::the apply job runs on $DEFAULT_BRANCH only (got $GITHUB_REF)"
+            exit 1
+          fi
+      - name: require-config
+        run: |
+          if ! [[ "$LOOM_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::LOOM_REF must be a 40-character Loom commit SHA (got '$LOOM_REF')"
+            exit 2
+          fi
+          if ! [[ "$LOOM_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::LOOM_VERSION must be a clickhouse-loom release such as 1.5.0 (got '$LOOM_VERSION')"
+            exit 2
+          fi
+          if [ -z "$LOOM_NAMESPACE" ]; then
+            echo "::error::set LOOM_NAMESPACE, the namespace whose vocabulary the file is"
+            exit 2
+          fi
+          if [ -z "$LOOM_BASE_URL" ]; then
+            echo "::error::set the repository variable LOOM_BASE_URL, the Loom server's URL"
+            exit 2
+          fi
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: checkout-loom
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.LOOM_REPO }}
+          ref: ${{ env.LOOM_REF }}
+          path: .loom
+          sparse-checkout: integrations/ontology-ci
+          persist-credentials: false
+      - name: install
+        run: |
+          # -P on every Python call: the working directory is the repository's checkout, and
+          # no module in it runs, here or through the venv, beside a token.
+          python3 -P -m venv "$RUNNER_TEMP/loom-venv"
+          "$RUNNER_TEMP/loom-venv/bin/pip" install --quiet --disable-pip-version-check "clickhouse-loom==$LOOM_VERSION"
+          echo "$RUNNER_TEMP/loom-venv/bin" >> "$GITHUB_PATH"
+      - name: apply
+        env:
+          LOOM_API_KEY: ${{ secrets.LOOM_ADMIN_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAKE_FILE: ${{ inputs.take_file }}
+          KEEP_LOOM: ${{ inputs.keep_loom }}
+          MARKER: "<!-- loom-ontology-apply -->"
+        run: |
+          # As in plan: a Loom, git or GitHub call that fails still leaves a summary saying
+          # which failed, and the exit code is render.py's.
+          set +e
+          out="$RUNNER_TEMP/loom-ontology"
+          mkdir -p "$out/commits"
+          # No Loom call without the file: render.py names it.
+          rc=0
+          [ -f "$ONTOLOGY_PATH" ] || rc=1
+          if [ "$rc" = 0 ]; then
+            python -P -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
+              --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
+            rc=$?
+          fi
+          if [ "$rc" = 0 ]; then
+            recorded=$(python -P "$RENDER" recorded "$out/applied.json")
+            rc=$?
+          fi
+          arc=$rc
+          base=()
+          no_base=none
+          since="" # the commit whose file is the base, where the commits read start
+          echo "$GITHUB_SHA" > "$out/commits.txt" # the head alone, with no recorded commit in this history
+          if [ "$rc" = 0 ] && [ -n "$recorded" ]; then
+            if ! git cat-file -e "$recorded^{commit}" 2> /dev/null; then
+              no_base=missing
+            elif git merge-base --is-ancestor "$GITHUB_SHA" "$recorded"; then
+              echo "Already applied: Loom holds ${recorded:0:12}, which includes this commit." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            else
+              no_base=""
+              since=$recorded
+              base=(--base "$out/base.yaml")
+              if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
+            fi
+          fi
+          frc=0
+          if [ "$rc" = 0 ]; then
+            # The resolutions of each commit since the one Loom holds, to the pushed one,
+            # then the dispatch inputs.
+            bash "$FETCH" "$out" "$since" "$GITHUB_SHA"
+            frc=$?
+            rc=$frc
+          fi
+          if [ "$rc" = 0 ]; then
+            mapfile -d '' flags < "$out/flags"
+            python -P -m loom ontology apply "$ONTOLOGY_PATH" --namespace "$LOOM_NAMESPACE" \
+              "${base[@]}" "${flags[@]}" --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" \
+              --commit "$GITHUB_SHA" --apply --json > "$out/answer.json"
+            rc=$?
+          fi
+          python -P "$RENDER" apply --rc "$rc" --applied-rc "$arc" --fetch-rc "$frc" \
+            --no-base "$no_base" --dir "$out"
+          code=$?
+          if [ -s "$out/comment.md" ]; then
+            # A refused term or a conflict: once on the pull request that merged this commit,
+            # which render.py names in DIR/pull from the answers the resolutions came from.
+            pr=$(< "$out/pull")
+            if [ -n "$pr" ]; then
+              ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate --jq "$OWN_COMMENT") || exit 1
+              if [ -n "$ids" ]; then
+                gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" \
+                  -F "body=@$out/comment.md" > /dev/null || exit 1
+              else
+                gh pr comment "$pr" --body-file "$out/comment.md" > /dev/null || exit 1
+              fi
+            fi
+          elif [ -s "$out/applied.md" ]; then
+            # Edit each applied pull request's blocked-run comment; a failed edit only warns,
+            # since Loom recorded the commit.
+            while read -r pr; do
+              ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate --jq "$OWN_COMMENT")
+              status=$?
+              if [ "$status" = 0 ] && [ -n "$ids" ]; then
+                gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" \
+                  -F "body=@$out/applied.md" > /dev/null
+                status=$?
+              fi
+              if [ "$status" != 0 ]; then
+                echo "::warning::Pull request $pr may still show a blocked run's comment: editing it failed."
+              fi
+            done < "$out/pulls"
+          fi
+          exit "$code"

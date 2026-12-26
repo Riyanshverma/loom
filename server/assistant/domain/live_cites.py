@@ -1,15 +1,16 @@
 """The citable calls of a `live.query` result. A call that answered (`ok` or `partial`)
 is cited by the first 12 hex digits of its own receipt digest, `[live:<12 hex>]`, which
-the live plane computes over the operation, its bound parameters and the whole result: a
-citation names what ran, never what the model asked for. A page read of a call's stored
-result carries no receipt, and its rows are cited by that call's marker. A call of an
-operation the answer offered also carries that operation's title. Pure: the receipts
-belong to the app layer."""
+the live plane computes over the operation, its bound parameters (an ad hoc call's
+statement digest in their place) and the whole result: a citation names what ran, never
+what the model asked for. A page read of a call's stored result carries no receipt, and
+its rows are cited by that call's marker. A call of an operation the answer offered also
+carries that operation's title. Pure: the receipts belong to the app layer."""
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
 # The op whose results this module reads.
@@ -95,3 +96,66 @@ def matches(
         if succeeded(c) and (d := digest(c)).startswith(prefix):
             found.setdefault(d, c)
     return found
+
+
+def cited_calls(
+    requests: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]], prefixes: Iterable[str]
+) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """The (request entry, reply entry) of the call each verified citation names, once
+    per call. `requests` holds each `live.query` request's arguments and result, in call
+    order; `prefixes` the digest each verified citation wrote. A citation names the first
+    successful call of its digest (`matches`), and the request entry is the call at the
+    same place of the same request, which the reply answers under its `id`: a reply entry
+    with no such request entry is left out."""
+    pairs = [
+        (request, reply)
+        for arguments, result in requests
+        for request, reply in _placed(arguments, result)
+    ]
+    chosen: dict[str, tuple[Mapping[str, Any], Mapping[str, Any]]] = {}
+    for prefix in prefixes:
+        hit = matches([reply for _, reply in pairs], prefix)
+        if len(hit) != 1:
+            continue
+        (named,) = hit.values()
+        for request, reply in pairs:
+            if reply is named:
+                chosen.setdefault(digest(reply), (request, reply))
+                break
+    return list(chosen.values())
+
+
+def _placed(
+    arguments: Mapping[str, Any], result: Mapping[str, Any]
+) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """Each call of a request with its answer: the answers come in the request's order,
+    each under the call's `id`, or `c<place>` for a call that sent none."""
+    sent = calls(arguments)
+    return [
+        (request, reply)
+        for at, (request, reply) in enumerate(zip(sent, calls(result), strict=False))
+        if reply.get("id") == (request.get("id") or f"c{at}")
+    ]
+
+
+def call_text(call: Mapping[str, Any]) -> str:
+    """One call's rows as text, in any format it answered in: a csv text as it is; else a
+    line for each row, an object's or a table's cells joined by a space, then one for a
+    table's `constants`, the values every row shares. A cell is a text as itself, any
+    other value its JSON, as the call's reply writes it: what a quote of the call is
+    checked against."""
+    rows = call.get("rows")
+    if isinstance(rows, str):
+        return rows
+    lines: list[Iterable[Any]] = [
+        row.values() if isinstance(row, Mapping) else row
+        for row in (rows if isinstance(rows, list) else ())
+        if isinstance(row, Mapping | list)
+    ]
+    if isinstance(constants := call.get("constants"), Mapping):
+        lines.append(constants.values())
+    return "\n".join(" ".join(map(_cell, cells)) for cells in lines)
+
+
+def _cell(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)

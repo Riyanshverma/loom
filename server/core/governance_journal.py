@@ -63,6 +63,7 @@ from server.core.governance_fields import (
 from server.core.logging_config import request_id_var
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.store import governance_outbox as outbox
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -249,6 +250,11 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
+# Each vector class's graph index table and its staging table, and its state table.
+_CLASS_GRAPHS = frozenset(
+    table for spec in CLASS_INDEXES.values() for table in (spec.index_table, spec.staging_table)
+)
+_CLASS_STATES = frozenset(spec.state_table for spec in CLASS_INDEXES.values())
 # The Postgres tables an authority migration's pre-copy holds a scope's content in
 # (`authority_copy.SCOPE_TABLES`); its journal floor (`SUMMARY_TABLES`) holds none.
 _AUTHORITY_COPY = frozenset(
@@ -569,11 +575,14 @@ _PATHS: dict[str, PathRule] = {
             {
                 "loom.chunk_vectors",
                 "loom.memory_vectors",
+                "loom.memory_chunk_vectors",
                 "loom.chunk_vectors_staging",
                 "loom.memory_vectors_staging",
+                "loom.memory_chunk_vectors_staging",
                 "loom.knowledge_catalog_index",
             }
-        ),
+        )
+        | _CLASS_GRAPHS,
         "worker",
         reason=(
             "clears the old model's indexes at publication. The new indexes are built from "
@@ -809,20 +818,24 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # Every partition drop of a vector index build, of an index table or its staging
-    # table, and its sweep's delete of a build row, the document index's and the memory
-    # index's alike (`server/core/vectors/index/build.py`).
+    # table, and its sweep's delete of a build row, the document index's, the memory
+    # indexes' and each vector class's alike (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
         "housekeeping",
         frozenset(
             {
                 "loom.chunk_vectors",
                 "loom.memory_vectors",
+                "loom.memory_chunk_vectors",
                 "loom.chunk_vectors_staging",
                 "loom.memory_vectors_staging",
+                "loom.memory_chunk_vectors_staging",
                 "loom.chunk_vector_state",
                 "loom.memory_vector_state",
             }
-        ),
+        )
+        | _CLASS_GRAPHS
+        | _CLASS_STATES,
         "worker",
         reason=(
             "drops index and staging partitions no search reads, before the build copies "
@@ -911,8 +924,11 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         _MEMORY
         | {
-            # A memory index build's staging copies leave with its index's at the rebuild.
+            # A memory index build's staging copies leave with its index's at the rebuild,
+            # and the chunk index's copies of the purged chunks the same way.
             "loom.memory_vectors_staging",
+            "loom.memory_chunk_vectors",
+            "loom.memory_chunk_vectors_staging",
             "loom.memory_versions",
             "loom.memory_chunks",
             "loom.memory_records",

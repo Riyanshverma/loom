@@ -31,9 +31,10 @@ later read pins its item again, so a partial privacy removal of the revision tak
 Every row an action writes names its item's address, so none is written while an
 erasure that may have taken a row it names runs (`_insert`). A label or adjudication
 names the revision it read each item at; one of an item now pinned at another, whoever
-pinned it again, answers `item_changed`. An item the caller holds no claim on, or no
-longer reads, answers `not_assigned`, so the refusal says nothing of its access list. A
-label holds spans, pointers and dates, never an item's words.
+pinned it again, answers `item_changed`, as does one pointing to a drifted or gone item.
+An item the caller holds no claim on, or no longer reads, answers `not_assigned`, so the
+refusal says nothing of its access list. A label holds spans, pointers and dates, never
+an item's words.
 
 Every action waits until every live process runs `DECISION_STRATA_MIGRATION`, since each
 can write through that recheck.
@@ -45,7 +46,7 @@ import asyncio
 import json
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from itertools import batched
@@ -71,36 +72,27 @@ from server.knowledge.api.models_decision_strata import (
 from server.knowledge.app import record_writes
 from server.knowledge.app.decision_strata import (
     admitted,
+    item_heads,
     item_out,
-    live_heads,
+    item_texts,
     require_fleet,
+    review_ref,
     written_by,
 )
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.knowledge.domain import decision_strata as ds
-from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.store import decision_strata as store
-from server.knowledge.store import documents
 from server.knowledge.store.discussion_turns import turn_maps_many
 from server.knowledge.store.documents import RevisionHead
-from server.memory.app.decision_sample import ReviewOutcome, review_outcomes
+from server.memory.app import decision_sample
+from server.memory.app.decision_sample import Review
 from server.memory.domain.trust import subject_of
 
 # not a setting: the sets a claim may take that it reads at a time, and at most in all
 # before it answers where it stopped
 CLAIM_BATCH: Final = 64
 CLAIM_READ: Final = 256
-
-_Address = tuple[str, str]  # (item_namespace, source_uri)
-
-
-def _address(row: Mapping[str, Any]) -> _Address:
-    return str(row["item_namespace"]), str(row["source_uri"])
-
-
-def _review_ref(row: Mapping[str, Any]) -> tuple[str, str]:
-    """Where a sampled decision's review is read: its storing namespace and memory id."""
-    return str(row["item_namespace"]), str(row["memory_id"])
 
 
 def _not_assigned(message: str = "you hold no claim on this item") -> AuthInsufficientError:
@@ -227,51 +219,8 @@ def label_audit_subject(input: DecisionLabelInput, response: dict[str, Any]) -> 
 # --- a set's rows ---------------------------------------------------------------------------
 
 
-@dataclass(slots=True)
-class _Set:
-    """One set's rows: its items, and every claim, label and adjudication on them."""
-
-    set_id: str
-    kind: str
-    items: dict[str, dict[str, Any]] = field(default_factory=dict)
-    claims: list[ds.ClaimRow] = field(default_factory=list)
-    # item id -> labeller -> their label, and their adjudication
-    labels: dict[str, dict[str, ds.Label]] = field(default_factory=lambda: defaultdict(dict))
-    adjudications: dict[str, dict[str, ds.Label]] = field(default_factory=lambda: defaultdict(dict))
-    # item id -> the labeller and the revision of each label and adjudication row on it
-    marked: dict[str, list[tuple[str, int]]] = field(default_factory=lambda: defaultdict(list))
-
-    def holds(self, labeller: str) -> bool:
-        return labeller in ds.holders(self.claims)
-
-    def ordered(self) -> list[dict[str, Any]]:
-        """The items, the sampled document first, then by id."""
-        return [self.items[i] for i in sorted(self.items, key=lambda i: (i != self.set_id, i))]
-
-
-def _all_items(sets: Iterable[_Set]) -> list[dict[str, Any]]:
+def _all_items(sets: Iterable[ds.SetRows]) -> list[dict[str, Any]]:
     return [row for s in sets for row in s.items.values()]
-
-
-def _sets(rows: Iterable[dict[str, Any]]) -> dict[str, _Set]:
-    """The sets of `rows` as read; an item row is kept as the row itself."""
-    sets: dict[str, _Set] = {}
-    for r in rows:
-        set_id, item_id, who = str(r["set_id"]), str(r["item_id"]), str(r["labeller"])
-        if (s := sets.get(set_id)) is None:
-            s = sets[set_id] = _Set(set_id, str(r["item_kind"]))
-        match r["row_kind"]:
-            case "item":
-                s.items[item_id] = r
-            case "claim":
-                s.claims.append(ds.ClaimRow.of(r))
-            case "label":
-                s.labels[item_id][who] = ds.label_from_json(str(r["body"]))
-                s.marked[item_id].append((who, int(r["revision"])))
-            case "adjudication":
-                s.adjudications[item_id][who] = ds.label_from_json(str(r["body"]))
-                s.marked[item_id].append((who, int(r["revision"])))
-    return sets
 
 
 def _copied(call: _Call, row: Mapping[str, Any], **changes: Any) -> dict[str, Any]:
@@ -304,40 +253,25 @@ def _claims(call: _Call, rows: Iterable[Mapping[str, Any]], state: str) -> list[
     return [_marked(call, row, "claim", state=state) for row in rows]
 
 
-async def _heads(org: str, rows: Iterable[Mapping[str, Any]]) -> dict[_Address, RevisionHead]:
-    return await live_heads(
-        org, ({"namespace": ns, "source_uri": uri} for ns, uri in map(_address, rows))
-    )
-
-
 def _moved(
-    call: _Call, sets: Mapping[str, _Set], heads: Mapping[_Address, RevisionHead]
+    call: _Call, sets: Mapping[str, ds.SetRows], heads: Mapping[ds.Address, RevisionHead]
 ) -> list[dict[str, Any]]:
     """The rows for the sampled documents of `sets` that moved from under their pinned
-    revision: one whose document moved past it is pinned again while no holder labelled
-    it, and marked `drifted` once one did, as is one a holder labelled or adjudicated at
-    another revision (a label written while another call pinned it again). A sampled
-    decision keeps the revision it was mined from. Each row copies the item row, which
-    takes the change in place too."""
+    revision (`SetRows.moved`): pinned again while no holder labelled it, `drifted` once
+    one did. Each row copies the item row, which takes the change in place too."""
     writes: list[dict[str, Any]] = []
     for s in sets.values():
-        if s.kind == "precision":
-            continue
-        held = set(ds.holders(s.claims))
         for item_id, row in s.items.items():
-            if row["state"] == "drifted":
-                continue
-            pinned = int(row["revision"])
-            head = heads.get(_address(row))
+            head = heads.get(ds.item_address(row))
             live = head.revision if head is not None else 0
-            marked = {revision for who, revision in s.marked.get(item_id, ()) if who in held}
             changes: dict[str, Any]
-            if marked and (live > pinned or marked != {pinned}):
-                changes = {"state": "drifted"}
-            elif live > pinned:
-                changes = {"revision": live}
-            else:
-                continue
+            match s.moved(item_id, live):
+                case "drifted":
+                    changes = {"state": "drifted"}
+                case "pinned_again":
+                    changes = {"revision": live}
+                case _:
+                    continue
             writes.append(_copied(call, row, **changes))
             row.update(changes)
     return writes
@@ -365,7 +299,7 @@ async def _insert(call: _Call, rows: Sequence[dict[str, Any]]) -> None:
     await store.insert_rows(rows)
 
 
-async def _recheck(call: _Call, sets: dict[str, _Set]) -> dict[_Address, RevisionHead]:
+async def _recheck(call: _Call, sets: dict[str, ds.SetRows]) -> dict[ds.Address, RevisionHead]:
     """Read the caller's `sets` again against their read and the live documents: release a
     set with an item the caller's read no longer admits (dropped from `sets`), and pin
     again or drift each item that moved (`_moved`). The releases are written first, so a
@@ -375,7 +309,7 @@ async def _recheck(call: _Call, sets: dict[str, _Set]) -> dict[_Address, Revisio
     lost = [s for s in sets.values() if not shown.issuperset(s.items)]
     for s in lost:
         del sets[s.set_id]
-    heads = await _heads(call.org, _all_items(sets.values()))
+    heads = await item_heads(call.org, _all_items(sets.values()))
     if lost:
         await _insert(call, _claims(call, _all_items(lost), "released"))
     if moved := _moved(call, sets, heads):
@@ -389,7 +323,7 @@ async def _recheck(call: _Call, sets: dict[str, _Set]) -> dict[_Address, Revisio
 _Pair = list[tuple[str, ds.Label]]  # an item's two labels, by its set's two labellers
 
 
-def _pairs(s: _Set) -> dict[str, _Pair]:
+def _pairs(s: ds.SetRows) -> dict[str, _Pair]:
     """The set's undrifted items with a label by each of its two labellers, and those
     labels."""
     if s.kind != "labelling":
@@ -412,15 +346,16 @@ def _asked(pairs: Iterable[_Pair]) -> set[tuple[str, ds.Span]]:
 
 def _named(
     items: Mapping[str, Mapping[str, Any]],
-    maps: Mapping[_Address, TurnMap],
-    texts: Mapping[_Address, str],
+    maps: Mapping[ds.Address, TurnMap],
+    texts: Mapping[ds.Address, ds.ItemText],
 ) -> Callable[[str, ds.Span], str]:
     """Who a span of one of `items` names, by its turn map at the pinned revision and its
     text."""
 
     def person(item: str, span: ds.Span) -> str:
-        address = _address(items[item])
-        return ds.person_named(span, texts.get(address, ""), _turns(maps.get(address)))
+        address = ds.item_address(items[item])
+        text = texts.get(address, ds.NO_TEXT).of(span)
+        return ds.person_named(span, text, ds.turns_of(maps.get(address)))
 
     return person
 
@@ -430,22 +365,22 @@ class _Standing:
     """What some sets' rows say now: the turn maps and texts read for them, each
     precision item's review, and whether each item's two labels disagree."""
 
-    maps: dict[_Address, TurnMap]
-    texts: dict[_Address, str]
-    reviews: dict[tuple[str, str], ReviewOutcome]
+    maps: dict[ds.Address, TurnMap]
+    texts: dict[ds.Address, ds.ItemText]
+    reviews: dict[tuple[str, str], Review]
     disputes: dict[str, bool]  # item id -> its two labels disagree
 
     def turn_map(self, row: Mapping[str, Any]) -> TurnMap | None:
-        return self.maps.get(_address(row))
+        return self.maps.get(ds.item_address(row))
 
-    def disputed(self, s: _Set) -> bool:
+    def disputed(self, s: ds.SetRows) -> bool:
         """One of the set's items has two labels that disagree."""
         return any(self.disputes.get(i) for i in s.items)
 
-    def seated(self, s: _Set) -> tuple[str, ...]:
+    def seated(self, s: ds.SetRows) -> tuple[str, ...]:
         return ds.claimants(s.claims, kind=s.kind, disputed=self.disputed(s))
 
-    def adjudication(self, s: _Set, item_id: str) -> ds.Label | None:
+    def adjudication(self, s: ds.SetRows, item_id: str) -> ds.Label | None:
         """The item's adjudication by the set's seated third, if any."""
         seated = self.seated(s)
         if len(seated) < 3:
@@ -453,10 +388,13 @@ class _Standing:
         return s.adjudications.get(item_id, {}).get(seated[2])
 
     async def read_texts(self, org: str, rows: Iterable[Mapping[str, Any]]) -> None:
-        """Read the live text of each row's document that is not read yet."""
-        self.texts |= await _texts(org, {_address(r) for r in rows} - self.texts.keys())
+        """Read the text of each row's document at its pinned revision that is not read
+        yet: none for a document gone, a copy withheld, or one now at another revision."""
+        self.texts |= await item_texts(
+            org, (r for r in rows if ds.item_address(r) not in self.texts)
+        )
 
-    async def judge(self, org: str, s: _Set, item_id: str) -> None:
+    async def judge(self, org: str, s: ds.SetRows, item_id: str) -> None:
         """Whether the item's two labels disagree, again after one of them changed,
         reading only the texts its names need that are not read yet; the turn maps are
         every item's, as `_standing` read them."""
@@ -469,19 +407,9 @@ class _Standing:
         self.disputes[item_id] = ds.disputed(pair, person=_named(s.items, self.maps, self.texts))
 
 
-async def _texts(org: str, addresses: Collection[_Address]) -> dict[_Address, str]:
-    """The live text of each address's document, '' for one gone, one read per namespace."""
-    by_namespace: dict[str, list[str]] = defaultdict(list)
-    for ns, uri in sorted(addresses):
-        by_namespace[ns].append(uri)
-    found = await asyncio.gather(
-        *(documents.get_many_by_uris(org, ns, uris) for ns, uris in by_namespace.items())
-    )
-    read = {(d.namespace, d.source_uri): d.content for docs in found for d in docs}
-    return dict.fromkeys(addresses, "") | read
-
-
-async def _standing(call: _Call, sets: Mapping[str, _Set], *, turns: bool = True) -> _Standing:
+async def _standing(
+    call: _Call, sets: Mapping[str, ds.SetRows], *, turns: bool = True
+) -> _Standing:
     """Read what `sets` need: the names a comparison of two labels needs, the reviews of
     their precision items, and with `turns` every item's turn map at its pinned revision,
     for an answer's turn counts and a label's spans; without, only the maps a name is
@@ -491,22 +419,18 @@ async def _standing(call: _Call, sets: Mapping[str, _Set], *, turns: bool = True
     pairs = {item_id: pair for s in sets.values() for item_id, pair in _pairs(s).items()}
     asked = _asked(pairs.values())
     mapped = items.keys() if turns else {i for i, span in asked if span.turn}
-    precision = [_review_ref(r) for r in items.values() if r["item_kind"] == "precision"]
+    precision = [review_ref(r) for r in items.values() if r["item_kind"] == "precision"]
     maps_by_key, texts, reviews = await asyncio.gather(
         turn_maps_many(
-            call.org, [(*_address(items[i]), int(items[i]["revision"])) for i in mapped]
+            call.org, [(*ds.item_address(items[i]), int(items[i]["revision"])) for i in mapped]
         ),
-        _texts(call.org, {_address(items[i]) for i, span in asked if not span.whole_turn}),
-        review_outcomes(call.org, precision),
+        item_texts(call.org, (items[i] for i, span in asked if not span.whole_turn)),
+        decision_sample.reviews(call.org, precision),
     )
     maps = {(ns, uri): tm for (ns, uri, _), tm in maps_by_key.items()}
     person = _named(items, maps, texts)
     disputes = {item_id: ds.disputed(pair, person=person) for item_id, pair in pairs.items()}
     return _Standing(maps, texts, reviews, disputes)
-
-
-def _turns(tm: TurnMap | None) -> Sequence[Turn] | None:
-    return tm.turns if tm is not None else None
 
 
 def _span_in(span: ds.Span) -> SpanIn:
@@ -528,7 +452,7 @@ def _wire(decisions: Iterable[ds.GoldDecision]) -> list[GoldDecisionIn]:
 
 
 def _item(
-    call: _Call, s: _Set, row: Mapping[str, Any], standing: _Standing, *, detail: bool
+    call: _Call, s: ds.SetRows, row: Mapping[str, Any], standing: _Standing, *, detail: bool
 ) -> LabelItemOut:
     """Item `row` as the caller sees it; with `detail`, their label (or, for the set's
     seated third, the item's adjudication) and, to that third while the item needs
@@ -541,8 +465,8 @@ def _item(
         turns=len(tm.turns) if tm is not None else 0,
     )
     if s.kind == "precision":
-        review = standing.reviews.get(_review_ref(row))
-        out.state = "reviewed" if review not in (None, "pending") else "claimed"
+        review = standing.reviews.get(review_ref(row))
+        out.state = "reviewed" if review is not None and review.outcome != "pending" else "claimed"
         return out
     seated = standing.seated(s)
     effective = ds.effective_labels(seated, s.labels.get(item_id, {}))
@@ -569,9 +493,9 @@ def _item(
 
 def _items(
     call: _Call,
-    sets: Iterable[_Set],
+    sets: Iterable[ds.SetRows],
     standing: _Standing,
-    heads: Mapping[_Address, RevisionHead],
+    heads: Mapping[ds.Address, RevisionHead],
     *,
     detail: str = "",
 ) -> list[LabelItemOut]:
@@ -580,7 +504,7 @@ def _items(
         _item(call, s, row, standing, detail=row["item_id"] == detail)
         for s in sets
         for row in s.ordered()
-        if _address(row) in heads and (not detail or row["item_id"] == detail)
+        if ds.item_address(row) in heads and (not detail or row["item_id"] == detail)
     ]
 
 
@@ -601,7 +525,7 @@ async def list_claims(call: _Call) -> DecisionLabelOutput:
         limit=limit + 1,
     )
     page = held[:limit]
-    sets = _sets(await store.set_rows(call.org, call.namespace, call.task_id, page))
+    sets = ds.set_rows(await store.set_rows(call.org, call.namespace, call.task_id, page))
     heads = await _recheck(call, sets)
     standing = await _standing(call, sets)
     items = _items(call, sorted(sets.values(), key=lambda s: s.set_id), standing, heads)
@@ -657,11 +581,13 @@ async def _with_room(call: _Call, scan: _Scan, part: Sequence[str]) -> list[str]
     adjudication and no one holds it to adjudicate."""
     if call.input.item_kind == "precision":
         free = [s for s in part if not scan.holders(s)]
-        reviews = await review_outcomes(
-            call.org, [_review_ref(r) for s in free for r in scan.items[s]]
+        reviews = await decision_sample.reviews(
+            call.org, [review_ref(r) for s in free for r in scan.items[s]]
         )
         return [
-            s for s in free if all(reviews.get(_review_ref(r)) == "pending" for r in scan.items[s])
+            s
+            for s in free
+            if all(reviews[review_ref(r)].outcome == "pending" for r in scan.items[s])
         ]
     full = [
         s
@@ -670,7 +596,7 @@ async def _with_room(call: _Call, scan: _Scan, part: Sequence[str]) -> list[str]
     ]
     disputed: set[str] = set()
     if full:
-        sets = _sets(await store.set_rows(call.org, call.namespace, call.task_id, full))
+        sets = ds.set_rows(await store.set_rows(call.org, call.namespace, call.task_id, full))
         standing = await _standing(call, sets, turns=False)
         disputed = {s.set_id for s in sets.values() if standing.disputed(s)}
     return [s for s in part if scan.role(s, "labelling") == "held" or s in disputed]
@@ -697,7 +623,9 @@ def _eligible(call: _Call, scan: _Scan) -> list[str]:
     )
 
 
-async def _choose(call: _Call, scan: _Scan) -> tuple[list[str], dict[_Address, RevisionHead], str]:
+async def _choose(
+    call: _Call, scan: _Scan
+) -> tuple[list[str], dict[ds.Address, RevisionHead], str]:
     """Up to `count` of the sets the caller may take (`_eligible`) with a seat free, whose
     every item their read admits and one of which is live. The sets are read
     `CLAIM_BATCH` at a time, and at most `CLAIM_READ` of them, so the reads a claim makes
@@ -710,19 +638,19 @@ async def _choose(call: _Call, scan: _Scan) -> tuple[list[str], dict[_Address, R
     ahead = eligible[:CLAIM_READ]
     count = call.input.count
     chosen: list[str] = []
-    heads: dict[_Address, RevisionHead] = {}
+    heads: dict[ds.Address, RevisionHead] = {}
     for part in batched(ahead, CLAIM_BATCH):
         room = await _with_room(call, scan, part)
         rows = [r for s in room for r in scan.items[s]]
         found, shown = await asyncio.gather(
-            _heads(call.org, rows), admitted(call.org, call.namespace, rows)
+            item_heads(call.org, rows), admitted(call.org, call.namespace, rows)
         )
         heads |= found
         chosen += [
             s
             for s in room
             if all(r["item_id"] in shown for r in scan.items[s])
-            and any(r["state"] != "drifted" and _address(r) in found for r in scan.items[s])
+            and any(r["state"] != "drifted" and ds.item_address(r) in found for r in scan.items[s])
         ]
         if len(chosen) >= count:
             break
@@ -744,7 +672,7 @@ async def claim(call: _Call) -> DecisionLabelOutput:
     chosen, heads, stop = await _choose(call, scan)
     if not chosen:
         return call.answer(none_left=not stop, next_cursor=stop)
-    picked = _sets(await store.set_rows(call.org, call.namespace, call.task_id, chosen))
+    picked = ds.set_rows(await store.set_rows(call.org, call.namespace, call.task_id, chosen))
     moved = _moved(call, picked, heads)
     kind = call.input.item_kind
     claims = (
@@ -753,7 +681,7 @@ async def claim(call: _Call) -> DecisionLabelOutput:
         for row in _claims(call, s.items.values(), scan.role(s.set_id, kind))
     )
     await _insert(call, [*moved, *claims])
-    sets = _sets(await store.set_rows(call.org, call.namespace, call.task_id, chosen))
+    sets = ds.set_rows(await store.set_rows(call.org, call.namespace, call.task_id, chosen))
     standing = await _standing(call, sets)
     lost = [s for s in sets.values() if call.labeller not in standing.seated(s)]
     if lost:
@@ -764,17 +692,17 @@ async def claim(call: _Call) -> DecisionLabelOutput:
     return call.answer(items, none_left=not kept and not stop, next_cursor=stop)
 
 
-async def _one(call: _Call) -> tuple[_Set, dict[str, Any], dict[_Address, RevisionHead]]:
+async def _one(call: _Call) -> tuple[ds.SetRows, dict[str, Any], dict[ds.Address, RevisionHead]]:
     """The set holding the named item, read again, while the caller holds a claim on it
     and the item is live; else 403 `not_assigned`, whatever the reason. With the item's
     row and the live heads."""
     item_id = call.input.item_id
-    sets = _sets(await store.item_set_rows(call.org, call.namespace, call.task_id, item_id))
+    sets = ds.set_rows(await store.item_set_rows(call.org, call.namespace, call.task_id, item_id))
     s = next(iter(sets.values()), None)
     if s is None or item_id not in s.items or not s.holds(call.labeller):
         raise _not_assigned()
     heads = await _recheck(call, sets)
-    if s.set_id not in sets or _address(s.items[item_id]) not in heads:
+    if s.set_id not in sets or ds.item_address(s.items[item_id]) not in heads:
         raise _not_assigned()
     return s, s.items[item_id], heads
 
@@ -788,7 +716,7 @@ async def get(call: _Call) -> DecisionLabelOutput:
 
 async def release(call: _Call) -> DecisionLabelOutput:
     """Give back the set holding the named item, every item of it."""
-    sets = _sets(
+    sets = ds.set_rows(
         await store.item_set_rows(call.org, call.namespace, call.task_id, call.input.item_id)
     )
     s = next(iter(sets.values()), None)
@@ -798,9 +726,10 @@ async def release(call: _Call) -> DecisionLabelOutput:
     return call.answer()
 
 
-async def _set_items(call: _Call, s: _Set, standing: _Standing) -> dict[str, ds.Item]:
+async def _set_items(call: _Call, s: ds.SetRows, standing: _Standing) -> dict[str, ds.Item]:
     """The set's items as the gold check reads them, at their pinned revisions: an item
-    with no turn map by its text's length, read unless the standing read it."""
+    with no turn map by the length of the text a read serves of it, read unless the
+    standing read it."""
     await standing.read_texts(
         call.org, (r for r in s.items.values() if standing.turn_map(r) is None)
     )
@@ -810,8 +739,8 @@ async def _set_items(call: _Call, s: _Set, standing: _Standing) -> dict[str, ds.
             origin=str(row["origin"]),
             set_id=s.set_id,
             scope=item_id if row["per_item"] else str(row["item_namespace"]),
-            turns=_turns(standing.turn_map(row)),
-            text_chars=len(standing.texts.get(_address(row), "")),
+            turns=ds.turns_of(standing.turn_map(row)),
+            text_chars=len(standing.texts.get(ds.item_address(row), ds.NO_TEXT).served),
         )
         for item_id, row in s.items.items()
     }
@@ -823,7 +752,7 @@ def _gold_json(d: GoldDecisionIn, item_id: str) -> dict[str, Any]:
     return raw | {"item": item_id}
 
 
-async def _checked(call: _Call, s: _Set, standing: _Standing) -> tuple[ds.GoldDecision, ...]:
+async def _checked(call: _Call, s: ds.SetRows, standing: _Standing) -> tuple[ds.GoldDecision, ...]:
     """The sent decisions as gold of the item: every span inside its item at the pinned
     revision, every pointer to another item of the set. A pointer resolves to a decision
     once the set's gold is settled, so the items label in any order. 422
@@ -850,17 +779,33 @@ def _writing(call: _Call, row_kind: str) -> AbstractAsyncContextManager[bool]:
     return record_writes.claim(f"decision-strata-{row_kind}:" + json.dumps(key))
 
 
-def _unchanged(call: _Call, s: _Set, row: Mapping[str, Any]) -> None:
-    """409 `item_changed` for a drifted item, and for an item of the set the decisions are
-    read from (the labelled one, or one a pointer names) pinned now at another revision
-    than the one `revisions` says it was read at, whoever pinned it again: its spans were
-    read in other text. The refusal names each such item's pinned revision in
-    `revisions`. An item of them `revisions` does not name is 422 `invalid_labels`."""
+def _unchanged(
+    call: _Call, s: ds.SetRows, row: Mapping[str, Any], heads: Mapping[ds.Address, RevisionHead]
+) -> None:
+    """409 `item_changed` for a drifted item; for a pointer to one, or to one whose
+    document is gone (not in `heads`), of any origin, naming each such item in `items`,
+    since no read serves its pinned revision for a span to be checked in; and for an item
+    of the set the decisions are read from (the labelled one, or one a pointer names)
+    pinned now at another revision than the one `revisions` says it was read at, whoever
+    pinned it again: its spans were read in other text. The refusal names each such
+    item's pinned revision in `revisions`. An item of them `revisions` does not name is
+    422 `invalid_labels`."""
     if row["state"] == "drifted":
         raise PreconditionFailedError(
             "the item's document changed after it was labelled", reason="item_changed"
         )
     named = {call.input.item_id, *(p.item_id for d in call.input.decisions for p in d.same_as)}
+    if changed := sorted(
+        i
+        for i in named & s.items.keys()
+        if s.items[i]["state"] == "drifted" or ds.item_address(s.items[i]) not in heads
+    ):
+        raise PreconditionFailedError(
+            "an item a pointer names changed after it was labelled, or is gone: point to"
+            " another item of the set that states the decision",
+            reason="item_changed",
+            items=changed,
+        )
     pinned = {item: int(s.items[item]["revision"]) for item in sorted(named & s.items.keys())}
     read = call.input.revisions
     if unsent := [item for item in pinned if item not in read]:
@@ -878,7 +823,7 @@ def _unchanged(call: _Call, s: _Set, row: Mapping[str, Any]) -> None:
         )
 
 
-def _seat(call: _Call, s: _Set, standing: _Standing, row_kind: str) -> None:
+def _seat(call: _Call, s: ds.SetRows, standing: _Standing, row_kind: str) -> None:
     """The caller's seat in the set allows the write: a label by one of its two
     labellers while the other's label of the item is not in (409 `both_labelled`
     otherwise: a labeller shown whether the two agree never rewrites theirs to match),
@@ -923,7 +868,7 @@ async def _write(call: _Call, row_kind: str) -> DecisionLabelOutput:
                 "a sampled decision is reviewed with decision.review, not labelled",
                 reason="review_in_queue",
             )
-        _unchanged(call, s, row)
+        _unchanged(call, s, row, heads)
         standing = await _standing(call, {s.set_id: s})
         _seat(call, s, standing, row_kind)
         gold = await _checked(call, s, standing)

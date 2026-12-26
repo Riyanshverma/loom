@@ -244,6 +244,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # extraction work past the deployment's bound. The read, org.model_calls, stays
         # callable.
         "org.set_model_calls",
+        # Its outbound screen terms: what every answer for a shared audience may not
+        # carry, and a list an agent must not read. content.screen stays callable.
+        "content.screen_terms.set",
+        "content.screen_terms.list",
         # Its accounts: every person's contact email, admin flags and aliases. An agent
         # reads who reaches one namespace with grants.list.
         "admin.users",

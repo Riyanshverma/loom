@@ -688,6 +688,7 @@ _CATALOGUE = frozenset(
         "conflict_nothing_live",
         "conflict_own_draft",
         "conflict_unnumbered",
+        "conflict_unpublished",
         "derived_from_unknown",
         "derived_from_limit",
         "document_protected",

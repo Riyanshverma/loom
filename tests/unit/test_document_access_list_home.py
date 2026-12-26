@@ -130,9 +130,13 @@ def test_the_postgres_authority_writes_no_head_for_a_refused_row(
     async def _zero(*a: Any, **kw: Any) -> int:
         return 0
 
+    async def _no_heads(*a: Any, **kw: Any) -> dict[str, int]:
+        return {}
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(writes, "get_embedder", lambda: _Embedder())
     monkeypatch.setattr(documents_repo, "get_one", _none)
+    monkeypatch.setattr(documents_repo, "head_versions", _no_heads)
     monkeypatch.setattr(chunks_repo, "find_doc_by_content_sha256", _none)
     monkeypatch.setattr(chunks_repo, "count_active_for_doc", _zero)
     monkeypatch.setattr(chunks_repo, "count_matching_chunk_hashes", _zero)

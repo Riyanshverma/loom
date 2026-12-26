@@ -421,6 +421,30 @@ async def test_past_the_offer_a_call_lists_the_types_its_values_name_and_stores_
     assert _typed(wired) == [("k1", "ledger", "type_23"), ("k1", "order", "type_24")]
 
 
+@pytest.mark.asyncio
+async def test_past_the_offer_a_call_matches_its_values_for_types_alone(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    """Fails when the extractor's offer past the type cap matches the verbs too, whose
+    matcher it would build and scan for an offer that names none."""
+    verbs = [_term(f"verb_{i:02}", "accepted") for i in range(25)]
+    wired["vocabulary"][TYPED] = [_type(f"type_{i:02}") for i in range(25)] + verbs
+    asked: list[bool] = []
+    offered = ee.extraction_offer
+
+    async def spied(snap: layers.OntologySnapshot, *texts: str, verbs: bool = True) -> Any:
+        asked.append(verbs)
+        return await offered(snap, *texts, verbs=verbs)
+
+    monkeypatch.setattr(ee, "extraction_offer", spied)
+    value = "type_24 and verb_03 serve orders."
+    wired["rows"] = [_row(1, value)]
+    model = _model(monkeypatch, {value: []})
+    await ee.run_pass()
+    [(system, _user)] = model.calls
+    assert asked == [False] and _listed(system)[0] == "type_24"
+
+
 def test_type_rows_go_only_to_the_heads_that_still_hold_the_value() -> None:
     """A head whose value changed since the read takes neither the entities nor the types;
     the types follow the new version, inside the commit's callback."""

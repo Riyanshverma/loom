@@ -579,8 +579,9 @@ async def _cancel(
     org: str, namespace: str, records: Sequence[Removal], pass_id: str, result: LegResult
 ) -> None:
     """Write `records` cancelled. Under the Postgres authority the cancel is refused
-    whole (`HeadMoved`, 409) before it writes while an address of `records` has a head
-    above the row the facts read answers, or a head and no row there."""
+    whole (`HeadUnpublished` or `HeadMoved`, 409) before it writes while an address of
+    `records` has a head above the row the facts read answers, or a head and no row
+    there."""
     if records and pg.enabled():
         uris = sorted({r.source_uri for r in records})
         facts = await document_state.head_facts(org, namespace, uris)
@@ -710,9 +711,9 @@ async def _remove_for_privacy(
     since), a deleted or absent one by its record alone (the purge purges it, checking
     holds again), each with the row it was judged by (`sources`, by name and cause). A
     record written before records named a mechanism takes its cause's. Under the Postgres
-    authority the step is refused (`HeadMoved`, 409) before it marks a record removed by
-    the record alone while its address has a head above the row the facts read answered,
-    or a head and no row there."""
+    authority the step is refused (`HeadUnpublished` or `HeadMoved`, 409) before it marks
+    a record removed by the record alone while its address has a head above the row the
+    facts read answered, or a head and no row there."""
     if not records:
         return
     facts = await document_state.head_facts(org, namespace, [r.source_uri for r in records])

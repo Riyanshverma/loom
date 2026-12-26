@@ -234,7 +234,11 @@ _PROCEDURE = '{"quarantined": {}}'
     ("stored", "procedure_fields"),
     [
         ({"memory_type": "semantic", "value": "a fact"}, None),
-        ({"memory_type": "procedural", "value_json": _PROCEDURE}, _PROCEDURE),
+        # An object as a writer stores it: its text in both columns.
+        (
+            {"memory_type": "procedural", "value": _PROCEDURE, "value_json": _PROCEDURE},
+            _PROCEDURE,
+        ),
     ],
 )
 async def test_postgres_guidance_projection_decodes_sparse_defaults(

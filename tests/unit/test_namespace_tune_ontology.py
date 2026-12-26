@@ -240,7 +240,12 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
     assert world.identity_reads == [["id-depend_on"]]
     assert [s["memory_key"] for c in world.cited for s in c] == ["notes/depend_on"]
     # The names its text says in words, none spelled out there.
-    assert d.refs == ["if_match_sha256", "namespace.list_ontology", "memory.set_from_messages"]
+    assert d.refs == [
+        "if_match_sha256",
+        "namespace.list_ontology",
+        "memory.set_from_messages",
+        "ontology_notes",
+    ]
     assert _prose_names(d) == []
 
 
@@ -248,17 +253,23 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
 async def test_a_drafted_form_that_stems_again_says_what_its_entry_covers(world: World) -> None:
     # Fails when the draft of `found_by` hides that a register stems the name again: the
     # accepted entry covers `find_by`, not the triples counted, for a cardinality, a
-    # transitive mark and the warnings. A form that stems to itself says nothing of it.
+    # transitive mark and the notes a write answers. A form that stems to itself says
+    # nothing of it.
     world.verbs = [_verb("found_by"), _verb("depend_on")]
     found, depend = (await _drafts())[0]
     assert found.limits.endswith(
         " A registered name is stemmed as a stated verb is, and `found_by` stems again to "
         "`find_by`, so this entry covers the triples stored as `find_by`, not the ones "
         "counted here: a cardinality or a transitive mark on it does not reach them, and "
-        "extraction still warns for them. The verb as the memories state it (the spelling "
-        "stored as `found_by`), added as an alias, covers them."
+        "a write that states them still answers a note. The verb as the memories state it "
+        "(the spelling stored as `found_by`), added as an alias, covers them."
     )
-    assert depend.limits.endswith("does not end the warning for `founded by`.")
+    # Notes start once the namespace accepts a verb or a type, on every memory write.
+    assert depend.limits.endswith(
+        "Once the namespace accepts any verb or entity type, each memory write answers a note "
+        "for each verb it states that no relation holds; accepting a verb stemmed twice "
+        "(`find_by` for `founded by`) does not end the note for `founded by`."
+    )
 
 
 @pytest.mark.asyncio

@@ -139,7 +139,8 @@ def test_a_load_error_names_the_field_never_the_environment(bad: dict[str, objec
 
 # Names with a secret's word in them that hold no secret: TTLs, the token-exchange
 # endpoint's parameters, the path of the web port's TLS key, the path of a git proxy's
-# password file, what a document write does with a secret it finds.
+# password file, what a document write does with a secret it finds, the seconds a read
+# counts toward a token's writes.
 _NOT_SECRETS = {
     "code_git_proxy_token_file",
     "password_link_ttl_seconds",
@@ -152,6 +153,7 @@ _NOT_SECRETS = {
     "inference_token_scope",
     "inference_token_exchange_timeout_s",
     "knowledge_secret_policy_default",
+    "labels_token_run_window_s",
     "tls_key_file",
 }
 

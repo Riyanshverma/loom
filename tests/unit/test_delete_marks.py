@@ -183,3 +183,14 @@ def test_a_withdrawals_trace_is_its_own_reserved_and_not_carried() -> None:
     with pytest.raises(ValueError, match="memory.withdraw_version:"):
         dm.caller_trace(trace)
     assert dm.carried_trace(trace) == "" and dm.copied_trace(trace) == ""
+
+
+def test_a_proven_query_s_trace_is_the_server_s_and_no_copy_carries_it() -> None:
+    """Fails when a caller may write the live plane's trace, or a copy, another text or a
+    restored row keeps it and so reads as a record the live plane wrote."""
+    trace = dm.proven_trace("0a1b2c3d4e5f")
+    assert trace == "live.proven:0a1b2c3d4e5f"
+    with pytest.raises(ValueError, match="live.proven:"):
+        dm.caller_trace(trace)
+    assert dm.carried_trace(trace) == trace and dm.copied_trace(trace) == ""
+    assert dm.caller_trace("conversation:live.proven:x") == "conversation:live.proven:x"

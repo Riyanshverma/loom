@@ -6,10 +6,10 @@ searchable memory row under the same key, and causal edges to what led to it.
 within a category. `decision.outcome` records what actually happened and credits
 the memories the deciding run used. `decision.review` is a person's
 confirmation, correction or mark of a decision, or its withdrawal;
-`decision.review_queue` lists the meeting and chat decisions that wait for one, and
-the decisions marked wrong. Handlers: server/memory/app/decision.py,
-server/memory/app/decision_review.py for decision.review and
-server/memory/app/review_queue.py for decision.review_queue.
+`decision.review_queue` lists the decisions mined from a meeting, a chat, an email
+thread or an issue thread that wait for one, and the decisions marked wrong. Handlers:
+server/memory/app/decision.py, server/memory/app/decision_review.py for decision.review
+and server/memory/app/review_queue.py for decision.review_queue.
 """
 
 from __future__ import annotations
@@ -263,8 +263,8 @@ class DecisionRow(DecisionTrustOut):
     run_id: str = ""
     realized_outcome: Annotated[str, CONTENT] = ""
     success: bool | None = None
-    # When the decision was made, ISO 8601: its valid_at (for a decision mined from a
-    # meeting or a chat, when its outcome was said), else when it was recorded.
+    # When the decision was made, ISO 8601: its valid_at (for a mined decision, when its
+    # source said it), else when it was recorded.
     made_at: str = ""
     # "proposed" when the decision was recorded as put forward, not yet chosen or built, and
     # no outcome is recorded.
@@ -281,6 +281,13 @@ class DecisionRow(DecisionTrustOut):
     # The id of the record version this row reads; a later decision on the same key
     # supersedes it, and the version stays readable by this id.
     record_id: str = ""
+    # How many of the decision's sources were folded past the lineage cap
+    # (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept as sources with their quotes
+    # emptied, the first and the latest never among them; left out at 0.
+    lineage_folded: int = 0
+
+    def _left_out(self) -> list[str]:
+        return [*super()._left_out(), *(() if self.lineage_folded else ("lineage_folded",))]
 
 
 class DecisionPrecedentsInput(ReplyChars, PerItemInput, AudienceInput):
@@ -371,11 +378,12 @@ class DecisionReviewInput(BaseModel):
     namespace: str
     # The decision row's memory_id (memory.get_by_id, decision.precedents).
     memory_id: str = Field(min_length=1, max_length=64)
-    # confirm: you confirm the decision as written (for a meeting or Slack decision: that
-    # the conversation decided it, not that you agree); correct: edit the outcome,
-    # reasoning or alternatives and confirm; reject: mark it wrong (it leaves search and is
-    # not mined again from this quote); withdraw: undo your own confirmation or mark (a
-    # namespace admin also reopens a decision another person marked wrong).
+    # confirm: you confirm the decision as written (for a decision mined from a meeting, a
+    # chat, an email thread or an issue thread: that the discussion decided it, not that
+    # you agree); correct: edit the outcome, reasoning or alternatives and confirm; reject:
+    # mark it wrong (it leaves search and is not mined again from this quote); withdraw:
+    # undo your own confirmation or mark (a namespace admin also reopens a decision another
+    # person marked wrong).
     action: Literal["confirm", "correct", "reject", "withdraw"]
     # The content_sha256 you read (64 hex); required for confirm, correct and reject,
     # ignored for withdraw.
@@ -418,7 +426,7 @@ class DecisionReviewOutput(BaseModel):
     # row's hash when it was read).
     sha256_before: str = ""
     # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people in the Slack conversation.
+    # attendees or of the people of the chat, email thread or issue thread.
     participant: bool = False
     # True when this withdraw reopened a decision marked wrong.
     reopened: bool = False
@@ -429,30 +437,31 @@ class DecisionReviewOutput(BaseModel):
 class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
-    # meeting or chat; unset lists both (with marked_wrong, every origin).
-    origin: Literal["meeting", "chat"] | None = None
+    # meeting, chat, email or issue; unset lists every one of them (with marked_wrong,
+    # every origin).
+    origin: Literal["meeting", "chat", "email", "issue"] | None = None
     # Only decisions mined from this source's documents (its name); '' lists every source.
     source: str = Field(default="", max_length=200)
     # true: only decisions with check flags not yet checked; false: only those with none.
     has_check_flags: bool | None = None
     # true: only decisions a steward asked evidence for; false: only those without.
     needs_evidence: bool | None = None
-    # Only decisions from meetings and Slack conversations whose recorded emails of the
-    # people in them include one of your verified emails.
+    # Only decisions from meetings, chats, email threads and issue threads whose recorded
+    # emails of the people in them include one of your verified emails.
     participant_mine: bool = False
     # Days back from now by the meeting's or conversation's time (0 lists every one;
     # default 30).
     window_days: int = Field(default=30, ge=0, le=3650)
-    # Only decisions mined from the document at this address (a meeting's or a Slack
-    # conversation's source_uri); '' lists every one.
+    # Only decisions mined from the document at this address (a meeting's, a chat's, an
+    # email thread's or an issue thread's source_uri); '' lists every one.
     source_uri: str = Field(default="", max_length=2048)
     # Only the decision under this memory_key (its one row; send window_days 0 to find it
     # at any date); '' lists every one.
     memory_key: str = Field(default="", max_length=512)
     # true: the decisions marked wrong whose mark stands, newest mark first, from every
-    # origin (meetings, Slack, documents, recorded decisions), instead of those waiting for
-    # review; only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply,
-    # and no date window.
+    # origin (meetings, chats, email and issue threads, documents, recorded decisions),
+    # instead of those waiting for review; only `origin`, `memory_key`, `include_quotes`,
+    # `limit` and `cursor` apply, and no date window.
     marked_wrong: bool = False
     # Also answer up to 5 other supporting quotes of each decision.
     include_quotes: bool = False
@@ -536,7 +545,7 @@ class QueueRow(DecisionTrustOut):
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] = Field(default_factory=dict)
     # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people in the Slack conversation.
+    # attendees or of the people of the chat, email thread or issue thread.
     caller_participant: bool = False
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -552,8 +561,8 @@ class DecisionReviewQueueOutput(AudienceEcho):
     # About how many decisions the filters select, all pages: an upper bound, since a
     # page drops the rows it finds confirmed or changed since the count was read.
     total: int
-    # Of `total`, those from meetings and Slack conversations you took part in (matched by
-    # your verified emails); 0 with marked_wrong.
+    # Of `total`, those from meetings, chats, email threads and issue threads you took part
+    # in (matched by your verified emails); 0 with marked_wrong.
     participant_items: int
     # When a window is set and the first page holds nothing: about how many decisions the
     # same filters select outside the window (window_days 0 lists them); 0 otherwise.

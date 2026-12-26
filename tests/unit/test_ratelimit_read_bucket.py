@@ -322,3 +322,24 @@ def test_whole_namespace_reads_stay_in_the_add_bucket() -> None:
     ):
         assert op in registered, f"{op} is not a registered operation"
         assert op_class_for(op) == "knowledge.add", op
+
+
+def test_ontology_file_ops_share_their_own_bucket() -> None:
+    """A namespace's plan and apply of an ontology file draw from `ontology.file` (burst
+    12, one every 5 s): a review's 2 to 4 calls fit beside two others, the thirteenth call
+    of a burst is refused naming that cap, and the namespace's other ops keep their
+    buckets."""
+    assert op_class_for("namespace.plan_ontology") == "ontology.file"
+    assert op_class_for("namespace.apply_ontology") == "ontology.file"
+    assert op_class_for("namespace.export_ontology") != "ontology.file"
+    assert DEFAULT_LIMITS["ontology.file"] == Limit(capacity=12, rate=1 / 5)
+    clk = FakeClock()
+    lim = Limiter(clock=clk)
+    ops = ("namespace.plan_ontology", "namespace.apply_ontology")
+    assert all(lim.check("ns", ops[i % 2]).allowed for i in range(12))
+    refused = lim.check("ns", "namespace.plan_ontology")
+    assert refused.allowed is False
+    assert refused.limit == 12
+    assert lim.check("ns", "namespace.list_ontology").allowed
+    clk.advance(5)
+    assert lim.check("ns", "namespace.apply_ontology").allowed

@@ -40,6 +40,7 @@ from server.auth.jwt import mint_token
 from server.core import pg, pg_registry
 from server.core.ch import current_query_tag, get_client, set_query_tag
 from server.core.errors import AuthInsufficientError, OverloadedError
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemorySetFromMessagesInput
 from server.memory.api.models_crud import MemoryDeleteInput, MemoryRestoreInput, MemorySetInput
@@ -58,6 +59,7 @@ from tests.integration._extraction_claims import claim_org
 from tests.integration._memory import retire_reversibly
 from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
 from tests.integration._spawn import loom_server
+from tests.integration._stored_memory import clickhouse_column
 from tests.integration.test_memory_code_links import (  # noqa: F401 — `env`: a fixture
     env,
 )
@@ -323,6 +325,33 @@ def test_a_rewrite_of_a_row_stored_with_date_inference_on_keeps_the_served_conte
         parameters={"org": space.org, "ns": NS},
     ).result_rows
     assert [json.loads(row[0]) for row in shared] == [written]
+
+
+def test_a_restored_json_fact_said_again_is_no_new_content(space: _Space, ch_client: Any) -> None:
+    """Fails when the commit under Postgres reads a restored fact from the JSON column its
+    snapshot holds: the column renders a whole float as an integer and drops a null member,
+    so a service account that says the fact's own text again is refused as one that brings
+    another."""
+    if space.http.get(f"{space.main}/v1/health").json().get("storage_authority") != "postgres":
+        pytest.skip("ClickHouse serves an object as its JSON column renders it")
+    written = {"limit": 2.0, "note": None, "claim": "written by a person"}
+    assert space.set("facts/limit", written, "alice").status_code == 200
+    snapshot = space.call("namespace.snapshot", {}, "alice")
+    [memory] = snapshot["memories"]
+    memory["value_json"] = clickhouse_column(ch_client, memory["value"])
+    assert json.loads(memory["value_json"]) == {"limit": 2, "claim": "written by a person"}
+    space.call("namespace.restore", {"target_namespace": NS, "payload": snapshot}, "alice")
+    served = space.serves("facts/limit", written)
+    assert served["version"] > memory["version"], served
+
+    space.turn("independent")
+    again = space.set("facts/limit", written, "bot", labels=[])
+    assert again.status_code == 200, again.text
+    got = space.get("facts/limit")
+    assert (got["status"], got["value"]) == ("active", written)
+    assert got["content_sha256"] == served["content_sha256"] == sha256_value(written)
+    # Another text is still a proposal's.
+    _over_fact(space.set("facts/limit", {**written, "limit": 3.0}, "bot", labels=[]))
 
 
 def test_after_one_process_turns_the_policy_on_the_next_write_through_another_is_not_served(

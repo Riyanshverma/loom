@@ -165,6 +165,10 @@ class _TraceCH:
                     "resolved_at": datetime(2026, 1, 1),
                 }
             ]
+        # The erased user wrote no shared proven-query record: the step's own tests
+        # (test_erasure_proven_queries) purge them.
+        if "memory_type = 'proven_query'" in sql:
+            return []
         # The erased user holds no entity record, so a person erasure's plan is empty and
         # its step deletes by the user id alone (test_erasure_entity_steps plans more).
         if "FROM loom.entity_records" in sql:

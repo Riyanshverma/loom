@@ -947,10 +947,11 @@ def _window_sent(input: KnowledgeSourceSetRetentionInput) -> bool:
 
 
 def _keeps_unsent(input: KnowledgeSourceSetRetentionInput) -> bool:
-    """Whether a save sends neither `retention_days` nor `follow_store`, the two fields
-    whose saves rewrite the whole controls row by design: it keeps every field it does not
-    send as stored."""
-    return input.retention_days is None and input.follow_store is None
+    """Whether a save sends no `retention_days`, the one field whose save rewrites the
+    whole controls row by design: it keeps every field it does not send as stored. A
+    `follow_store` save is one, since it goes in a save of its own (`_refuse_follow`): it
+    writes the row it read with the switch turned."""
+    return input.retention_days is None
 
 
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:
@@ -1128,12 +1129,9 @@ async def _follow_on(
     after = replace(before, follow_store=True)
     current = await store_check.read_check(src)
     shown = store_check.view(current, utc_now())
-    unreadable = state.stored is None
     if shown.state != "done":
         if input.dry_run:
-            return await _answer(
-                src, before, changed=False, unreadable=unreadable, store_check=shown
-            )
+            return await _answer(src, before, changed=False, store_check=shown)
         raise _check_required(shown)
     held = await _held(src)
     now = utc_now()
@@ -1142,14 +1140,7 @@ async def _follow_on(
     if input.dry_run:
         would = await would_delete_answer(plan, as_of, held, with_hash=True)
         would.store_check = shown
-        return await _answer(
-            src,
-            before,
-            changed=False,
-            unreadable=unreadable,
-            would_delete=would,
-            store_check=shown,
-        )
+        return await _answer(src, before, changed=False, would_delete=would, store_check=shown)
     deletes = bool(plan.items)
     if deletes:
         await _confirmed(src, input, plan, as_of, held)
@@ -1170,8 +1161,6 @@ async def _follow_on(
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
-            if state.stored is None:  # rewrite an unreadable row with the values in force
-                await write_controls(src, before, actor=writer_actor(), raw_scope="")
             change = await _open_change_row(
                 src,
                 plan.items,
@@ -1239,7 +1228,7 @@ async def _follow_off(
     before = stored.controls
     after = replace(before, follow_store=False)
     if input.dry_run:
-        return await _answer(src, before, changed=False, unreadable=state.stored is None)
+        return await _answer(src, before, changed=False)
     ids = [follow_change_id(src.source_id), *_applied_check_ids(state)]
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():

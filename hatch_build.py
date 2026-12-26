@@ -23,6 +23,7 @@ SHIPPED = (
     "schemas/migrations",
     "schemas/pg_migrations",
     "schemas/router_migrations",
+    "schemas/content_migrations",
     "schemas/schema.sql",
     "frontend/dist",
     "scripts/scip_harness",

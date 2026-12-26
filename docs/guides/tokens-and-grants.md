@@ -476,11 +476,12 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace of
   their own kind again only for a caller the gate admits there at admin, as
   `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
-  as its data keeps that kind's rules. On a restricted name that is a token that names it,
-  its own role at admin and a direct admin grant. A sign-in names a soft-deleted
-  restricted namespace only where the person holds a live direct `admin` grant there, so
-  the sign-in of an org admin or platform admin who administers it takes it back; a
-  `writer` sign-in's own role stays below admin, as on a live restricted namespace.
+  as its data keeps that kind's rules. On a restricted name that is a token that names it
+  or a sign-in, its own role at admin and a direct admin grant. A sign-in counts on a
+  soft-deleted restricted namespace only where the person holds a live direct `admin`
+  grant there, so the sign-in of an org admin or platform admin who administers it takes
+  it back; a `writer` sign-in's own role stays below admin, as on a live restricted
+  namespace.
   The name comes back live, registered as the add asks, with the retention, review rule,
   cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
   join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;
@@ -492,10 +493,12 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
-  exception. Tokens minted since delegation landed do this through their `creator` claim
-  ([delegated tokens](#delegated-tokens)). Such an account's `namespace.join` for its
-  creator's role or less, off a restricted namespace, changes nothing: a grant of its own
-  would replace the creator's.
+  exception. While the account's own grant cannot be read its creator's is not used: the
+  gate refuses a call that needs the grant, as it does for any grant it cannot read, and
+  the call can be sent again. Tokens minted since delegation landed inherit through their
+  `creator` claim ([delegated tokens](#delegated-tokens)). Such an account's
+  `namespace.join` for its creator's role or less, off a restricted namespace, changes
+  nothing: a grant of its own would replace the creator's.
 - **Pending grants do nothing** until approved.
 
 ### Field classes on a grant
@@ -1064,7 +1067,11 @@ read or write passes only when **all** hold:
 
 1. the token belongs to the namespace's org (`org="*"` does not count);
 2. the token names the namespace literally, in `namespaces` or `ns_roles`
-   (`namespaces=["*"]` does not count);
+   (`namespaces=["*"]` does not count), or is your own sign-in (the dashboard's,
+   `loom login`'s or an MCP client's you signed in to), which counts as naming every
+   restricted namespace of its org: a grant you get after signing in reaches from that
+   sign-in at once in the server process that made it and within
+   `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s) in every other process;
 3. the token's own role there reaches the op's role, a
    [delegated token](#delegated-tokens)'s (one with a creator) counting as `writer` at
    most, so only a token with no creator, such as an org or platform admin's sign-in or a
@@ -1082,8 +1089,9 @@ not repositories
 No org-readable rule, `visibility=public` or `org_admin` opens it to a read. A token
 whose claim does not cover the namespace is refused in the words a name that does not
 exist gets, so the refusal does not reveal whether the namespace exists; one whose claim
-covers it gets the generic "cannot access" message, and an org admin's own token of the
-org that message and how to grant itself a role there
+covers it, and a sign-in of a person who holds a grant there, gets the generic "cannot
+access" message, and an org admin's own token of the org that message and how to grant
+itself a role there
 ([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
 classification cannot be read, access is denied.
 
@@ -1156,8 +1164,8 @@ classification cannot be read, access is denied.
   `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release`. An invitation link
   to an address no account holds still stands on its maker's own admin grant there, so an
   org admin grants itself admin before it makes one. Reading still takes a grant: an org
-  admin gives itself one with `grants.create`, then reads from a token that names the
-  namespace, such as a new sign-in. Its refusal of a read names that way in
+  admin gives itself one with `grants.create`, and its sign-in reaches the namespace from
+  then on. Its refusal of a read names that way in
   ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 - `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release` answer anyone else
   `NAMESPACE_NOT_FOUND` on a restricted namespace the restricted gate refuses them at admin
@@ -1264,9 +1272,10 @@ admitted the caller on its namespace
   store answered (by a check of its arguments too), keeps no arguments in the ledger, so
   while one sits in the window such a leaf is unknown for every key where that call could
   change its verdict (a `formerly` with no matching call, a count it could carry past the
-  bound, any `not_since`), and an enforcing rule refuses with `errors: ["protected history
-  unavailable"]`; `success: true` leaves refused calls out ([the request ledger of
-  labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
+  bound, any `not_since`), and an enforcing rule refuses with
+  `errors: ["protected history unavailable"]`; `success: true` leaves refused calls out
+  ([the request ledger of labelled
+  rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
 
 Leaves are `formerly`, `count_within`, `not_since` and `breadth_within` (how many distinct
 memory keys the verified subject was shown in the window, as a `value` or a `fraction` of

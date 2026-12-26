@@ -808,6 +808,28 @@ ROW_TOKENS_PAST_RESTORE = (
     "SELECT setval('loom.lease_tokens', GREATEST(last_value, "
     "(extract(epoch FROM clock_timestamp()) * 1000000)::bigint)) FROM loom.lease_tokens"
 )
+# Released rows (`insert_released`): no holder and an expiry already past, so a take reads
+# one (`ROW_STATE`) and replaces it (`ROW_TAKEOVER`) with no live holder to wait out.
+ROW_INSERT_RELEASED = """
+INSERT INTO loom.leases (name, holder, nonce, token, acquired_at, renewed_at, ttl_s)
+SELECT name, '', nonce, nextval('loom.lease_tokens'), now(), now() - interval '1 second', 0
+FROM unnest($1::text[], $2::uuid[]) AS released(name, nonce)
+ON CONFLICT (name) DO NOTHING
+"""
+ROW_DELETE_PREFIX = "DELETE FROM loom.leases WHERE starts_with(name, $1)"
+
+
+async def insert_released(conn: Any, names: Sequence[str]) -> None:
+    """Insert a released row for each of `names` in the caller's transaction `conn`; a name
+    that already has a row keeps it (Postgres mode)."""
+    _storable(names)
+    await conn.execute(ROW_INSERT_RELEASED, list(names), [uuid.uuid4() for _ in names])
+
+
+async def delete_rows(conn: Any, prefix: str) -> None:
+    """Delete every lease row whose name starts with `prefix`, live or not, in the caller's
+    transaction `conn` (Postgres mode)."""
+    await conn.execute(ROW_DELETE_PREFIX, prefix)
 
 
 class RowLease(Lease):

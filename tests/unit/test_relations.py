@@ -33,7 +33,9 @@ SEED = index([])
 def _check(
     rel: RelationDef, others: relations.RelationIndex = SEED, *, most: int | None = 16
 ) -> Refusal | None:
-    return check_definition(rel, others, attributes_max=most)
+    return check_definition(
+        rel, relations.spelled_by(others.relations.values()), attributes_max=most
+    )
 
 
 @pytest.mark.parametrize(
@@ -144,6 +146,24 @@ def test_an_alias_another_relation_spells_is_refused_naming_it() -> None:
     assert _check(RelationDef("fixed_by", inverse="fixes_up")) == Refusal(
         "relation_alias_conflict", "name", "fixed_by", "fixes"
     )
+
+
+def test_a_clash_names_the_first_own_spelling_then_its_first_holder_by_name() -> None:
+    others = index(
+        [
+            RelationDef("z_rel", inverse="z_rel_by", aliases=("alpha",)),
+            RelationDef("b_rel", inverse="b_rel_by", aliases=("beta",)),
+            RelationDef("a_rel", inverse="a_rel_by", aliases=("beta",)),
+        ]
+    )
+    # alpha comes first among the new relation's spellings, whoever holds beta
+    both = RelationDef("new_rel", inverse="new_rel_by", aliases=("alpha", "beta"))
+    assert _check(both, others) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "alpha", "z_rel"
+    )
+    # of the relations that spell beta, a_rel comes first by name
+    beta = RelationDef("new_rel", inverse="new_rel_by", aliases=("beta",))
+    assert _check(beta, others) == Refusal("relation_alias_conflict", "aliases[0]", "beta", "a_rel")
 
 
 def test_an_override_of_a_seed_relation_does_not_conflict_with_the_seed_entry() -> None:

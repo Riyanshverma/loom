@@ -16,16 +16,20 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import alias_rows, scim
+from server.auth import alias_rows, machines, scim
 from server.core import governance_journal
 from server.core import governance_journal_store as journal_store
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
+    LoomServerError,
     OverloadedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.erasure.app import speaker_entries
+from server.knowledge.api import ops_sources
 from server.knowledge.api.models_sources import (
     KnowledgeSourceMailboxAttestation,
     KnowledgeSourceWorkerAssignInput,
@@ -45,6 +49,7 @@ from server.knowledge.domain.mail_guard import (
 from server.knowledge.domain.org_identity import address_hash
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import person_addresses
+from server.operations.base import Operation
 from server.settings import settings
 from tests.unit.card_world import NS, ORG, CardWorld, update
 from tests.unit.card_world import world as world  # the fixture
@@ -72,6 +77,14 @@ def _facts(*addresses: str) -> Facts:
 
 
 NO_PERSON = Facts()
+# The detail of the mail fleet gate: every caller asks before it writes, so it says so.
+_FLEET_BEHIND = {"retry_after_s": 30, "reason": "rollout_incomplete", "retryable": True}
+
+
+def _answer(e: LoomServerError, op: Operation) -> dict[str, Any]:
+    """The body HTTP answers when `op`'s handler raises `e`."""
+    status = e.status_code
+    return classified(handler_failure_detail(e.to_detail(), status, op.idempotent), status)
 
 
 def _decide(
@@ -356,10 +369,19 @@ def test_mail_fields_of_another_form_are_unreadable(fields: dict[str, Any]) -> N
 
 def test_a_mail_column_a_later_build_wrote_answers_a_retry() -> None:
     """Fails when a call reads a mail column it cannot parse as no mail source, or answers
-    a refusal a client does not retry while the later build rolls out."""
+    a refusal a client does not retry while the later build rolls out: the update, which
+    is not idempotent, as a call that may have written (`retryable: false`)."""
     with pytest.raises(OverloadedError) as e:
         mail_guard.stored_config(json.dumps({"shape": "later_shape"}))
-    assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert e.value.extra == {
+        "retry_after_s": 30,
+        "reason": "rollout_incomplete",
+        "retryable": True,
+    }
+    body = _answer(e.value, ops_sources.knowledge_source_update)
+    assert (body["code"], body["reason"]) == ("OVERLOADED", "rollout_incomplete")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+    assert body["next_step"] == "Retry after 30 seconds."
 
 
 # ---- the person stores ----
@@ -648,20 +670,35 @@ def test_no_journal_record_of_a_mail_act_keeps_an_admins_subject_in_clear() -> N
 async def test_assign_waits_for_every_process_to_read_mail_sources(
     registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when the assignment, which is not idempotent, answers the mail fleet gate as a
+    call that may have written (`retryable: false`), or when the refused call reads a
+    person store, takes the sources lease or writes anything. The body is built as HTTP
+    builds it."""
     asked = _person_facts(monkeypatch)
     registry.fleet_behind = {rules.MAIL_SOURCES_MIGRATION}
-    for call, body in (
-        (assigned.handle_knowledge_source_worker_assign, _mail_body()),
+    for call, sent, op in (
+        (
+            assigned.handle_knowledge_source_worker_assign,
+            _mail_body(),
+            ops_sources.knowledge_source_worker_assign,
+        ),
         (
             assigned.handle_knowledge_source_worker_assign_preview,
             KnowledgeSourceWorkerAssignPreviewInput(**_mail_body().model_dump(exclude_unset=True)),
+            ops_sources.knowledge_source_worker_assign_preview,
         ),
     ):
         with _caller(person=False), pytest.raises(OverloadedError) as e:
-            await call(body)  # type: ignore[operator]
-        assert e.value.extra["reason"] == "rollout_incomplete"
-        assert e.value.extra["retry_after_s"] == 30
+            await call(sent)  # type: ignore[operator]
+        assert e.value.extra == _FLEET_BEHIND
+        assert e.value.message == machines.ROLLOUT_INCOMPLETE
+        body = _answer(e.value, op)
+        assert (body["code"], body["reason"]) == ("OVERLOADED", "rollout_incomplete")
+        assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+        assert body["next_step"] == "Retry after 30 seconds."
+    assert not ops_sources.knowledge_source_worker_assign.idempotent
     assert registry.written == [] and writes.order == [] and asked == []
+    assert registry.leases == []
 
 
 def _unread(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -672,9 +709,20 @@ def _unread(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _store_unread(e: pytest.ExceptionInfo[OverloadedError]) -> None:
-    """A retryable 503 that sends nobody to an attestation, which could not help."""
-    assert e.value.extra == {"retry_after_s": 5, "reason": "person_stores_unread"}
+    """A retryable 503 that sends nobody to an attestation, which could not help. Fails
+    when the assignment or the update, neither idempotent, answers it as a call that may
+    have written (`retryable: false`)."""
+    assert e.value.extra == {
+        "retry_after_s": 5,
+        "reason": "person_stores_unread",
+        "retryable": True,
+    }
     assert "attest" not in str(e.value)
+    for op in (ops_sources.knowledge_source_worker_assign, ops_sources.knowledge_source_update):
+        body = _answer(e.value, op)
+        assert not op.idempotent
+        assert (body["code"], body["reason"]) == ("OVERLOADED", "person_stores_unread")
+        assert (body["retryable"], body["retry_after_s"]) == (True, 5)
 
 
 async def test_assign_and_its_preview_answer_a_retry_when_a_person_store_is_unread(
@@ -752,8 +800,6 @@ def mail_world(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> CardWorld:
     async def insert(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
         w.order.append("card")
         await real_insert(table, rows, **kw)
-
-    from server.auth import machines
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(source_ops, "sync_detail", sync_detail)
@@ -901,15 +947,33 @@ async def test_mail_fields_and_a_description_are_one_card_row(mail_world: CardWo
 
 @pytest.mark.source_controls
 @pytest.mark.parametrize("sent", [{"mailboxes": [A]}, {"mailbox_attestations": [_attest(A)]}])
+@pytest.mark.parametrize(
+    "cards_behind", [False, True], ids=["behind the mail migration", "behind every migration"]
+)
 async def test_update_waits_for_every_process_to_read_mail_sources(
-    mail_world: CardWorld, sent: dict[str, Any]
+    mail_world: CardWorld, sent: dict[str, Any], cards_behind: bool
 ) -> None:
+    """Fails when the update, which is not idempotent, answers the mail fleet gate as a call
+    that may have written (`retryable: false`), when a fleet behind the card table's
+    migration too, or unread, gets the card gate's refusal, which names no `retryable`, or
+    when the refused call takes the sources lease, or writes a card row or a journal record.
+    The body is built as HTTP builds it."""
+    w: Any = mail_world
     _store_mail(mail_world, _config(A))
-    mail_world.behind.add(rules.MAIL_SOURCES_MIGRATION)  # type: ignore[attr-defined]
+    if cards_behind:
+        mail_world.fleet_ready = False
+    else:
+        w.behind.add(rules.MAIL_SOURCES_MIGRATION)
     with _person_admin(), pytest.raises(OverloadedError) as e:
         await catalog_admin.update_card(mail_world.sources["team-chat"], update(**sent))
-    assert e.value.extra["reason"] == "rollout_incomplete"
-    assert mail_world.written() == []
+    assert e.value.extra == _FLEET_BEHIND
+    assert e.value.message == machines.ROLLOUT_INCOMPLETE
+    op = ops_sources.knowledge_source_update
+    body = _answer(e.value, op)
+    assert (op.idempotent, body["code"]) == (False, "OVERLOADED")
+    assert (body["reason"], body["next_step"]) == ("rollout_incomplete", "Retry after 30 seconds.")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+    assert mail_world.written() == [] and w.order == [] and mail_world.leases == []
 
 
 @pytest.mark.source_controls
@@ -921,6 +985,22 @@ async def test_update_takes_an_attestation_only_from_a_person(mail_world: CardWo
         )
     assert e.value.extra["refused_action"] == "mailbox_attestation"
     assert mail_world.written() == [] and mail_world.order == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.source_controls
+async def test_update_of_a_card_a_later_build_wrote_answers_a_retry_and_writes_nothing(
+    mail_world: CardWorld,
+) -> None:
+    """Fails when the update writes a card row or a journal record before it reads the
+    stored mail column: its refusal says the call stored nothing (`retryable`)."""
+    w: Any = mail_world
+    mail_world.store(NS, "team-chat", "s_1", mail=json.dumps({"shape": "later_shape"}))
+    with pytest.raises(OverloadedError) as e:
+        await catalog_admin.update_card(mail_world.sources["team-chat"], update(mailboxes=[A]))
+    body = _answer(e.value, ops_sources.knowledge_source_update)
+    assert (body["reason"], body["retryable"]) == ("rollout_incomplete", True)
+    assert (body["retry_after_s"], body["next_step"]) == (30, "Retry after 30 seconds.")
+    assert mail_world.written() == [] and w.order == []
 
 
 @pytest.mark.source_controls

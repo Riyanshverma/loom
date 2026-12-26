@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 import pytest
 
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
 from tests.unit.schema_ddl import ddl, tables
 from tests.unit.sql_strings import Literal, literals
@@ -29,26 +30,43 @@ _MUTATION_RE = re.compile(
 )
 
 
-def mutations(path: Path, text: str) -> Counter[tuple[str, str, str]]:
-    """(path, table, operation) of each ALTER mutation string in the module
-    (`_MUTATION_RE`), docstrings and comments left out. A field holding the whole name
-    counts once for each `loom` table it may hold (`_field_tables`: a string constant, or a
-    loop over such constants); one the scan cannot read, such as a parameter, is left
-    out."""
+def _mutation_sites(text: str) -> Iterator[tuple[Literal, str, tuple[str, ...] | None]]:
+    """Each ALTER mutation string in the module (`_MUTATION_RE`), docstrings and comments
+    left out, with its operation and the tables it names: a field holding the whole name
+    names each `loom` table it may hold (`_field_tables`: a string constant, or a loop over
+    such constants). None when the scan cannot read the field, such as a parameter."""
     if "ALTER" not in text:
-        return Counter()  # every match spells the word out
+        return  # every match spells the word out
     tree = ast.parse(text)
     bindings = _bindings(tree)
-    found: Counter[tuple[str, str, str]] = Counter()
     for literal in literals(tree):
         for match in _MUTATION_RE.finditer(literal.text):
             if match["table"]:
-                tables: tuple[str, ...] | None = (match["table"],)
-            else:
-                local = _local(literal.scope) if literal.scope else None
-                tables = _field_tables(bindings, local, literal, match, "")
-            found.update((path.as_posix(), t, match["operation"]) for t in tables or ())
-    return found
+                yield literal, match["operation"], (match["table"],)
+                continue
+            local = _local(literal.scope) if literal.scope else None
+            yield literal, match["operation"], _field_tables(bindings, local, literal, match, "")
+
+
+def mutations(path: Path, text: str) -> Counter[tuple[str, str, str]]:
+    """(path, table, operation) of each ALTER mutation of the module, once for each table
+    it names (`_mutation_sites`); one whose table the scan cannot read is in
+    `unread_mutations` instead."""
+    return Counter(
+        (path.as_posix(), table, operation)
+        for _literal, operation, tables in _mutation_sites(text)
+        for table in tables or ()
+    )
+
+
+def unread_mutations(path: Path, text: str) -> Counter[tuple[str, str, str]]:
+    """(path, function, operation) of each ALTER mutation of the module whose table the
+    scan cannot read (`_mutation_sites`)."""
+    return Counter(
+        (path.as_posix(), literal.function, operation)
+        for literal, operation, tables in _mutation_sites(text)
+        if tables is None
+    )
 
 
 # Every statically visible ALTER UPDATE/DELETE/DROP PARTITION in server/*.py must be
@@ -85,7 +103,7 @@ _EXPECTED_MUTATIONS = Counter(
         # ClickHouse-only: conversation.compact's tombstone_messages. Under the Postgres
         # authority a tombstone is a head, and a save or an unsave of an embedding row a
         # version row (mark_message_saved and unsave_message name their table through a
-        # variable, which this inventory cannot read).
+        # parameter: `_UNREAD_MUTATIONS`).
         ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,
         # ClickHouse-only: conversation.undo_import tombstones one page of an import batch per
         # call (<=10 threads, keys in one bound parameter) and waits, so the next page's read
@@ -207,8 +225,13 @@ _EXPECTED_MUTATIONS = Counter(
         # ClickHouse stops searching the graph of a part that holds a deleted row. The
         # drop is done when the statement returns; nothing waits on system.mutations.
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
-        # The same for the memory index table.
+        # The same for the memory index table and the memory chunk index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "memory_chunk_vectors",
+            "DROP PARTITION",
+        ): 1,
         # And for the staging table of each, which a build fills before it moves the
         # parts in, dropped first.
         (
@@ -219,6 +242,17 @@ _EXPECTED_MUTATIONS = Counter(
         (
             "server/erasure/store/steps_index_vectors.py",
             "memory_vectors_staging",
+            "DROP PARTITION",
+        ): 1,
+        # And for each class graph table and its staging table.
+        **{
+            ("server/erasure/store/steps_index_vectors.py", table, "DROP PARTITION"): 1
+            for cls in ("code", "conversations", "entities", "tracker", "other")
+            for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
+        },
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "memory_chunk_vectors_staging",
             "DROP PARTITION",
         ): 1,
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
@@ -289,6 +323,33 @@ _EXPECTED_LIGHTWEIGHT_UPDATES = Counter(
 )
 _LIGHTWEIGHT_UPDATE_HELPER = "server/erasure/store/retention_restamp.py"
 _LIGHTWEIGHT_UPDATE_CALLERS = {"server/erasure/workers/retention_restamp.py"}
+
+
+# Every ALTER mutation under server/ whose table the scan cannot read (`unread_mutations`),
+# by module, function and operation, with the tables it reaches and why. The inventory
+# above does not see these, so a new statement to one of their tables goes here too.
+_UNREAD_MUTATIONS = Counter(
+    {
+        # A KeeperMap key drop, never a part: the org deletion's KeeperMap tables and a
+        # run's claims (`loom.agent_run_claims`), the table each caller passes.
+        ("server/erasure/store/mutations.py", "run_keeper_delete", "DELETE"): 1,
+        # ClickHouse-only: a save and an unsave of a turn, on the table its caller passes,
+        # one of `SAVED_MESSAGE_TABLES` (`loom.conversations`,
+        # `loom.conversation_embeddings`), which the function checks.
+        ("server/knowledge/store/conversations.py", "mark_message_saved", "UPDATE"): 1,
+        ("server/knowledge/store/conversations.py", "unsave_message", "UPDATE"): 1,
+        # A memory expiry's tombstone of the embedding rows no protected memory shares,
+        # `loom.memory_embeddings`, which its one caller passes.
+        ("server/memory/store/lifecycle.py", "_tombstone_where", "UPDATE"): 1,
+        # memory.redact's caches that quoted the key (`loom.llm_response_cache`,
+        # `loom.memory_ask_precedents`) and a deleted procedure's run ledger
+        # (`loom.procedure_runs`), each the table its caller passes.
+        ("server/memory/store/redaction.py", "delete_by_key", "DELETE"): 1,
+        # A corpus-statistics rebuild's aggregate table of one namespace (`_REBUILD_SQL`,
+        # `spelling_rollup_sql.TABLE`), emptied before it is written again.
+        ("server/memory/store/term_freq.py", "_delete", "DELETE"): 1,
+    }
+)
 
 
 def lightweight_updates(path: Path, text: str) -> Counter[tuple[str, str]]:
@@ -364,6 +425,16 @@ def test_clickhouse_mutation_inventory_is_classified() -> None:
     assert observed == _EXPECTED_MUTATIONS
 
 
+def test_every_mutation_names_its_table_or_is_listed() -> None:
+    """Fails on an ALTER mutation under server/ whose table the scan cannot read and that
+    `_UNREAD_MUTATIONS` does not list, or on a listed one the scan now reads or that is
+    gone: the inventory above passes such a mutation unseen."""
+    unread: Counter[tuple[str, str, str]] = Counter()
+    for path in Path("server").rglob("*.py"):
+        unread += unread_mutations(path, path.read_text())
+    assert unread == _UNREAD_MUTATIONS
+
+
 def test_the_mutation_scan_reads_a_split_statement_and_a_configured_database() -> None:
     """Fails when an ALTER mutation goes unseen because its string is split over lines or
     names its database through a replacement field, or when a docstring is counted."""
@@ -381,17 +452,22 @@ def test_the_mutation_scan_reads_a_split_statement_and_a_configured_database() -
     assert not mutations(Path("c.py"), documented)
 
 
-def test_the_mutation_scan_reads_a_field_that_holds_the_whole_table_name() -> None:
+def test_the_mutation_scan_reads_a_field_that_holds_the_whole_table_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when an ALTER mutation of a replacement field holding a whole `loom.<table>`
     name goes unseen (a module constant, a server module's constant, a loop over constants),
-    or when one the scan cannot read is counted: a parameter, a `{NAME}` of a plain string
-    that a later `.format` may fill, a constant that names no `loom` table."""
+    or when one the scan cannot read is counted as a table, not as unread: a parameter, a
+    `{NAME}` of a plain string that a later `.format` may fill, a constant that names no
+    `loom` table."""
+    (tmp_path / "server").mkdir()
+    (tmp_path / "server" / "locks.py").write_text('LOCK_TABLE: Final = "loom.locks"\n')
     module = (
-        "from server.core import leases\n"
+        "from server import locks\n"
         'TABLE = "loom.t"\n'
         'OTHER = "system.t"\n'
         'PRUNE = f"ALTER TABLE {TABLE} DELETE WHERE id IN {{ids:Array(UUID)}}"\n'
-        'RELEASE = f"ALTER TABLE {leases.LOCK_TABLE} DELETE WHERE name = {{name:String}}"\n'
+        'RELEASE = f"ALTER TABLE {locks.LOCK_TABLE} DELETE WHERE name = {{name:String}}"\n'
         'LATER = "ALTER TABLE {TABLE} DELETE WHERE 1"\n'
         'ELSEWHERE = f"ALTER TABLE {OTHER} DELETE WHERE 1"\n'
         "def walk(ch):\n"
@@ -400,14 +476,22 @@ def test_the_mutation_scan_reads_a_field_that_holds_the_whole_table_name() -> No
         "def helper(ch, table):\n"
         '    ch.execute(f"ALTER TABLE {table} UPDATE x = 1 WHERE 1")\n'
     )
-    assert mutations(Path("a.py"), module) == Counter(
+    monkeypatch.chdir(tmp_path)
+    _server_bindings.cache_clear()
+    try:
+        found = mutations(Path("a.py"), module)
+        unread = unread_mutations(Path("a.py"), module)
+    finally:
+        _server_bindings.cache_clear()  # its entries are the files under tmp_path
+    assert found == Counter(
         {
             ("a.py", "t", "DELETE"): 1,
-            ("a.py", "_migration_lock", "DELETE"): 1,
+            ("a.py", "locks", "DELETE"): 1,
             ("a.py", "a", "UPDATE"): 1,
             ("a.py", "b", "UPDATE"): 1,
         }
     )
+    assert unread == Counter({("a.py", "", "DELETE"): 2, ("a.py", "helper", "UPDATE"): 1})
 
 
 _LIGHTWEIGHT_DELETE_RE = re.compile(r"\bDELETE\s+FROM\b\s*")
@@ -1085,6 +1169,19 @@ _UNREAD_HELPER_CALLS = Counter(
             "delete_memory_vector_build_row",
             "delete_index_build_row",
         ): 1,
+        # A vector class's state table, an attribute of its index spec
+        # (`classes.CLASS_INDEXES`): `loom.<class>_vector_state`.
+        ("server/erasure/app/saga_steps.py", "_drop_and_rebuild", "delete_index_build_row"): 1,
+        (
+            "server/erasure/app/saga_steps.py",
+            "delete_class_vector_build_row",
+            "delete_index_build_row",
+        ): 1,
+        (
+            "server/erasure/app/saga_steps.py",
+            "delete_memory_chunk_vector_build_row",
+            "delete_index_build_row",
+        ): 1,
         # Each table of the tuple its caller passes: the alias, facet, derivation and
         # audit tables.
         ("server/erasure/store/steps_item_links.py", "delete_whole_keys", "delete_counted"): 1,
@@ -1591,8 +1688,15 @@ def test_governance_adds_no_in_place_path() -> None:
                     for table in (
                         "chunk_vectors",
                         "memory_vectors",
+                        "memory_chunk_vectors",
                         "chunk_vectors_staging",
                         "memory_vectors_staging",
+                        *(
+                            name.removeprefix("loom.")
+                            for spec in CLASS_INDEXES.values()
+                            for name in (spec.index_table, spec.staging_table)
+                        ),
+                        "memory_chunk_vectors_staging",
                     )
                 ),
                 1,

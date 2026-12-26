@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -75,9 +76,10 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         # `loom reconcile` after a restore
         "request_restore_reset": {"server/knowledge/app/restore_reconcile.py"},
     },
-    # the index build, which alone says what an index is, and the switch of a method,
-    # which queues its build before the method row; core's state module sends the
-    # document index's to Postgres under its authority
+    # the index build, which alone says what an index is and writes the check of a move
+    # to a scan or to clusters (`build.rewrite`), and the switch of a method, which queues
+    # its build before the method row; core's state module sends the document index's to
+    # Postgres under its authority
     vi.BUILD: {
         "write_build": {
             "server/core/vectors/index/build.py",
@@ -209,6 +211,134 @@ def test_the_indexed_namespaces_are_those_whose_method_row_says_hnsw() -> None:
     ]
     assert vi.indexed_namespaces(rows) == frozenset({"a"})
     assert vi.indexed_namespaces([]) == frozenset()
+
+
+def _move_row(ns: str, value: str, target: str, serving: str, **detail: Any) -> dict[str, Any]:
+    """A move's `build` row as ClickHouse's state read returns it, its detail as text."""
+    held = {"method": target, vi.SERVING: serving, **detail}
+    return {"namespace": ns, "slot": vi.BUILD, "value": value, "detail": json.dumps(held)}
+
+
+def test_a_move_that_keeps_its_graph_serving_keeps_its_namespace_indexed() -> None:
+    """Writers copy rows into the graph a move to a scan or to clusters keeps serving
+    until its check passes, as into a graph a build keeps serving; a move whose
+    searches scan meanwhile takes none."""
+    graph = {vi.GRAPH: {"rows": 10}}
+    rows = [
+        {"namespace": "kept", "slot": "method", "value": "exact"},
+        _move_row("kept", vi.QUEUED, "exact", vi.HNSW, **graph),
+        {"namespace": "scanned", "slot": "method", "value": "ivf"},
+        _move_row("scanned", vi.QUEUED, "ivf", vi.BRUTE_FORCE),
+        {"namespace": "passed", "slot": "method", "value": "ivf"},
+        _move_row("passed", vi.READY, "ivf", "ivf", **graph),
+    ]
+    assert vi.indexed_namespaces(rows) == frozenset({"kept"})
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_move_is_read_from_its_build_row_alone(store: str) -> None:
+    """A `build` row names a move while it holds the method it moves from, or once its
+    check passed, by the detail ClickHouse's read returns or the columns Postgres's
+    selects; a failed move whose partitions were dropped says so. A graph build's row,
+    an `ivf` build's and another slot's are none."""
+
+    def row(value: str, detail: dict[str, Any], slot: str = vi.BUILD) -> dict[str, Any]:
+        out: dict[str, Any] = {"namespace": "a", "slot": slot, "value": value}
+        if store == "postgres":
+            return out | {
+                "target": detail.get("method"),
+                "serving": detail.get(vi.SERVING),
+                "dropped": vi.DROPPED_AT in detail,
+            }
+        return out | {"detail": json.dumps(detail)}
+
+    moving = {"method": "codes_first", vi.SERVING: vi.HNSW}
+    assert vi.row_move(row(vi.QUEUED, moving)) == vi.Move("codes_first", vi.HNSW)
+    assert vi.row_move(row(vi.FAILED, moving)) == vi.Move("codes_first", vi.HNSW)
+    passed = {"method": "codes_first", vi.SERVING: "codes_first"}
+    assert vi.row_move(row(vi.READY, passed)) == vi.Move("codes_first", "codes_first")
+    assert vi.row_move(row(vi.QUEUED, passed)) is None  # a failed build set again
+    assert vi.row_move(row(vi.BUILDING, moving)) is None
+    assert vi.row_move(row(vi.QUEUED, {"method": vi.HNSW, vi.SERVING: "exact"})) is None
+    assert vi.row_move(row(vi.READY, {"method": vi.IVF, "generation": 3})) is None
+    assert vi.row_move(row(vi.QUEUED, moving, slot=vi.METHOD)) is None
+    assert not vi.move_dropped(row(vi.FAILED, moving))
+    assert vi.move_dropped(row(vi.FAILED, {**moving, vi.DROPPED_AT: "2031-03-04 06:00:00.000"}))
+
+
+def test_a_move_leaves_its_partitions_to_the_build_until_it_dropped_them() -> None:
+    """An erasure's raced write leaves its index rows to the build's drop while one is to
+    come: of a method turned off and not yet `off`, of any move until a failed one's
+    partitions were dropped, and of an `ivf` namespace only while its row is the move's.
+    A namespace whose method is `hnsw`, or with no `method` row, has none to come."""
+
+    def to_come(method: str | None, build: dict[str, Any] | None) -> bool:
+        rows: list[dict[str, Any]] = []
+        if method is not None:
+            rows.append({"namespace": "a", "slot": vi.METHOD, "value": method})
+        if build is not None:
+            rows.append({**build, "namespace": "a"})
+        rows.append({"namespace": "b", "slot": vi.METHOD, "value": "exact"})
+        return vi.drop_to_come(rows, "a")
+
+    built = {"slot": vi.BUILD, "detail": "{}"}
+    assert to_come("exact", None) and to_come("exact", {**built, "value": vi.READY})
+    assert not to_come("exact", {**built, "value": vi.OFF})
+    assert not to_come(vi.HNSW, {**built, "value": vi.READY}) and not to_come(None, None)
+    assert not to_come(vi.IVF, None) and not to_come(vi.IVF, {**built, "value": vi.READY})
+    assert to_come(vi.IVF, _move_row("a", vi.QUEUED, "ivf", vi.HNSW))
+    assert to_come(vi.IVF, _move_row("a", vi.READY, "ivf", "ivf"))
+    assert to_come("codes_first", _move_row("a", vi.FAILED, "codes_first", vi.BRUTE_FORCE))
+    dropped = {vi.DROPPED_AT: "2031-03-04 06:00:00.000"}
+    assert not to_come("codes_first", _move_row("a", vi.FAILED, "codes_first", "x", **dropped))
+    assert not to_come(vi.IVF, _move_row("a", vi.FAILED, "ivf", vi.BRUTE_FORCE, **dropped))
+
+
+def test_a_move_keeps_a_graph_a_search_may_read_with_when_it_was_vouched_for() -> None:
+    """What a move keeps of the graph it moves from: of a fresh ready row, its figures,
+    warm-ups and its write time as the store stamps one; of a graph a build or a move
+    keeps serving, that graph's figures with its stamp and start. Nothing of a graph of
+    an older reset, with an erasure's drop to come, or vouched for over ten minutes
+    ago."""
+    written = datetime(2031, 3, 4, 6, 0, 0, 123456)
+    ready = {"reset": 2, "model": "m", "width": 4, "rows": 9, "estimate": 5, vi.WARM: {"r": "t"}}
+    row = {"org": "o", "namespace": "a", "method": vi.HNSW, "reset": 2, "build": vi.READY}
+    row |= {"build_detail": json.dumps(ready), "build_age_ms": 30_000}
+    row["build_written_at"] = written
+    kept = vi.kept_graph(vi.index_state(row))
+    assert kept == {
+        "reset": 2,
+        "model": "m",
+        "width": 4,
+        vi.GRAPH: {"rows": 9, "estimate": 5},
+        vi.WARM: {"r": "t"},
+        vi.GRAPH_VERIFIED_AT: "2031-03-04 06:00:00.123",
+    }
+    assert vi.kept_graph(vi.index_state({**row, "reset": 3})) == {}
+    assert vi.kept_graph(vi.index_state({**row, "reset_pending": 1})) == {}
+    stale = {**row, "build_age_ms": (vi.STAMP_FRESH_SECONDS + 1) * 1000}
+    assert vi.kept_graph(vi.index_state(stale)) == {}
+
+    stamp = "2031-03-04 05:59:00.000"
+    serving = {"method": "exact", vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 7}, "reset": 2}
+    serving |= {vi.GRAPH_VERIFIED_AT: stamp, vi.STARTED_AT: "2031-03-04 05:00:00.000"}
+    moved = {**row, "build": vi.QUEUED, "build_detail": json.dumps(serving)}
+    moved |= {"graph_verified_at_age_ms": 60_000}
+    assert vi.kept_graph(vi.index_state(moved)) == {
+        "reset": 2,
+        vi.GRAPH: {"rows": 7},
+        vi.GRAPH_VERIFIED_AT: stamp,
+        vi.STARTED_AT: "2031-03-04 05:00:00.000",
+    }
+    old = {**moved, "graph_verified_at_age_ms": (vi.STAMP_FRESH_SECONDS + 1) * 1000}
+    assert vi.kept_graph(vi.index_state(old)) == {}
+
+
+def test_a_time_is_written_as_the_state_store_stamps_one() -> None:
+    assert vi.stamp_text(datetime(2031, 3, 4, 6, 0, 0, 9000)) == "2031-03-04 06:00:00.009"
+    aware = datetime(2031, 3, 4, 7, 0, 0, tzinfo=timezone(timedelta(hours=1)))
+    assert vi.stamp_text(aware) == "2031-03-04 06:00:00.000"
+    assert vi.stamp_ms(vi.stamp_text(datetime(2031, 3, 4, 6, 0, 0, 9000))) is not None
 
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -622,6 +752,28 @@ def test_a_graph_a_build_keeps_serving_is_read_and_counted_in_place_of_its_own(
 
 
 @needs_clickhouse
+def test_a_graph_a_move_keeps_serving_is_read_and_counted(tmp_path: Path) -> None:
+    """A move away from a graph keeps it serving until its check passes: the state read
+    names the move and flags the graph, and the set op's sums count it though the
+    `method` row no longer says `hnsw`. A move whose check passed counts nothing: the
+    build drops the graph once no search reads it."""
+    ch = _Local(tmp_path)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    held = {"method": "exact", vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+    ch.run(_METHOD_ROW, org="o", ns="moving", value="exact", at=0)
+    ch.run(_GRAPH_ROW, org="o", ns="moving", value=vi.QUEUED, detail=json.dumps(held))
+    passed = {"method": "ivf", vi.SERVING: "ivf", vi.GRAPH: graph}
+    ch.run(_METHOD_ROW, org="o", ns="moved", value="ivf", at=0)
+    ch.run(_GRAPH_ROW, org="o", ns="moved", value=vi.READY, detail=json.dumps(passed))
+
+    values = index_state.SlotValues.of_rows(ch.run(S.state, org="o"))
+    assert values.serving_graphs == {("moving", vi.BUILD)}
+    assert values.moves == {("moving", vi.BUILD): vi.Move("exact", vi.HNSW)}
+    (bytes_held,) = ch.run(S.graph_bytes_held, org="o", ns="moving")
+    assert (int(bytes_held["org_bytes"]), int(bytes_held["namespace_bytes"])) == (30, 30)
+
+
+@needs_clickhouse
 def test_the_build_state_holds_when_the_build_row_was_written(tmp_path: Path) -> None:
     ch = _Local(tmp_path)
     ch.run(_METHOD_ROW, org="o", ns="a", value="hnsw", at=0)
@@ -967,11 +1119,12 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abcf", True)
 
 
-def test_only_the_memory_index_reads_the_build_targets() -> None:
+def test_only_the_memory_indexes_read_the_build_targets() -> None:
     """`build_targets` reads each build row's detail, which Postgres's read of an org's
-    state leaves out: only `index_targets` calls it on the org's rows, and only for the
-    memory index, whose state stays in ClickHouse. A document caller would find no
-    target, so no document write would get an index row."""
+    state leaves out: only `index_targets` calls it on the org's rows, of the index's own
+    `build` row, and only for the memory indexes and the class indexes, whose state stays
+    in ClickHouse. A document caller would find no target, so no document write would get
+    an index row."""
     call = re.compile(r"(?<![\w.])(?:\w+\.)*(index_targets|build_targets)\((\w*)")
     calls = {
         (path, m.group(1), m.group(2))
@@ -983,9 +1136,11 @@ def test_only_the_memory_index_reads_the_build_targets() -> None:
     assert calls == {
         ("server/core/vectors/index/state.py", "build_targets", "state"),
         ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
+        ("server/core/vectors/index/class_index.py", "index_targets", "index"),
+        ("server/memory/store/chunk_vector_index.py", "index_targets", "MEMORY_CHUNK_INDEX"),
     }
     index_targets = (ROOT / STORE).read_text().split("async def index_targets(")[1]
-    assert "build_targets(state.rows)" in index_targets.split("\nasync def ")[0]
+    assert "build_targets(state.rows, spec.slot(BUILD))" in index_targets.split("\nasync def ")[0]
 
 
 def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:

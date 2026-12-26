@@ -612,6 +612,7 @@ def test_a_users_census_hands_the_held_originals_to_the_postgres_count(
     monkeypatch.setattr(steps_held, "held_addresses", held_addresses)
     monkeypatch.setattr(census, "pg_residue", pg_residue)
     monkeypatch.setattr(census, "table_residue", nothing)
+    monkeypatch.setattr(census, "_proven_residue", nothing)
     monkeypatch.setattr(authority_copy, "residue", nothing)
 
     asyncio.run(census.residue_census(ORG, "user_id", "ana", spellings=["ana"]))

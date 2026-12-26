@@ -34,15 +34,18 @@ it is:
 Every slow step runs before anything is published, so a job that fails leaves the
 earlier revision serving. Chunks a publish inserted for a document row it never wrote
 (an error, a cancel, a cancelled pass, a crash) are retired by the job's retry, its
-failure or its next run; the document row names the job that wrote it (`ingestion_id`),
-which is how a run tells its own publish, and a job put back to write a transcript's
-turn map holds the revision it published on its own row. A job is taken under a lease,
-so two workers never run it at once (under the Postgres authority its row's own,
-`pg_jobs.JobLease`; otherwise a deployment-wide lease on its id), and re-read under it,
-so a cancel (recorded apart from the job's versions, `ingest_jobs.request_cancel`) or a
-finished run is seen. Under Postgres a run takes only a job Postgres holds: once a
-running job's row is deleted, the run's next read or save of it, or its dataset catalog
-write, finds it gone and stops it, and no worker runs the copy ClickHouse still holds.
+failure or its next run; a run whose job row is gone deletes the chunk version it saved
+as its own clock stamp and sent no document row for, with that version's dataset rows,
+and writes no retirement (`_drop_unsent`). The document row names the job that wrote it
+(`ingestion_id`), which is how a run tells its own publish, and a job put back to write
+a transcript's turn map holds the revision it published on its own row. A job is taken
+under a lease, so two workers never run it at once (under the Postgres authority its
+row's own, `pg_jobs.JobLease`; otherwise a deployment-wide lease on its id), and re-read
+under it, so a cancel (recorded apart from the job's versions,
+`ingest_jobs.request_cancel`) or a finished run is seen. Under Postgres a run takes only
+a job Postgres holds: once a running job's row is deleted, the run's next read or save
+of it, its dataset catalog write, or the read that follows a lease renewal that found no
+row, finds it gone and stops it, and no worker runs the copy ClickHouse still holds.
 A transient failure (an extractor, store or provider outage) whose dependency is
 confirmed down holds the job: back to pending until the hold ends, its attempt given
 back unless the run's call reached the service it failed on, an extraction whose body
@@ -92,9 +95,11 @@ from server.core.errors import (
 from server.core.hashing import sha256_document_text
 from server.core.instances import fleet_at_cached
 from server.core.leases import LeaseLost
+from server.core.logging_config import log_value
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
+from server.core.shielded import shielded
 from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
 from server.knowledge.app import (
     attribution_optout,
@@ -187,6 +192,12 @@ log = logging.getLogger(__name__)
 # (`pg_jobs.take`); every save carries it.
 _RUN_TOKEN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "knowledge_ingest_token", default=None
+)
+# The (address, chunk version) this task's run saved on its job as its own clock stamp
+# and has sent no document row for: the version a run whose job row is gone deletes
+# (`_drop_unsent`).
+_UNSENT: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
+    "knowledge_ingest_unsent", default=None
 )
 
 # The lease a job runs under, and the claim a publish of one source runs under.
@@ -407,6 +418,94 @@ async def _retire_unpublished(job: dict[str, Any]) -> None:
             job["org"], job["namespace"], job["source_uri"], only_version=version
         )
         await datasets_repo.forget(job["org"], job["namespace"], [job["source_uri"]], only=version)
+
+
+async def _save_version(job: dict[str, Any], version: int, over: int) -> dict[str, Any]:
+    """The job saved at the publish stage with the chunk version its run inserts next.
+    A version above one past `over`, the version of the row this run read, is the run's
+    own clock stamp, which another writer's chunks carry only when its clock read the
+    same nanosecond or the row it read is numbered one below: it is noted for this
+    task, and deleted by this run once the job's row is gone. One past `over` is a
+    number another writer that read the same row takes too, so it is not noted: while
+    the job's row is there, a run that stops after it is retired by its retry, its
+    failure or its next run, as any version is."""
+    saved = await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    _UNSENT.set((job["source_uri"], version) if version > over + 1 else None)
+    return saved
+
+
+async def _drop_unsent(job: dict[str, Any]) -> None:
+    """Delete the chunk version this run saved as its own clock stamp and sent no
+    document row for, with the version's dataset rows: the job's row is gone, so
+    nothing retires it later. Deleted, not retired: a retirement is a row of the
+    address, and a deleted job writes none. Raises nothing but a cancel of its task,
+    which leaves both deletes running to their end: the run ends as its job's
+    deletion ended it."""
+    unsent = _UNSENT.get()
+    if unsent is None:
+        return
+    await shielded(_delete_unsent(job, *unsent), name="knowledge.ingest.unsent_version")
+
+
+async def _delete_unsent(job: dict[str, Any], uri: str, version: int) -> None:
+    """`_drop_unsent`'s two deletes, bound by the org and namespace the job was taken by:
+    one's failure is logged and does not skip the other."""
+    from server.knowledge.store import chunks as chunks_repo
+
+    org, ns, job_id = job["org"], job["namespace"], job["ingestion_id"]
+    # The job's row is gone: each warning names the scope and the version beside its id.
+    try:
+        with governance_journal.not_journalled("knowledge.reingest"):
+            await chunks_repo.delete_versions(org, ns, [(uri, version)])
+    except Exception as e:  # noqa: BLE001 — the run ends as a deleted job's whatever this does
+        log.warning(
+            "knowledge_ingest: job %s of %s/%s: the delete of its chunk version %d failed: %s",
+            job_id,
+            log_value(org),
+            log_value(ns),
+            version,
+            error_summary(e),
+        )
+    try:
+        await datasets_repo.forget(org, ns, [uri], only=version)
+    except Exception as e:  # noqa: BLE001 — the run ends as a deleted job's whatever this does
+        log.warning(
+            "knowledge_ingest: job %s of %s/%s: the delete of the dataset rows of its chunk"
+            " version %d failed: %s",
+            job_id,
+            log_value(org),
+            log_value(ns),
+            version,
+            error_summary(e),
+        )
+
+
+async def _gone(job: dict[str, Any]) -> bool:
+    """Whether the job's row is gone, read once after a lost lease: under the
+    Postgres authority a renewal that finds no row loses the lease. Under the
+    ClickHouse authority the read is sequentially consistent, since it decides a
+    delete."""
+    try:
+        with sequential_reads():
+            await _current(job)
+    except JobGone:
+        return True
+    except LeaseLost:
+        return False
+    except Exception as e:  # noqa: BLE001 — a lost lease ends the run whatever this read does
+        log.warning(
+            "knowledge_ingest: job %s: its row was not read after its lease was lost: %s",
+            job["ingestion_id"],
+            error_summary(e),
+        )
+    return False
+
+
+async def _deleted(job: dict[str, Any]) -> None:
+    """End the run of a job whose row is gone: the chunk version it saved as its own
+    clock stamp and sent no document row for is deleted, and the deletion is logged."""
+    await _drop_unsent(job)
+    log.info("knowledge_ingest: job %s was deleted while it ran", job["ingestion_id"])
 
 
 async def _end(
@@ -1342,7 +1441,7 @@ async def _publish(
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
     # Recorded before the insert, so a run that stops after it is retired; the
     # stage goes with it, so the publish stage always names this version.
-    job = await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    job = await _save_version(job, version, documents_repo.version_of(prior))
     await chunk_writes.insert_chunks(rows)
     datasets_read = await _publish_datasets(job, parsed, version, revision, prior, lease)
     # Set while the document row's insert has been sent and has not returned:
@@ -1598,7 +1697,11 @@ async def _insert_document(
     the older versions' chunks retired (`retire_older`); False when the row is committed
     and still owed to ClickHouse (Postgres authority). OlderNotRetired when only the
     retirement failed, the row in; JobFailed when a write of the source committed since
-    `prior` was read, or the source is new and its org at its documents limit."""
+    `prior` was read, or the source is new and its org at its documents limit. The run's
+    note of its unsent chunk version is dropped before the row is sent."""
+    # From here the row may land and decides what its chunks are: the version is no
+    # longer this run's to delete.
+    _UNSENT.set(None)
     try:
         await documents_repo.insert_one(
             row,
@@ -2644,7 +2747,7 @@ async def _rechunk_or_reflag(
         passage=tuple(m.passage for m in marks),
         hidden=tuple(m.hidden for m in marks),
     )
-    await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    await _save_version(job, version, live.version)
     if not await chunk_writes.copy_revision(
         org,
         ns,
@@ -2679,7 +2782,7 @@ async def _recut(
     and inserted, as `_rechunk_or_reflag` answers."""
     rows, recut, digest = await _recut_rows(job, r, version=version, keys=keys)
     # Recorded before the insert, so a run that stops after it is retired.
-    await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    await _save_version(job, version, r.live.version)
     await chunk_writes.insert_chunks(rows)
     return len(rows), True, recut, digest
 
@@ -2796,8 +2899,11 @@ async def take_and_run(job: dict[str, Any], *, lane: Lane = Lane.INGEST) -> str 
     caller's `lane` (a worker never runs the other lane's job, so a lagging replica's row
     sends no media through the ingest queue), it waits behind an earlier open job of its
     source (`_take`), it was deleted while it ran, or the lease was lost (the job
-    is another worker's then, and this run writes nothing more). A job in a mirror runs
-    whole, its lease included, inside the private scope (`private_sync.scope`)."""
+    is another worker's then, or its row is gone). A run whose job row is gone, at a
+    read, a save, its dataset catalog write or the one read after a lost lease, deletes
+    the chunk version it saved as its own clock stamp and sent no document row for
+    (`_drop_unsent`). A job in a mirror runs whole, its lease included, inside the
+    private scope (`private_sync.scope`)."""
     private = is_mirror_name(str(job["namespace"]))
     with private_sync.scope() if private else contextlib.nullcontext():
         return await _take_and_run(job, lane)
@@ -2809,6 +2915,7 @@ async def _take_and_run(job: dict[str, Any], lane: Lane) -> str | None:
         return None
     lease, row = taken
     reset = _RUN_TOKEN.set(None if row is None else lease.token)
+    unsent = _UNSENT.set(None)
     try:
         async with lease.renewed():
             current = row if row is not None else await _read(job)
@@ -2842,12 +2949,17 @@ async def _take_and_run(job: dict[str, Any], lane: Lane) -> str | None:
                 )
             return await run(current, lease)
     except JobGone:
-        log.info("knowledge_ingest: job %s was deleted while it ran", job["ingestion_id"])
+        await _deleted(job)
         return None
     except LeaseLost:
-        log.warning("knowledge_ingest: lost the lease of job %s", job["ingestion_id"])
+        # A renewal that finds no row loses the lease too: the job is read once to tell.
+        if await _gone(job):
+            await _deleted(job)
+        else:
+            log.warning("knowledge_ingest: lost the lease of job %s", job["ingestion_id"])
         return None
     finally:
+        _UNSENT.reset(unsent)
         _RUN_TOKEN.reset(reset)
 
 

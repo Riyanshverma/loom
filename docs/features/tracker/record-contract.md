@@ -277,7 +277,8 @@ incidents numbered in `acme/incidents`, and the escalations, threads and instanc
 `audience` is `widgets`. In a registered source an admin of the namespace sets the
 audience (`tracker.source.set_audience`, or Edit audience in the dashboard); in the
 operator's JSON it is the namespace's `audience` key. A restricted namespace is also
-gated by the restricted-namespace rules: a token that names it and a direct grant.
+gated by the restricted-namespace rules: a direct grant, and a token that names it or
+the person's own sign-in.
 
 Three layouts work:
 

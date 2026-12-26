@@ -47,7 +47,8 @@ from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_fields import FieldError, with_flags
-from loom.cli_output import print_notes, utc_minute
+from loom.cli_output import option, print_notes, printed_command, session_words, utc_minute
+from loom.errors import ValidationError
 
 OPS = {
     "list": "facts.list",
@@ -256,17 +257,56 @@ async def _call(args: argparse.Namespace, base_url: str | None, body: Mapping[st
         return await agent.call(OPS[args.facts_command], body)
 
 
+# What the server's entity-type refusals (`server.memory.app.type_filter`) name as the way
+# to list, add or accept entity types, each said here as the `loom ontology` command, as
+# `loom memory-search` says them (`server.cli.shell`, which runs without this package).
+_LIST_TYPES = 'namespace.list_ontology {kind: "entity_type"}'
+_ADD_TYPES = "namespace.register_ontology"
+_ACCEPT_TYPE = "an admin accepts it"
+
+
+def _type_refusal(args: argparse.Namespace, detail: Mapping[str, Any]) -> str:
+    """The server's text of a type field (`subject_type`, `object_type`, `neighbor_type`,
+    a `node_types` entry) that names no accepted entity type (`entity_type_unknown` or
+    `entity_type_pending`), with the ops it names and a pending type's accept said as
+    `loom ontology` commands; '' for any other refusal. The rest of the text, the accepted
+    types among it, is the server's."""
+    if detail.get("reason") not in ("entity_type_unknown", "entity_type_pending"):
+        return ""
+    session, where = session_words(args), option("--namespace", args.namespace)
+    kind, apply = ["--kind", "entity_type"], [*where, "--apply"]
+    listing = printed_command(["loom", "ontology", "list", *kind], session, where)
+    add = printed_command(["loom", "ontology", "set", "NAME", *kind], session, apply)
+    accept = ["loom", "ontology", "accept", str(detail.get("entity_type") or ""), *kind]
+    said_as = {
+        _LIST_TYPES: f"`{listing}`",
+        _ADD_TYPES: f"`{add}`",
+        _ACCEPT_TYPE: f"{_ACCEPT_TYPE} with `{printed_command(accept, session, apply)}`",
+    }
+    text = _line(detail.get("message") or "")
+    for said, command in said_as.items():
+        text = text.replace(said, command)
+    return text
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom facts list`, `related`, `traverse` or `path`. A field set by a flag and by
-    a token is exit 2 before any request; a request that fails raises, as every command's
-    does."""
+    a token is exit 2 before any request; a type field that names no accepted entity type
+    is exit 1 with the `loom ontology` commands its refusal asks for (`_type_refusal`); any
+    other request that fails raises, as every command's does."""
     command = args.facts_command
     try:
         body = _body(args)
     except FieldError as e:
         print(f"loom facts {command}: {e}", file=sys.stderr)
         return 2
-    answer = asyncio.run(_call(args, base_url, body))
+    try:
+        answer = asyncio.run(_call(args, base_url, body))
+    except ValidationError as e:
+        if not (refused := _type_refusal(args, e.detail)):
+            raise
+        print(f"loom facts {command}: {refused}", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
         return 0

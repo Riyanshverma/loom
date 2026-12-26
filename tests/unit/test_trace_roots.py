@@ -218,8 +218,11 @@ async def _drain(queue: Any, item: Any) -> None:
 async def _generation(_item: Any) -> None:
     from server.observability import genai
 
-    with genai.generation_span(provider="fake", model="judge-model"):
-        pass
+    async def answered() -> None:
+        return None
+
+    with genai.provider_call(provider="fake", model="judge-model") as call:
+        await call.send(answered())
 
 
 async def test_each_retrieval_judgment_is_a_background_root_over_its_generation(
@@ -248,8 +251,8 @@ async def test_each_answer_judgment_is_a_background_root_over_its_generations(
 
     class Generating:
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            with genai.generation_span(provider="fake", model=JUDGE_MODEL):
-                return await world.judge.complete(system, user, **kw)
+            with genai.provider_call(provider="fake", model=JUDGE_MODEL) as call:
+                return await call.send(world.judge.complete(system, user, **kw))
 
     monkeypatch.setattr(answer_judge, "get_llm_client_without_fallback", lambda _: Generating())
     with capture(monkeypatch) as cap:

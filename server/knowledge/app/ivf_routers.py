@@ -12,11 +12,12 @@ The concurrent reads and writes of a namespace that miss share one load, which r
 the generation in one response under a pool slot, never behind the stream slots that
 downloads hold (`vector_centroids.read_generation`).
 
-With no serving generation, with a `method` row of another method, with every index
-turned off for the deployment (the memory budget at 0) or when the row or the centroids
-cannot be read, there are no centroids: a read scans the whole coded copy as one
-cluster and a writer stores its rows in the fresh tier (`cid` 0), which every read
-probes. Nothing here fails a read or a write.
+With no serving generation, while `ivf` does not serve (a `method` row of another
+method, unless a move from `ivf` to it is still checked, or a move to `ivf` whose check
+has not passed), with every index turned off for the deployment (the memory budget at
+0) or when the row or the centroids cannot be read, there are no centroids: a read
+scans the whole coded copy as one cluster and a writer stores its rows in the fresh
+tier (`cid` 0), which every read probes. Nothing here fails a read or a write.
 """
 
 from __future__ import annotations
@@ -69,11 +70,15 @@ def reset_cache() -> None:
 
 
 async def serving_value(org: str, namespace: str) -> str:
-    """The value of the namespace's `generation` row while its `method` row says `ivf`,
-    from the org's cached state; '' with none, for another method, whose reads route by
-    no cluster, or when the state cannot be read."""
+    """The value of the namespace's `generation` row while `ivf` serves by its `method`
+    row (`methods.method_from`): set, or moved from until the move's check passes; from
+    the org's cached state. '' with none, for another method, whose reads route by no
+    cluster, or when the state cannot be read."""
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
-    if values is None or values.get((namespace, vi.METHOD)) != vi.IVF:
+    if values is None:
+        return ""
+    held = methods.method_from(values, namespace, "documents")
+    if held.source == "default" or held.serving != vi.IVF:
         return ""
     return values.get((namespace, methods.GENERATION_SLOT), "")
 

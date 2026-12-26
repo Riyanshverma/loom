@@ -1,7 +1,8 @@
 """When Loom leaves out sources the asker may read because the conversation's audience
 may not, the asker alone is told beside the answer, with no count and no source named;
 an answer sent to the asker carries the note in its direct conversation, and a direct
-conversation never gets it."""
+conversation never gets it. An answer Loom's outbound screen withheld posts nothing for
+the audience: the asker alone is told why, in words that name nothing found."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
 
-from core.turns import DM, both_passes, in_channel, mention, placed, put, turn
+from core.turns import DM, QUESTION, both_passes, in_channel, mention, placed, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -101,3 +102,42 @@ async def test_a_direct_conversation_gets_no_note_of_what_was_left_out(
     assert (await turn(store, tid)).delivery == "thread"
     assert [p.payload.entry for p in platform.posts] == ["answer"]
     assert "audience" not in fake_loom.options[-1]
+
+
+@pytest.mark.parametrize(
+    ("withheld", "entry"),
+    [
+        ("block", "withheld_by_screen_block"),
+        ("unavailable", "withheld_by_screen"),
+        ("newer", "withheld_by_screen"),
+    ],
+)
+async def test_an_answer_the_outbound_screen_withheld_is_told_to_the_asker_alone(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    counted: Counter[str],
+    withheld: str,
+    entry: str,
+) -> None:
+    in_channel(platform, "public")
+    fake_loom.answers[QUESTION] = ""
+    fake_loom.coverage = {"complete": True, "legs": [], "withheld": {"screen": 1}}
+    fake_loom.done = {"screen_withheld": withheld}
+    done = await mention(store, platform, make_runner())
+    assert (done.state, done.reason) == ("failed", "screen_withheld")
+    assert placed(platform) == [(entry, THREAD, "member-1")]
+    assert not re.search(r"\d", platform.posts[0].text)
+    assert counted["WITHHELD_NOTES"] == 0
+
+
+async def test_an_empty_answer_the_screen_did_not_withhold_is_still_empty(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    in_channel(platform, "public")
+    fake_loom.answers[QUESTION] = ""
+    fake_loom.done = {"screen_withheld": "block"}
+    done = await mention(store, platform, make_runner())
+    assert (done.state, done.reason) == ("failed", "empty_answer")
+    assert [p.payload.entry for p in platform.posts] == ["empty_answer"]

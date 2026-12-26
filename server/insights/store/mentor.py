@@ -406,7 +406,7 @@ class ProfileReads:
         when no live row the caller's label scope reads holds it."""
         names = label_scope.namespaces_sql(self._label(), self.params)
         row = await self._one(
-            f"SELECT length(value) AS hot_key_chars FROM loom.memory FINAL "
+            f"SELECT value_len AS hot_key_chars FROM loom.memory FINAL "
             f"WHERE org = {{org:String}} AND {names} AND memory_key = {{hot_key:String}} "
             "AND tombstoned_at IS NULL LIMIT 1",
             hot_key=key,

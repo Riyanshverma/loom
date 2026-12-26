@@ -191,10 +191,11 @@ async def read_layers(
     chars: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """What a write checks, in one statement: the accepted rows, every relation verb and
-    the pending entity types (whose parent types a write's checks walk), every column, an
-    entity type's description cut to `chars` and another's left out, and the rows of
-    `keys` ((kind, name) pairs) at any status with their text whole."""
+    """What a write checks, in one statement: the accepted and pending rows (the pending
+    entity types' parent types a write's checks walk, and every live row counts toward
+    `namespace_ontology_entries_max`), every relation verb, every column, an entity type's
+    description cut to `chars` and another's left out, and the rows of `keys` ((kind,
+    name) pairs) at any status with their text whole."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, created_by, created_at, updated_at, "
@@ -205,8 +206,7 @@ async def read_layers(
         "AS description "
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (status = 'accepted' OR kind = 'relation_verb' "
-        "OR (kind = 'entity_type' AND status = 'pending') "
+        "AND (status IN ('accepted', 'pending') OR kind = 'relation_verb' "
         "OR (kind, name) IN {keys:Array(Tuple(String, String))}) "
         "ORDER BY kind, name",
         params={"org": org, "ns": namespace, "keys": list(keys), "chars": chars},
@@ -333,7 +333,17 @@ async def next_entity_namespace(
 
 async def insert_entry(row: Mapping[str, Any], *, ch: _CHClient | None = None) -> None:
     """Write one version of an entry; `row` holds exactly `ROW_COLUMNS`."""
-    if set(row) != set(ROW_COLUMNS):
-        raise ValueError(f"an ontology row holds {sorted(set(row) ^ set(ROW_COLUMNS))} wrongly")
+    await insert_entries([row], ch=ch)
+
+
+async def insert_entries(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None) -> None:
+    """Write one version of each entry in one insert, so a reader sees all of them or
+    none (an apply's block is one part); each row holds exactly `ROW_COLUMNS`."""
+    for row in rows:
+        if set(row) != set(ROW_COLUMNS):
+            wrong = sorted(set(row) ^ set(ROW_COLUMNS))
+            raise ValueError(f"an ontology row holds {wrong} wrongly")
+    if not rows:
+        return
     ch = ch or _default_client()
-    await ch.insert(TABLE, [dict(row)])
+    await ch.insert(TABLE, [dict(row) for row in rows])

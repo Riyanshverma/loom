@@ -2144,6 +2144,10 @@
       "$defs": {
         "KnowledgeSourceWorkerBatchResult": {
           "properties": {
+            "category": {
+              "default": "",
+              "type": "string"
+            },
             "error_code": {
               "default": "",
               "type": "string"
@@ -2177,6 +2181,10 @@
             "retry_after_s": {
               "default": 0,
               "type": "integer"
+            },
+            "retryable": {
+              "default": false,
+              "type": "boolean"
             },
             "source_uri": {
               "default": "",

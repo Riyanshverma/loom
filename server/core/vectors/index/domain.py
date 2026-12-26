@@ -22,6 +22,13 @@ writer, so no writer overwrites another's fact:
   ivf`. The build's `generation`, `copy` and `table` rows say which centroids reads
   route by, whether the namespace's coded copy is complete, and the band its copy rows
   take (`server/knowledge/app/vector_ivf_build.py`).
+- `build` of a move to `exact`, `codes_first` or `ivf` (`move_of`): the check of the
+  move, `queued`, `verifying` while a pass's budget cut it, `ready` once it passed or
+  `failed` below its floor. Its `detail` names the method under `method` and what
+  searches read until the check passes under `serving`; a move from a graph keeps that
+  graph's figures under `graph` (`kept_graph`), so it serves until then. A ready move's
+  partitions are dropped and its row says `off`, and an `ivf` build begins only after
+  that (`server/knowledge/app/vector_method_move.py`).
 - `purge`: a request to drop vector copies whose source rows a writer deleted, which
   the build's next audit answers by building the index again (both indexes: the
   document purge writes it too).
@@ -54,6 +61,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.core import naming
+from server.core.datetimes import to_naive_utc
 
 
 @dataclass(frozen=True)
@@ -87,6 +95,19 @@ class IndexSpec:
     # before every live process ran it, is built again once (`BEGAN_UNSTAMPED`). 0: the
     # rows always carried it.
     stamped_migration: int = 0
+    # For an index that shares its state table with another, the `<class>/<scope>` its
+    # own slots end in (`slot`): its `build` row and its purge requests are its own, and
+    # it follows the namespace's `method` row and every `reset` of the bare names, which
+    # the other index's writers write. '' for an index whose slots are the bare names.
+    own_slots: str = ""
+
+    def slot(self, kind: str) -> str:
+        """The name of the index's `kind` row in its state table: the bare name, or
+        `<kind>/<own_slots>` for a `build`, `purge` or `purge_due` row of an index that
+        has its own (`methods.slot`)."""
+        if not self.own_slots or kind in (METHOD, RESET):
+            return kind
+        return f"{kind}/{self.own_slots}"
 
     @property
     def index_name(self) -> str:
@@ -192,6 +213,9 @@ LIMIT: Final = "limit"
 # `block_capacity` (the allocator's block model of their parts).
 GRAPH_BYTES: Final = "graph_bytes"
 LOADED_BY: Final = "loaded_by"
+# The part sizes the observed loaded bytes are of: merges that change the parts send
+# the count back to the model.
+OBSERVED_PARTS: Final = "observed_parts"
 # Where a `building` build is, in its `detail`: waiting to drop the partitions, copying
 # the namespace's rows into the staging table, waiting for its merges, building its
 # graphs, checking their recall, moving its parts into the index table, copying what a
@@ -216,6 +240,24 @@ ADMITTED_PHASES: Final = frozenset({PHASE_MATERIALIZE, PHASE_VERIFY, PHASE_REPLA
 STAGING: Final = "staging"
 SERVING: Final = "serving"
 GRAPH: Final = "graph"
+# The figures of a ready index that a build, or a move to another method, keeps under
+# `GRAPH` while the graph serves: its rows, rescoring estimate, rows by partition, loaded
+# bytes, how they were counted and the part sizes an observed figure is of.
+GRAPH_FACTS: Final = (
+    "rows",
+    "estimate",
+    "partition_rows",
+    GRAPH_BYTES,
+    LOADED_BY,
+    OBSERVED_PARTS,
+)
+# The methods a namespace moves to whose `build` row is a check of the move: its detail
+# names the method under `method` and what searches read until the check passes under
+# `SERVING` (`move_of`).
+MOVE_TARGETS: Final = (EXACT, CODES_FIRST, IVF)
+# The values of a move's `build` row while the method it moves from serves: queued, its
+# check cut by a pass's budget, or failed.
+MOVE_HOLDING: Final = frozenset({QUEUED, VERIFYING, FAILED})
 # The key of a `build` row's `detail` that holds, per ClickHouse replica, when the build
 # last found the index's graphs loaded there (`server/core/vectors/index/warm.py`).
 WARM: Final = "warm"
@@ -303,6 +345,10 @@ BUILD_TIMES: Final = (
     GRAPH_VERIFIED_AT,
     GRAPH_UNSERVED_AT,
 )
+# Every time a `build` row's `detail` holds, each written by the state store from its
+# own clock (ClickHouse's, or Postgres's under the Postgres authority): a write keeps
+# them as the row holds them.
+ROW_TIMES: Final = (FILL_STARTED_AT, *BUILD_TIMES)
 
 # Provisional, until a measurement on a corpus of production size pins them.
 # The rows a candidate read may fetch at full precision before a search scans instead.
@@ -313,7 +359,8 @@ RESCORING_BOUND_ROWS: Final = 40_000
 # holds under `RECALL_LEGS`.
 RECALL_FLOOR: Final = 0.95
 RECALL_LEGS: Final = "checked_recall_legs"
-# The recall@10 an `ivf` build must reach before reads route through its clusters.
+# The recall@10 an `ivf` build must reach before reads route through its clusters, and a
+# move to a scan or to clusters before reads take it.
 RECALL_FLOOR_METHOD: Final = 0.95
 # How long the staging table's part count may stay where it is before the build builds
 # a graph for each of the parts it has: merges that no longer lower it are not coming.
@@ -481,6 +528,70 @@ def expiry_params(days: int, grace_s: int | None = None) -> dict[str, int]:
     return {"days": days} if grace_s is None else {"days": days, "grace": grace_s}
 
 
+class Move(NamedTuple):
+    """A move of a namespace's searches to a scan or to clusters, as its `build` row
+    names it: the method moved to, and the method searches read until the move's
+    recall check passes (the target itself once it has)."""
+
+    target: str
+    serving: str
+
+
+def move_of(build: str, detail: Mapping[str, Any]) -> Move | None:
+    """The move a `build` row, `build` with `detail`, checks (`MOVE_TARGETS`): queued,
+    verifying or failed with another method serving, or ready once its check passed.
+    None for any other row: a graph build's, an `ivf` build's, or a queued row whose
+    method already serves, a failed build set again."""
+    target, serving = detail.get("method"), detail.get(SERVING)
+    if target not in MOVE_TARGETS or not isinstance(serving, str) or not serving:
+        return None
+    if build == READY or (build in MOVE_HOLDING and serving != target):
+        return Move(str(target), serving)
+    return None
+
+
+def move_row(
+    target: str, serving: str, kept: Mapping[str, Any]
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """The `detail` and the stamps of the `queued` `build` row of a move to `target`
+    (`move_of`): what serves until its check passes, `serving`, but the scan for a graph
+    whose figures `kept` lacks, and what the row keeps of that graph (`kept_graph`).
+    Stamped queued, and begun, now, unless the kept graph began serving earlier."""
+    if serving == HNSW and GRAPH not in kept:
+        serving = BRUTE_FORCE
+    stamps = (QUEUED_AT,) if STARTED_AT in kept else (QUEUED_AT, STARTED_AT)
+    return {"method": target, SERVING: serving, **kept}, stamps
+
+
+# Every insert into an index table or its staging table: the write waits for its rows,
+# and the graph is left to a merge.
+INDEX_INSERT_SETTINGS: Final[dict[str, Any]] = {
+    "async_insert": 0,
+    "wait_for_async_insert": 1,
+    "materialize_skip_indexes_on_insert": 0,
+}
+# Every read of a source table under `FINAL`: the row predicate stays after the collapse.
+SOURCE_SETTINGS: Final[dict[str, Any]] = {
+    "optimize_move_to_prewhere_if_final": 0,
+    "use_skip_indexes_if_final": 0,
+}
+
+
+def graph_read_settings(count: int, candidate_list: int, seconds: float) -> dict[str, Any]:
+    """What a read through an index's graph of `count` candidates, its `LIMIT`, is sent
+    with: the candidates rescored from the table's own column, and ClickHouse's time
+    limit, past which it throws. ClickHouse reads no graph for a `LIMIT` above
+    `max_limit_for_vector_search_queries` and scans instead, without saying so: each
+    read allows its own."""
+    return {
+        "vector_search_with_rescoring": 1,
+        "hnsw_candidate_list_size_for_search": candidate_list,
+        "max_limit_for_vector_search_queries": count,
+        "max_execution_time": seconds,
+        "timeout_overflow_mode": "throw",
+    }
+
+
 def serving_graph(build: str, detail: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The figures of the graph that keeps serving while the namespace's build, `build`
     with `detail`, is not ready (`SERVING`, `GRAPH`); None when the scan serves
@@ -585,6 +696,10 @@ class IndexState(NamedTuple):
         """Whether the row is of a build the memory budget admitted (`admitted`)."""
         return admitted(self.build, self.detail)
 
+    def move(self) -> Move | None:
+        """The move to a scan or to clusters the build row checks (`move_of`)."""
+        return move_of(self.build, self.detail)
+
     def room_bytes(self) -> int:
         """The loaded bytes the namespace's graphs take in the cache (`room_bytes`)."""
         return room_bytes(self.build, self.detail)
@@ -599,12 +714,13 @@ class IndexState(NamedTuple):
         """Why a search of `model` at `width` may not read the index, `later_ms` after
         the state was read; '' when it may. `below_age_ms` is the age, at that read, of
         the newest beat of a process below the migration. A search reads an index whose
-        method is `hnsw` and whose build row names the newest reset, the model and the
-        width, with no erasure's drop to come: a `ready` row written in the last ten
-        minutes and after that beat, or a row of a build that keeps the graph it
-        replaces serving (`serving_graph`), vouched for in the last ten minutes and
-        after that beat."""
-        if self.method != HNSW or self.reset_pending or not self.names(model=model, width=width):
+        method is `hnsw`, or whose move to another method keeps its graph serving, and
+        whose build row names the newest reset, the model and the width, with no
+        erasure's drop to come: a `ready` row written in the last ten minutes and after
+        that beat, or a row of a build or a move that keeps the graph serving
+        (`serving_graph`), vouched for in the last ten minutes and after that beat."""
+        graph = self.method == HNSW or self.serving_graph() is not None
+        if not graph or self.reset_pending or not self.names(model=model, width=width):
             return SKIP_BUILDING
         if self.build == READY:
             age_ms: int | None = self.build_age_ms
@@ -691,6 +807,42 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
     )
 
 
+def kept_graph(state: IndexState) -> dict[str, Any]:
+    """What a move away from the namespace's graph keeps of it in its `build` row, so
+    the graph serves until the move's check passes: the reset, model and width it is
+    of, its figures under `GRAPH`, its replicas' warm-ups, and when a pass last vouched
+    for it (`GRAPH_VERIFIED_AT`, by the state store's clock): its ready row's time, or
+    the stamp of the graph a build or a move keeps serving, with that one's start
+    (`STARTED_AT`), from which it serves for an audit period. None of it for a graph of
+    an older reset, with an erasure's drop to come, or that no pass vouched for in the
+    last ten minutes: no search reads it."""
+    d = state.detail
+    if state.reset_pending or d.get("reset") != state.reset:
+        return {}
+    fresh_ms = STAMP_FRESH_SECONDS * 1000
+    verified_ms = state.ages_ms.get(GRAPH_VERIFIED_AT)
+    if state.build == READY and state.build_written_at is not None and state.fresh():
+        facts: Mapping[str, Any] = d
+        vouched = stamp_text(state.build_written_at)
+    elif (
+        (graph := state.serving_graph()) is not None
+        and verified_ms is not None
+        and verified_ms <= fresh_ms
+        and json_text(d, GRAPH_VERIFIED_AT)
+    ):
+        facts, vouched = graph, json_text(d, GRAPH_VERIFIED_AT)
+    else:
+        return {}
+    kept: dict[str, Any] = {key: d[key] for key in ("reset", "model", "width") if key in d}
+    kept[GRAPH] = {key: facts[key] for key in GRAPH_FACTS if key in facts}
+    if WARM in d:
+        kept[WARM] = d[WARM]
+    kept[GRAPH_VERIFIED_AT] = vouched
+    if facts is not d and json_text(d, STARTED_AT):
+        kept[STARTED_AT] = json_text(d, STARTED_AT)
+    return kept
+
+
 def _ms(value: Any) -> int | None:
     return None if value is None else int(value)
 
@@ -773,24 +925,23 @@ def rescored_by(estimate: int, candidates: int) -> float:
     return estimate * max(1.0, candidates / CANDIDATE_COUNT)
 
 
-def graph_in_place(method: str | None, build: str | None) -> bool:
-    """Whether a namespace's partitions of the index table may hold a graph's rows, from
-    the values of its `method` and `build` rows (None for no row): its method is `hnsw`,
-    or another method that the build has still to drop the graph for and write `off`.
-    An `ivf` namespace holds none: a set names `ivf` only once no graph is in place, and
-    no writer copies a row into the index of a namespace that is not `hnsw`."""
-    return method not in (None, IVF) and build != OFF
-
-
 def drop_to_come(rows: Iterable[Mapping[str, Any]], namespace: str) -> bool:
     """Whether the index build has still to drop the partitions of a namespace whose
-    method was turned off, from an org's state rows: a `method` row that is neither
-    `hnsw` nor `ivf` and no `build` row that says `off` (`graph_in_place`). A search may
-    read such an index for `SEARCH_HOLD_SECONDS` after the method row, and the build
-    drops it later than that."""
-    held = {r.get("slot"): r.get("value") for r in rows if r.get("namespace") == namespace}
-    method = held.get(METHOD)
-    return method != HNSW and graph_in_place(method, held.get(BUILD))
+    method asks for no graph, from an org's state rows: a `method` row that is not
+    `hnsw` and no `build` row that says `off`. Of a move (`row_move`), until a failed
+    one's partitions were dropped (`move_dropped`); of an `ivf` namespace only while its
+    `build` row is a move's: a move from a graph keeps that graph until the build drops
+    it and writes `off`, and the `ivf` build begins after that. A search may read such
+    an index for `SEARCH_HOLD_SECONDS` after its state stopped vouching for it, and the
+    build drops it later than that."""
+    held = {r.get("slot"): r for r in rows if r.get("namespace") == namespace}
+    method: str | None = (held.get(METHOD) or {}).get("value")
+    build = held.get(BUILD) or {}
+    if method in (None, HNSW) or build.get("value") == OFF:
+        return False
+    if row_move(build) is not None:
+        return not move_dropped(build)
+    return method != IVF
 
 
 def recall(hits: int, wanted: int) -> float:
@@ -800,26 +951,34 @@ def recall(hits: int, wanted: int) -> float:
     return hits / wanted if wanted else 1.0
 
 
-def indexed_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[str]:
-    """The namespaces whose `method` row says `hnsw`, from an org's state rows (the
-    newest row of each slot, as a `FINAL` read returns them)."""
+def indexed_namespaces(rows: Iterable[Mapping[str, Any]], build: str = BUILD) -> frozenset[str]:
+    """The namespaces whose index takes rows, from an org's state rows (the newest row of
+    each slot, as a `FINAL` read returns them): those whose `method` row says `hnsw`,
+    and those whose `build` row (the slot `build` names, `IndexSpec.slot`) keeps a graph
+    serving (`keeps_old_graph`), as a move to another method does until its check
+    passes."""
     return frozenset(
-        str(r["namespace"]) for r in rows if r.get("slot") == METHOD and r.get("value") == HNSW
+        str(r["namespace"])
+        for r in rows
+        if (r.get("slot") == METHOD and r.get("value") == HNSW) or keeps_old_graph(r, build)
     )
 
 
-def build_targets(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, int]]:
+def build_targets(
+    rows: Iterable[Mapping[str, Any]], build: str = BUILD
+) -> dict[str, tuple[str, int]]:
     """The model and width a write copies into each namespace's index, from an org's
-    state rows: the namespaces whose `method` row says `hnsw` and whose `build` row names
-    a model and a width. A namespace with no such build row yet takes no index row: the
-    build's walk copies what was written before it."""
+    state rows: the namespaces whose `method` row says `hnsw` and whose `build` row (the
+    slot `build` names, `IndexSpec.slot`) names a model and a width. A namespace with no
+    such build row yet takes no index row: the build's walk copies what was written
+    before it."""
     method: dict[str, str] = {}
     built: dict[str, tuple[str, int]] = {}
     for r in rows:
         namespace, slot = str(r.get("namespace")), r.get("slot")
         if slot == METHOD:
             method[namespace] = str(r.get("value") or "")
-        elif slot == BUILD:
+        elif slot == build:
             try:
                 detail = json.loads(r.get("detail") or "{}")
             except ValueError:
@@ -855,13 +1014,14 @@ def slot_value(row: Mapping[str, Any]) -> str:
     return HELD if reason == CACHE_TOO_SMALL else value
 
 
-def keeps_old_graph(row: Mapping[str, Any]) -> bool:
+def keeps_old_graph(row: Mapping[str, Any], build: str = BUILD) -> bool:
     """Whether a state row is a `build` row, not `ready`, of a build that keeps the graph
     it replaces serving (`IndexState.serving_graph`): by the `keeps_old_graph` the read
-    selects (Postgres's) or else its `detail`'s (ClickHouse's). The detail of a row of
-    any other slot is never parsed."""
+    selects (Postgres's) or else its `detail`'s (ClickHouse's). The `build` row is the
+    index's own (`IndexSpec.slot`); the detail of a row of any other slot is never
+    parsed."""
     value = str(row.get("value") or "")
-    if row.get("slot") != BUILD or value in ("", READY):
+    if row.get("slot") != build or value in ("", READY):
         return False
     if "keeps_old_graph" in row:
         return bool(row["keeps_old_graph"])
@@ -890,6 +1050,36 @@ def by_upgrade(row: Mapping[str, Any]) -> bool:
     except ValueError:
         return False
     return isinstance(detail, dict) and detail.get(SOURCE) == UPGRADE
+
+
+def row_move(row: Mapping[str, Any]) -> Move | None:
+    """The move a state row checks (`move_of`): a `build` row, ready or holding the
+    method it moves from, by the `target` and `serving` the read selects (Postgres's)
+    or else its `detail`'s (ClickHouse's). The detail of a row of any other slot or
+    value is never parsed."""
+    value = str(row.get("value") or "")
+    if row.get("slot") != BUILD or (value != READY and value not in MOVE_HOLDING):
+        return None
+    if "target" in row:
+        return move_of(value, {"method": row["target"], SERVING: row.get("serving")})
+    try:
+        detail = json.loads(row.get("detail") or "{}")
+    except ValueError:
+        return None
+    return move_of(value, detail) if isinstance(detail, dict) else None
+
+
+def move_dropped(row: Mapping[str, Any]) -> bool:
+    """Whether a move's `build` row (`row_move`) says the build dropped its partitions
+    (`DROPPED_AT`), as a failed move's says once its graph stopped serving: by the
+    `dropped` the read selects (Postgres's) or else its `detail`'s (ClickHouse's)."""
+    if "dropped" in row:
+        return bool(row["dropped"])
+    try:
+        detail = json.loads(row.get("detail") or "{}")
+    except ValueError:
+        return False
+    return isinstance(detail, dict) and DROPPED_AT in detail
 
 
 class HeldBytes(NamedTuple):
@@ -940,6 +1130,12 @@ def stamp_ms(val: Any) -> int | None:
     if at.tzinfo is None:
         at = at.replace(tzinfo=UTC)
     return (at - EPOCH) // timedelta(milliseconds=1)
+
+
+def stamp_text(at: datetime) -> str:
+    """A time as the state store stamps one in a detail (`YYYY-MM-DD HH:MM:SS.mmm`,
+    UTC); a naive time is UTC, as a ClickHouse time reads."""
+    return to_naive_utc(at).isoformat(sep=" ", timespec="milliseconds")
 
 
 def stamp_age_ms(detail: Any, key: str, now_ms: int) -> int | None:

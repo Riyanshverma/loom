@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import json
+import time
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -30,6 +31,7 @@ from server.memory.store import MemoryRow, review_gate
 from server.memory.store.rows import build_memory_version_row, identity_key
 from server.observability import cost_accumulator
 from server.settings import settings
+from tests.unit.memory_store import pair_read_from
 from tests.unit.test_memory_set_verdict import (
     _NOW,
     _PEER_ID,
@@ -853,7 +855,10 @@ async def test_an_attestation_of_a_value_served_in_another_form_keeps_what_the_r
 @pytest.mark.asyncio
 @pytest.mark.copy_head_check
 async def test_a_row_deleted_while_its_document_is_written_leaves_none_live(monkeypatch) -> None:
-    """The delete lands after the insert's own read of the row and finds no document."""
+    """The delete lands after the insert's own read of the row and finds no document. Fails
+    also when the check needs `LOOM_CH_READ_YOUR_WRITES`: without it a head that is not
+    found says nothing."""
+    monkeypatch.setattr("server.memory.store.sql.read_your_writes_enabled", lambda: False)
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     insert = ch.insert
 
@@ -1254,7 +1259,7 @@ def _write(**input: Any) -> Any:
         _write(dry_run=True),
         _write(if_match_sha256="0" * 64),
         _write(wait_for_verdict=True),
-        NS(input=_write().input, head=object(), stored_apart=False),
+        NS(input=_write().input, head=_existing_row(), stored_apart=False),
         NS(input=_write().input, head=None, stored_apart=True),
         _write(value="Releases ship on Tuesdays. " * 200),
     ],
@@ -1273,6 +1278,27 @@ def _write(**input: Any) -> Any:
 def test_only_an_ordinary_new_key_answers_before_its_verdict(write: Any) -> None:
     assert set_after_answer.answers_before_verdict(_write())
     assert not set_after_answer.answers_before_verdict(write)
+
+
+@pytest.mark.asyncio
+async def test_a_write_to_a_deleted_key_answers_before_its_verdict(monkeypatch) -> None:
+    """Fails when the deleted head a write goes above counts as a live row of its key, or
+    when the row does not go above it: it would stay hidden under the deletion."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    above = time.time_ns() + 60_000_000_000
+    deleted = _existing_row().model_copy(
+        update={"memory_key": "release_day", "tombstoned_at": _NOW, "version": above}
+    )
+
+    async def by_key(*_: Any, **__: Any) -> MemoryRow:
+        return deleted
+
+    pair_read_from(monkeypatch, by_key)
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending" and out.memory_id != deleted.memory_id
+    assert out.version > above and _tables(ch) == ["loom.memory"]
+    await _steps_ran()
+    assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
 
 
 @pytest.mark.asyncio

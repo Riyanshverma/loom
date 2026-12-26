@@ -26,6 +26,7 @@ from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
+from server.core.vectors.index import class_index
 from server.embedding.documents import fit_inputs
 from server.llm import customer
 from server.memory.app.model_attribution import attribution_for, memory_writers
@@ -577,6 +578,7 @@ async def _rewrite_page(
             for org, count in _held_publications(out, admitted).items():
                 left_by_org[org] = left_by_org.get(org, 0) + count
         else:
+            await class_index.write_rows(table, out, ch=ch)
             await ch.insert(
                 f"loom.{table}", out, settings={"async_insert": 0, "wait_for_async_insert": 1}
             )

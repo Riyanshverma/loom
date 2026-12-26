@@ -746,9 +746,10 @@ class SpeakerHeadsUnpublished(Exception):
 
 async def _funnel[T](org: str, ns: str, uris: Sequence[str], call: Awaitable[T]) -> T:
     """`call`, a write of the removal funnel for an erasure. The funnel's refusal over a
-    head ClickHouse does not hold at its version (`HeadMoved`, worded for the caller of
-    a delete) is raised as `SpeakerHeadsUnpublished`, with the documents of `uris` that
-    have such a head counted (`unpublished_heads`), at least the refused one."""
+    head ClickHouse does not hold at its version (`HeadUnpublished` or `HeadMoved`,
+    worded for the caller of a delete) is raised as `SpeakerHeadsUnpublished`, with the
+    documents of `uris` that have such a head counted (`unpublished_heads`), at least
+    the refused one."""
     try:
         return await call
     except HeadMoved as e:

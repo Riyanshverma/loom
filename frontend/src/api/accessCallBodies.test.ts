@@ -9,6 +9,8 @@ import { setCodeRepoAudienceGrants } from "./code";
 import { createGrant } from "./grants";
 
 const collection = { org: "acme", namespace: "col-handbook" };
+// The preview hash the sharing page's confirm line sends.
+const PREVIEW = "e2f38382e34b4c13c91cdcb1b1d7a90acf4776fee10db0365760dc5d6f340fdc";
 const CALLS: Record<string, () => Promise<unknown>> = {
   "audience group": () => setCodeRepoAudienceGrants("acme", "code-app", ["group:eng"]),
   "audience public dry run": () =>
@@ -16,7 +18,7 @@ const CALLS: Record<string, () => Promise<unknown>> = {
   "audience public confirm": () =>
     setCodeRepoAudienceGrants("acme", "code-app", ["group:eng", "public"], { previewSha256: "<hash>" }),
   "collection public dry run": () => createGrant(collection, "public", "viewer", { dryRun: true }),
-  "collection public confirm": () => createGrant(collection, "public", "viewer", { previewSha256: "<hash>" }),
+  "collection public confirm": () => createGrant(collection, "public", "viewer", { previewSha256: PREVIEW }),
 };
 
 afterEach(() => vi.unstubAllGlobals());

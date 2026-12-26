@@ -63,8 +63,11 @@ async def redactions_lost_by(restored: Restored, after: datetime) -> list[dict[s
 async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     """The redaction of the version run again with the reason and actor it was made with
     (stored as `reason|by`), past the op's gates (no lock refuses it: it was allowed when
-    made): "redacted", "gone" when the version no longer exists, or "covered" for a
-    redacted head the replay of its named version scrubs. After a Postgres restore the
+    made): "redacted", "gone" when the version no longer exists, "covered" for a version
+    the Postgres authority holds as a redacted head, whose ClickHouse copies the replay of
+    its named version scrubs, or "refused" for a version that is ClickHouse's live head
+    again with no Postgres authority, which a redaction refuses and no other store holds
+    redacted: only a rewrite or delete of the key lets it run. After a Postgres restore the
     version may be the restored copy's live head again (the write that replaced it was
     lost): it is scrubbed in place, so its text is not served, and so is the plan item of
     the correction that published it, which the restored copy may hold. That scrub runs
@@ -100,10 +103,11 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     if out.redacted:
         return "redacted"
     if restored != "postgres":
-        # Postgres holds the version as a redacted head (a profile key built from the
-        # memory, which the redaction reached): the replay of the version it named
-        # scrubs ClickHouse's copies of it.
-        return "covered"
+        # Under the Postgres authority, Postgres holds the version as a redacted head (a
+        # profile key built from the memory, which the redaction reached): the replay of
+        # the version it named scrubs ClickHouse's copies of it. With none, the refused
+        # head is the restored copy's own.
+        return "covered" if pg.enabled() else "refused"
     key = (
         org,
         target.namespace,

@@ -2,20 +2,21 @@
 Postgres authority) and through the server: a namespace whose `method` row says `ivf`
 has its coded copy, which its writes fill, clustered by the build's turns, run in the
 test's process. Below the scan threshold it is `ready` as one cluster, and its searches
-read the whole copy and
-return the rows the exact scan returns. Past it the copy is clustered, checked and
-served: a search reads the clusters nearest its query, finds the rows the exact scan
-ranks, finds a chunk written since in the fresh tier, names the probes the threshold
-cut, and answers no other principal; a user erasure deletes every centroid of the
-namespace, and the clusters train again from the rows left.
+read the whole copy and return the rows the exact scan returns, or rows that tie its
+last. Past it the copy is clustered, checked and served: a search reads the clusters
+nearest its query, finds the rows the exact scan ranks, finds a chunk written since in
+the fresh tier, names the probes the threshold cut, and answers no other principal; a
+user erasure moves every cluster to the mean of the rows left, as a new generation, and
+deletes every generation taken before it.
 
 A defect these fail on: a write that leaves a chunk out of the copy, a copy that drops a
 chunk's label columns, or a build that never writes `ready`; a search of a copy read
-whole that does not read it, or that returns other rows than the scan; a clustered
-build that never serves, a clustered read below the recall floor, one that misses a row
+whole that does not read it, that returns a row farther than the scan's last, or that
+leaves out a row nearer than the scan's last for one that ties it; a clustered build
+that never serves, a clustered read below the recall floor, one that misses a row
 written after the training, one whose cut probes the answer does not name, one that
 answers another org or a caller with no role on the namespace; an erasure after which an
-erased row is returned, a centroid is left or the clusters are not trained again; and a
+erased row is returned, or a generation taken before it is left or still serves; and a
 status with no `ivf` block, or one that does not say why the copy is read whole.
 
 The test writes the method row `knowledge.vector_search_set` writes for `ivf` through
@@ -33,7 +34,7 @@ import os
 import random
 import string
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any
 
 import httpx
@@ -101,6 +102,22 @@ def _rows(answer: dict[str, Any]) -> set[tuple[str, int]]:
     return {(hit["source_uri"], hit["chunk_idx"]) for hit in answer["results"]}
 
 
+async def _ready_scope(op: Callable[..., Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+    """The documents whole-namespace scope once a status names it `ready`: the phase is
+    that of the state the answering process read, which it trusts for one cache period,
+    and the build's turns run in the test's process."""
+
+    async def ready() -> dict[str, Any] | None:
+        scope = whole_scope(await op("knowledge.vector_search_status"))
+        return scope if scope["phase"] == vi.READY else None
+
+    found = await eventually(
+        ready, max_wait=STATE_READ_S, interval=1.0, description="a ready status"
+    )
+    assert found is not None
+    return found
+
+
 @pytest.fixture
 async def http(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
@@ -138,8 +155,7 @@ async def test_an_ivf_namespace_below_the_threshold_reads_its_whole_copy(
     # every live chunk that holds a vector, in the fresh tier and set 0, its labels kept
     assert chunks and [{**r, "cid": 0, "set_id": 0} for r in chunks] == copied
 
-    status = await op("knowledge.vector_search_status")
-    scope = whole_scope(status)
+    scope = await _ready_scope(op)
     assert (scope["configured"], scope["serving"], scope["ivf"] is None) == (vi.IVF, vi.IVF, False)
     assert (scope["generation"], scope["clusters"], scope["phase"]) == (0, None, vi.READY), scope
     assert scope["reason"] == "one_cluster", scope
@@ -156,7 +172,15 @@ async def test_an_ivf_namespace_below_the_threshold_reads_its_whole_copy(
         )
         exact = await search(query, brute_force=True)
         assert served is not None
-        assert _rows(served) == _rows(exact) and len(_rows(served)) == 5, query
+        # Documents that share only a place or a subject with the query tie, and of the
+        # rows tied at the fifth place each read keeps its own: this one the first by
+        # key, the scan those ClickHouse returns first. Every row the scan ranks nearer
+        # than that place is served.
+        reference = _ranked(exact)
+        floor = min(reference.values())
+        nearer = {key for key, similarity in reference.items() if similarity > floor + _TIE}
+        assert nearer <= _rows(served), query
+        assert _found(served, exact) == 5 and len(_rows(served)) == 5, query
 
 
 def _topics() -> list[list[str]]:
@@ -173,6 +197,10 @@ def _said(words: Sequence[str], rng: random.Random, n: int = 7) -> str:
     return " ".join(rng.sample(list(words), n))
 
 
+# Two similarities closer than this tie.
+_TIE = 1e-4
+
+
 def _ranked(answer: dict[str, Any]) -> dict[tuple[str, int], float]:
     return {(hit["source_uri"], hit["chunk_idx"]): hit["similarity"] for hit in answer["results"]}
 
@@ -184,7 +212,7 @@ def _found(served: dict[str, Any], exact: dict[str, Any]) -> int:
     return sum(
         1
         for key, similarity in _ranked(served).items()
-        if key in reference or similarity >= floor - 1e-4
+        if key in reference or similarity >= floor - _TIE
     )
 
 
@@ -217,7 +245,8 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
     mint_test_token: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    org, other_org = unique_org("ivf-clustered"), unique_org("ivf-clustered-other")
+    # Neither org id holds a word a refusal must not: a refusal quotes its org.
+    org, other_org = unique_org("clustered"), unique_org("clustered-other")
     writer = mint_test_token(org=org, namespaces=[NS], roles=["admin", "writer"], subject="ada")
     erin = mint_test_token(org=org, namespaces=[NS], read_user_id=ERASED_USER, subject="erin")
     org_admin = mint_test_token(
@@ -272,8 +301,10 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
     # every row moved out of the fresh tier into one of ten clusters
     assert (spread["fresh"], spread["n"], spread["clusters"]) == (0, total, TOPICS), spread
 
-    scope = whole_scope(await op("knowledge.vector_search_status"))
-    assert (scope["generation"], scope["clusters"], scope["phase"]) == (1, TOPICS, vi.READY)
+    # The build serves generation 2: the training's centroids, generation 1, moved to the
+    # means of their clusters' rows once every row is in one.
+    scope = await _ready_scope(op)
+    assert (scope["generation"], scope["clusters"], scope["phase"]) == (2, TOPICS, vi.READY)
     assert scope["recall"] >= vi.RECALL_FLOOR_METHOD, scope
     block = scope["ivf"]
     assert block["probes"] >= settings.vector_ivf_probes and block["codes_multiplier"] >= 50
@@ -311,10 +342,10 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
 
         await _answers_no_other_principal(http, mint_test_token, org, other_org, queries[0])
 
-        # A user erasure deletes the user's copy rows and every centroid of the namespace,
-        # since one can be an erased chunk's vector: searches read the copy as one cluster
-        # until the clusters train again from the rows left and generation 2 serves. No
-        # search returns an erased chunk.
+        # A user erasure moves every cluster to the mean of the rows left, since a centroid
+        # can hold an erased chunk's vector: generation 3 serves, generations 1 and 2 are
+        # deleted, then the user's copy rows. The build stays ready, and no search returns
+        # an erased chunk.
         async with _in_process.stores():
             await _vector_index.fills_aged(org, NS)
         erasure = await http.post(
@@ -333,12 +364,11 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
         async with _in_process.stores() as ch:
             left = await ch.query_one(_USER_COPY_ROWS, {**params, "uid": ERASED_USER})
             assert int(left["n"]) == 0
-            assert await ch.query_all(_GENERATIONS, params) == []
-        assert whole_scope(await op("knowledge.vector_search_status"))["generation"] == 0
-        async with _in_process.stores() as ch:
-            await _vector_index.ivf_until_ready(org, NS)
-            assert [r["generation"] for r in await ch.query_all(_GENERATIONS, params)] == [2]
-        assert whole_scope(await op("knowledge.vector_search_status"))["generation"] == 2
+            assert [r["generation"] for r in await ch.query_all(_GENERATIONS, params)] == [3]
+            assert await _vector_index.ivf_until_ready(org, NS) == [vi.READY]
+            assert [r["generation"] for r in await ch.query_all(_GENERATIONS, params)] == [3]
+        scope = whole_scope(await op("knowledge.vector_search_status"))
+        assert (scope["generation"], scope["clusters"]) == (3, TOPICS), scope
 
         gone = {e["source_uri"] for e in erased}
         for entry in erased[:5]:

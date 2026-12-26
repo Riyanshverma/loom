@@ -3,11 +3,12 @@ when its catalogue, read under the answer's token, lists operations of a live so
 that serves now, which its system block lists as data, the home namespace's first: each
 call counts as one tool call, toward the wrap-up share too, and a cut result's next page
 read as one, a request is checked before it is sent (named operations of the set only,
-calls or a page read and never both, within the tool budget and the time before the
-answer's wrap-up threshold), a whole request refused for load is shown to the model, may
-be sent again, and the answer goes on, as it does when a page read meets an expired
-handle; a refusal is a failed step and no read, and the calls that answered are cited by
-their receipt digests, a page's rows by the marker of the call that stored them.
+and ad hoc SQL where a live source of the set that serves now runs it, which the call is
+then offered; calls or a page read and never both, within the tool budget and the time
+before the answer's wrap-up threshold), a whole request refused for load is shown to the
+model, may be sent again, and the answer goes on, as it does when a page read meets an
+expired handle; a refusal is a failed step and no read, and the calls that answered are
+cited by their receipt digests, a page's rows by the marker of the call that stored them.
 `live: false` offers no live operation."""
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from typing import Any
 
@@ -104,16 +106,24 @@ def _card(
     namespace: str = HOME,
     name: str = "tickets",
     state: CardState = "current",
+    engine: str = "clickhouse",
+    ad_hoc_sql: bool = False,
 ) -> dict[str, Any]:
-    """The catalogue card of the live source `name` in `namespace`, listing `operations`
-    (the ticket status one when none is given), as the answer's catalogue read serves it."""
-    listed = list(operations) or [_operation()]
-    live = LiveCardView(source_name=name, engine="clickhouse", active_spec="d1", operations=listed)
+    """The catalogue card of the live source `name` of `engine` in `namespace`, listing
+    `operations` (the ticket status one when none is given), as the answer's catalogue
+    read serves it; `ad_hoc_sql`: the source runs ad hoc text."""
+    live = LiveCardView(
+        source_name=name,
+        engine=engine,
+        active_spec="d1",
+        operations=list(operations) or [_operation()],
+        ad_hoc_sql=ad_hoc_sql,
+    )
     card = CatalogCard(
         type="registration",
         name=name,
         namespace=namespace,
-        kind="live_clickhouse",
+        kind=f"live_{engine}",
         engine="native",
         owner="namespace",
         state=state,
@@ -302,15 +312,84 @@ def test_a_repeated_live_request_is_a_repeat_however_long_it_may_wait(
     assert [args["deadline_ms"] for _, args in offline] == [10_000]
 
 
-def test_a_call_with_a_statement_of_its_own_is_refused_as_named_operations_only(
+def _sql_tools(*members: str) -> tools.Tools:
+    """The tools of an answer over `members` (the home namespace alone when none is
+    given) whose set has a live source that runs ad hoc SQL."""
+    tool = tools.Tools("acme", HOME, "t", "r", members)
+    tool.live_sql = True
+    return tool
+
+
+def test_with_no_source_running_ad_hoc_sql_a_call_of_one_is_refused_unsent(
     offline: list,
 ) -> None:
+    """Fails when an answer whose set runs no ad hoc SQL sends a call that carries a
+    statement, which the live plane would refuse, or names SQL in a refusal."""
     tool = tools.Tools("acme", HOME, "t", "r")
-    for own in ({"sql": "SELECT 1"}, {"source": "tickets"}, {"promql": "up"}):
+    for own in ({"sql": "SELECT 1"}, {"source": f"{HOME}/tickets"}, {"promql": "up"}):
         refused = _sent(tool, {"calls": [{"op": STATUS, **own}]})
-        assert refused.result["error"]["code"] == "NAMED_OPERATIONS_ONLY"
-        assert refused.result["error"]["message"] == "this answer runs named operations only"
-    assert offline == [] and tool.calls_used == 3
+        assert _refused_unsent(refused) and refused.result == {
+            "error": {
+                "code": "NAMED_OPERATIONS_ONLY",
+                "message": "this answer runs named operations only",
+            }
+        }
+    nameless = _sent(tool, {"calls": [{"params": {}}]})
+    assert nameless.result == {
+        "error": {"code": "OP_OR_SOURCE", "message": "each live call names an op"}
+    }
+    assert offline == [] and tool.calls_used == 4
+
+
+def test_a_call_with_a_promql_query_is_refused_as_promql_not_run(offline: list) -> None:
+    tool = _sql_tools()
+    for call in ({"source": f"{HOME}/metrics", "promql": "up"}, {"op": STATUS, "promql": "up"}):
+        refused = _sent(tool, {"calls": [call]})
+        assert refused.result["error"]["code"] == "PROMQL_NOT_RUN"
+        assert (
+            refused.result["error"]["message"] == "this answer runs operations and SQL, not PromQL"
+        )
+    assert offline == [] and tool.calls_used == 2
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"params": {}},
+        {"op": 7},
+        # A statement that names no live source as text.
+        {"sql": "SELECT count() FROM t.tickets"},
+        {"source": 7, "sql": "SELECT 1"},
+    ],
+)
+def test_a_call_that_names_no_target_is_refused_unsent_for_the_model_to_correct(
+    offline: list, call: dict[str, Any]
+) -> None:
+    """Fails when a call sent without its `op` or `source`, a mistake the model can
+    correct, ends the answer or is sent."""
+    refused = _sent(_sql_tools(), {"calls": [{"op": STATUS}, call]})
+    assert _refused_unsent(refused) and refused.result == {
+        "error": {
+            "code": "OP_OR_SOURCE",
+            "message": "each live call names an op, or a source with its sql",
+        }
+    }
+    assert offline == []
+
+
+def test_an_ad_hoc_statement_on_a_source_of_the_set_is_sent_and_one_outside_ends_the_answer(
+    offline: list,
+) -> None:
+    """Fails when an answer's ad hoc SQL is refused before the live plane reads it, or
+    when a statement on a source of a namespace outside the answer's set is sent."""
+    tool = _sql_tools(HOME, PUBLIC)
+    sql = {"source": f"{PUBLIC}/tickets", "sql": "SELECT count() FROM t.tickets"}
+    assert _sent(tool, {"calls": [{"op": STATUS}, sql]}).outcome == "ok"
+    assert offline[-1][1]["calls"] == [{"op": STATUS}, sql]
+    with pytest.raises(AssistantUpstreamError) as refused:
+        _sent(tool, {"calls": [{"source": f"{RESTRICTED}/tickets", "sql": "SELECT 1"}]})
+    assert refused.value.extra["reason"] == "namespace_not_in_set"
+    assert RESTRICTED not in str(refused.value) and len(offline) == 1
 
 
 def test_a_request_refused_unsent_is_a_repeat_when_sent_again_and_counts_once(
@@ -318,15 +397,15 @@ def test_a_request_refused_unsent_is_a_repeat_when_sent_again_and_counts_once(
 ) -> None:
     monkeypatch.setattr(settings, "assistant_max_tool_calls", 2)
     tool = tools.Tools("acme", HOME, "t", "r")
-    request = {"calls": [{"op": STATUS, "sql": "SELECT 1"}]}
+    request = {"calls": [{"op": STATUS, "promql": "up"}]}
     refused = _sent(tool, request)
     # The same request would be refused the same way: it is answered as a repeat.
     again = _sent(tool, request)
     assert _refused_unsent(refused) and again.result == {"repeat_of": refused.call_id}
     assert offline == [] and tool.calls_used == 1
-    assert _refused_unsent(_sent(tool, {"calls": [{"op": STATUS, "promql": "up"}]}))
+    assert _refused_unsent(_sent(tool, {"calls": [{"source": f"{HOME}/m", "promql": "up"}]}))
     with pytest.raises(AssistantUpstreamError) as ended:
-        _sent(tool, {"calls": [{"op": STATUS, "source": "tickets"}]})
+        _sent(tool, {"calls": [{"source": f"{HOME}/m", "promql": "down"}]})
     assert ended.value.extra["reason"] == "tool_budget"
 
 
@@ -352,12 +431,12 @@ def test_a_call_of_a_namespace_outside_the_set_ends_the_answer_naming_only_the_s
     assert [args["calls"][0]["op"] for _, args in offline] == [f"{PUBLIC}/tickets/status"]
 
 
-@pytest.mark.parametrize("call", [{"op": STATUS, "bogus": 1}, {"params": {}}, {"op": 7}])
-def test_a_call_outside_the_operation_s_schema_ends_the_answer(
+@pytest.mark.parametrize("call", [{"op": STATUS, "bogus": 1}, {"sql": "SELECT 1", "database": "t"}])
+def test_a_call_with_a_key_no_live_call_takes_ends_the_answer(
     offline: list, call: dict[str, Any]
 ) -> None:
     with pytest.raises(AssistantUpstreamError, match="bounded schema"):
-        _sent(tools.Tools("acme", HOME, "t", "r"), {"calls": [call]})
+        _sent(_sql_tools(), {"calls": [call]})
     assert offline == []
 
 
@@ -433,6 +512,14 @@ def test_live_query_offers_its_calls_and_never_the_page_read_a_cut_s_next_names(
     call = offered["function"]["parameters"]["$defs"]["LiveCallIn"]
     assert not {"source", "sql", "promql"} & set(call["properties"])
     assert call["required"] == ["op"] and "SQL" not in call["description"]
+    assert offered["function"]["description"] == context.LIVE_DESCRIPTION
+    # Where a live source of the set runs ad hoc SQL, a call may be a statement too.
+    tool.live_sql = True
+    (offered,) = tool.descriptors({"live.query"})
+    call = offered["function"]["parameters"]["$defs"]["LiveCallIn"]
+    assert {"op", "source", "sql"} <= set(call["properties"]) and "promql" not in call["properties"]
+    assert "required" not in call and "PromQL" not in call["description"]
+    assert offered["function"]["description"] == context.LIVE_SQL_DESCRIPTION
 
 
 def _cut(
@@ -1054,6 +1141,43 @@ def test_an_answer_offers_live_query_only_with_an_operation_to_run(
         assert LIVE not in played.offered[0] and STATUS not in _system(played)
 
 
+@pytest.mark.parametrize(
+    ("cards", "sql"),
+    [
+        ((_card(),), False),
+        ((_card(ad_hoc_sql=True),), True),
+        ((_card(), _card(name="orders", engine="postgres", ad_hoc_sql=True)), True),
+        # A PromQL source's switch turns on its own queries, never SQL.
+        ((_card(), _card(name="metrics", engine="promql", ad_hoc_sql=True)), False),
+        # A source that does not serve now runs nothing, nor one outside the set.
+        ((_card(), _card(name="events", state="not_syncing", ad_hoc_sql=True)), False),
+        ((_card(), _card(namespace=RESTRICTED, ad_hoc_sql=True)), False),
+    ],
+)
+def test_an_answer_offers_ad_hoc_sql_only_where_a_source_of_its_set_runs_it(
+    monkeypatch: pytest.MonkeyPatch, cards: tuple[dict[str, Any], ...], sql: bool
+) -> None:
+    """Fails when an answer whose set has no live source that serves now and runs ad hoc
+    SQL is offered the statement form of a live call, every call of which the live plane
+    would refuse, or when one whose set has such a source is not."""
+    offered: list[dict[str, Any]] = []
+    descriptors = tools.Tools.descriptors
+
+    def recorded(self: tools.Tools, names: AbstractSet[str]) -> list[dict[str, Any]]:
+        out = descriptors(self, names)
+        offered.extend(t["function"] for t in out if t["function"]["name"] == LIVE)
+        return out
+
+    monkeypatch.setattr(tools.Tools, "descriptors", recorded)
+    catalogue._cards.clear()
+    played = ScriptedModel(["Nothing stored in Loom answers this."])
+    run_answer(monkeypatch, QUESTION_TEXT, agent_model=played, reads=_catalogue(*cards))
+    (live,) = offered
+    assert ("sql" in live["parameters"]["$defs"]["LiveCallIn"]["properties"]) is sql
+    described = context.LIVE_SQL_DESCRIPTION if sql else context.LIVE_DESCRIPTION
+    assert live["description"] == described
+
+
 def test_the_system_block_lists_the_operations_as_data_within_its_bound() -> None:
     op = _card()["live"]["operations"][0]
     assert context.live_operation(STATUS, op) == LISTED
@@ -1199,6 +1323,10 @@ def test_the_chat_route_s_row_counts_the_live_calls_and_holds_no_row(
     played = ScriptedModel([Turn(calls=[(LIVE, asked)]), "One ticket is open."])
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: played)
+    # Room for both turns, which the price model reserves whole before each is sent: at
+    # the default ceiling the first turn's reservation crosses the cost wrap-up share and
+    # the live call is refused unsent.
+    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 1.0)
     rows: list[dict[str, str]] = []
     monkeypatch.setattr(
         routes,

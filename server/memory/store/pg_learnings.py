@@ -30,7 +30,7 @@ from server.core.errors import OverloadedError, ValidationError
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 
-# The private kinds as the partial index `learning_candidates_private` spells them.
+# The private kinds the partial index `learning_candidates_private_kinds` names.
 PRIVATE_KINDS_SQL = ", ".join(f"'{k}'" for k in PRIVATE_CANDIDATE_KINDS)
 
 # A candidate's columns a writer sets, with the value a row that leaves one out stores.

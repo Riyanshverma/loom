@@ -1406,11 +1406,13 @@ def real_client(monkeypatch, _intel_on):
 
 
 def _resolved_only(sql: str) -> list[dict[str, Any]]:
-    """An index that resolves `_DEF` and holds no caller, test or PR of it."""
-    if re.search(r"FROM loom\.code_symbol_(ids|names)\b", sql):
-        return [{"tier": "treesitter", "qualified_name": _DEF["qualified_name"], "symbol_id": "f1"}]
+    """An index that resolves `_DEF` and holds no caller, test or PR of it. A read of
+    `code_symbols` answers its row, also when a subquery takes its keys from a side table
+    (`symbols_by_name`, `symbols_by_ids`); a read of a side table alone answers the key."""
     if "FROM loom.code_symbols" in sql and "count(" not in sql:
         return [_DEF]
+    if re.search(r"FROM loom\.code_symbol_(ids|names)\b", sql):
+        return [{"tier": "treesitter", "qualified_name": _DEF["qualified_name"], "symbol_id": "f1"}]
     return []
 
 

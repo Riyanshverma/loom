@@ -16,7 +16,13 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Final, NamedTuple
 
-from server.memory.domain.decision_schema import BASES, MAKER_TAG, OWNER_TAG, PEOPLE_FAMILY
+from server.memory.domain.decision_schema import (
+    BASES,
+    MAKER_TAG,
+    OWNER_TAG,
+    PEOPLE_FAMILY,
+    SCHEMA_NAME,
+)
 from server.memory.domain.decision_schema import Basis as Basis  # re-exported: a people type
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 
@@ -24,6 +30,8 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT
 PEOPLE_FIELDS: Final = ("decision_maker", "owner", "due")
 # The decision extractor: a decision maker it stored is no person, and reads as none.
 MINING_PROCESS: Final = EXTRACTOR_AGENT
+# The record keys beside a decision maker's name, which an emptied maker holds no value of.
+_MAKER_EXTRAS: Final = ("decision_maker_basis", "decision_maker_ref")
 # not a setting: the longest name a ref keeps, as quoted or sent
 NAME_CHARS: Final = 200
 
@@ -126,6 +134,30 @@ def read_people(record: Mapping[str, Any], *, writer_agent: str) -> People:
     )
 
 
+def without_extractor(record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """`record` with an empty decision maker and no maker basis or ref, when its maker is
+    the extractor as `read_people` reads it (the ref's name, else the stored name); None
+    when it is not. The record's other keys stay as stored."""
+    maker = _ref(record, "decision_maker")
+    if maker is None or maker.name != MINING_PROCESS:
+        return None
+    return {**record, "decision_maker": ""} | {k: None for k in _MAKER_EXTRAS if k in record}
+
+
+def served_record(
+    schema_name: str, record: dict[str, Any], states: Mapping[str, str]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """A stored record and its field states as a record read serves them. A decision whose
+    maker is the extractor serves `without_extractor`'s record, each of those fields that
+    held a value `absent`: what `read_people` serves, and what the maker backfill stores.
+    Any other record is served as stored."""
+    cleared = without_extractor(record) if schema_name == SCHEMA_NAME else None
+    if cleared is None:
+        return record, dict(states)
+    fields = ("decision_maker", *_MAKER_EXTRAS)
+    return cleared, dict(states) | {f: "absent" for f in fields if states.get(f) == "value"}
+
+
 def _ref_json(ref: PersonRef) -> str:
     return json.dumps(
         {"group": ref.group, "keys": list(ref.keys), "name": ref.name[:NAME_CHARS]},
@@ -184,7 +216,8 @@ def record_basis(
 
 
 _WORD: Final = re.compile(r"[^\W_]+")
-_MONTHS: Final = (
+# The months' names in calendar order, lower case.
+MONTHS: Final = (
     "january",
     "february",
     "march",
@@ -216,7 +249,7 @@ def names_person(text: str, value: str) -> bool:
 def _month(word: str) -> int:
     """The month `word` names in full or by its first three letters (`sept` too); 0 for
     none."""
-    for i, name in enumerate(_MONTHS, start=1):
+    for i, name in enumerate(MONTHS, start=1):
         if word in (name, name[:3]) or (word == "sept" and i == 9):
             return i
     return 0

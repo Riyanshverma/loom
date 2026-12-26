@@ -391,6 +391,16 @@ now), with `lines` (turn ranges count the whole text), and `turns_cursor` withou
 mirrored copy's marks or the replacers are read. A read without `include_turns` reads no
 turn array.
 
+Each turn's range and each low-confidence span's count the text the read serves as
+`content`, so `content[char_start:char_end]` is the turn's text as served. A default read
+leaves the [hidden passages](../features/knowledge.md#hidden-text) out, each with a
+separator beside it, while the map's ranges count the stored text: the read moves each
+range left by what the cuts before it removed and shrinks it by a cut inside it
+(`hidden_text.ranges_in_served`), and a turn or span that cuts leave out whole is not
+served, as its text is not. The cursor still counts the map's turns, so such a page lists
+fewer than 200. A person's read with `include_hidden` serves the stored text and the map's
+ranges as they are.
+
 A map read that fails fails a read with `include_turns`: an answer without turns would
 read as a meeting that has none. A read without it is served without `discussion`, as a
 failed marks read is served without marks, and `degraded` names `discussion_unread`.
@@ -437,7 +447,9 @@ A cited text is placed by where it stands in its document's text:
   path; a chunk without one names no turn), and a narrowed hit by its sentence window.
   Its turns' ranges count code points of the hit's `content`, clipped to it.
 - A synthesized answer's cited chunk by its chunk's start and end, read from the
-  document's chunks. Its ranges count the document's text.
+  document's chunks. Its ranges count the document's stored text, which `knowledge.get`
+  serves as `content` while it leaves no hidden passage out before them: the answer reads
+  no document text to place the cuts.
 - A found quote by its place in the raw text. The check compares a canonical form
   (`compared_text`), so `discussion.raw_index` maps a place in that form back to whole
   words of the raw text, one index per document whatever the number of quotes; a text

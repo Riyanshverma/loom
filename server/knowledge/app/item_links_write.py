@@ -1827,7 +1827,7 @@ _DERIVE_WORKER: Final = "item_links"
 async def held_positions(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
     """The positions of the owner `heads`, each a head's namespace and label columns, that
     derive nothing yet: until every live build copies an owner head's label columns onto
-    the links, facet values and record derived from it (`labels.derivation_gate`), an
+    the links, facet values and record derived from it (`labels.derivation_fleet_state`), an
     owner that is a shadow row or carries a label set or removals derives none, since an
     older build's rewrite of one would drop them. Those held back are counted in
     `loom.labels.derivation_skipped`; the gate is read only when there is one. A fleet
@@ -1837,7 +1837,7 @@ async def held_positions(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
     held = frozenset(i for i, head in enumerate(heads) if not derivable([head], gated=False)[0])
     if not held:
         return frozenset()
-    gate = await labels.derivation_gate()
+    gate = await labels.derivation_fleet_state()
     if gate is None:
         raise rollout_refusal()
     if gate:

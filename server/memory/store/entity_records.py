@@ -714,7 +714,9 @@ async def by_name_keys(
     """For each of `queries`, a name's blocking keys, the served records of `kind` in the
     namespace filed under one of them, the `pool` with most keys in common first and then
     by key: one statement per NAME_QUERIES_MAX queries, or fewer where their keys outgrow
-    a form field, none for a query with no key."""
+    a form field, none for a query with no key. Each record is a pool record
+    (`_pool_record`): its name keys, aliases and attributes are empty and its source class
+    is ''."""
     client = ch or _default_client()
     out: list[list[EntityRecord]] = [[] for _ in queries]
     asked = [(i, sorted(set(q))) for i, q in enumerate(queries) if q]
@@ -750,7 +752,9 @@ async def holders_by_match_key(
 ) -> dict[str, list[EntityRecord]]:
     """Match key -> the served records of `kind` in the namespace that hold it, by key, at
     most `pool` of each; a key no record holds is absent. One statement per
-    HOLDER_KEYS_MAX keys, or fewer where they outgrow a form field."""
+    HOLDER_KEYS_MAX keys, or fewer where they outgrow a form field. Each record is a pool
+    record (`_pool_record`): its name keys, aliases and attributes are empty and its
+    source class is ''."""
     client = ch or _default_client()
     out: dict[str, list[EntityRecord]] = {}
     for batch in batched(sorted(set(match_keys)), HOLDER_KEYS_MAX):

@@ -82,7 +82,7 @@ from server.live.api.models import (
     ReducePlan,
 )
 from server.live.api.models_sources import RESERVED_NAMES
-from server.live.app import broker, engines, handles, registration_tiers, registrations
+from server.live.app import broker, engines, handles, proven, registration_tiers, registrations
 from server.live.app import sources as source_handlers
 from server.live.app.handles import (
     HandleExpired,
@@ -127,6 +127,7 @@ from server.live.domain.model import (
     Spec,
     op_mode,
 )
+from server.live.domain.proven import proven_tables
 from server.live.domain.spec import (
     Bound,
     ParamRefusal,
@@ -746,18 +747,22 @@ async def suggestion_rewrite(
     `sql_refused`, or with its own sentence and rule (`text`, `rule`: an ad hoc PromQL
     call's): the rule's sentence and name, the source's operations the caller's
     audience admits that best match what the statement names (`suggest.rank_operations`),
-    and an excerpt of the schema of the tables it most likely meant, each naming its
-    schema card, within
-    `suggest.REWRITE_MAX_CHARS`. Operations are best effort: a store that fails while
-    they are read leaves the sentence, which then never says none is open to the caller,
-    and the excerpt."""
+    for `sql_refused` the proven queries of a ClickHouse source over the source's tables
+    the statement names (`proven.examples`), and an excerpt of the schema of the tables it
+    most likely meant, each naming its schema card, within `suggest.REWRITE_MAX_CHARS`.
+    Operations and proven queries are best effort: a store that fails while operations are
+    read leaves the sentence, which then never says none is open to the caller, and the
+    excerpt. The proven queries and the spec are read together, and the records of those
+    the bound leaves listed are served (`proven.note_served`)."""
     reg = row.registration()
-    read = True
-    try:
-        spec = await registrations.active_spec(reg)
-    except Exception as e:  # noqa: BLE001 — suggestions are best effort; the refusal stands
-        log.warning("live ad hoc suggestions unread: %s", type(e).__name__)
-        spec, read = None, False
+    refused = refusal is not None or rule is not None
+
+    async def proven_queries() -> list[proven.Offer]:
+        if refusal is None or row.engine != "clickhouse":
+            return []
+        return await proven.examples(row, proven_tables(named.tables, row.objects))
+
+    offered, (spec, read) = await asyncio.gather(proven_queries(), _suggested_spec(reg))
     ops = [
         op
         for op in (spec.operations.values() if spec is not None else ())
@@ -783,12 +788,25 @@ async def suggestion_rewrite(
     tables = suggest.excerpt_tables(named, first, row.objects)
     described = {o.object: o for o in schema_text.objects_from_json(row.objects_json)}
     prefix = f"{row.namespace}/{row.source_name}"
-    return suggest.bounded_rewrite(
+    rewrite = suggest.bounded_rewrite(
         {"text": sentence, "rule": rule or (refusal.rule if refusal is not None else None)},
         [_suggestion(f"{prefix}/{op.id}", op) for op in ranked],
         [described[t] for t in tables if t in described],
         {t: schema_cards.card_address(row.source_name, t) for t in tables},
+        [q.model_dump(mode="json") for _, q in offered] if refused else None,
     )
+    proven.note_served(row, offered, rewrite)
+    return rewrite
+
+
+async def _suggested_spec(reg: Registration) -> tuple[Spec | None, bool]:
+    """The source's active spec for a refusal's suggestions, and whether it was read: a
+    store that fails is logged and answers (None, False), and the refusal stands."""
+    try:
+        return await registrations.active_spec(reg), True
+    except Exception as e:  # noqa: BLE001 — suggestions are best effort; the refusal stands
+        log.warning("live ad hoc suggestions unread: %s", type(e).__name__)
+        return None, False
 
 
 async def _route(
@@ -1143,14 +1161,17 @@ async def _answer(plan: _Planned, r: LegResult, reach: LiveReach) -> LiveCallRes
 
 def _read(at: int, plan: _Planned, r: LegResult, table: ResultTable, base: LiveCallResult) -> _Done:
     """A call that read rows: its receipt over every row read, and what a cut stores. An
-    ad hoc call's handle stores neither its statement nor its digest, so it names no call
-    that makes it again. An engine's own cut (a series cap) counts rows it never
-    returned: the call answers that total, and its handle stores the rows it holds as its
-    total, so a page counts no row past them."""
+    ad hoc call binds no parameters, so its receipt names the digest of the statement it
+    sent in their place: two statements that answer the same rows have two receipts. Its
+    handle stores neither its statement nor its digest, so it names no call that makes it
+    again. An engine's own cut (a series cap) counts rows it never returned: the call
+    answers that total, and its handle stores the rows it holds as its total, so a page
+    counts no row past them."""
     leg, bound, call = plan.leg, plan.bound, plan.call
     reg = leg.registration
     adhoc = leg.kind in _ADHOC_KINDS
-    digest = receipts.result_digest_of(plan.op, bound.digest, table.columns, table.rows_sha256)
+    receipted = r.digest if adhoc else bound.digest
+    digest = receipts.result_digest_of(plan.op, receipted, table.columns, table.rows_sha256)
     totals = None
     if table.total_exact and table.total > len(table.rows):
         totals = (table.total, True)
@@ -1164,7 +1185,7 @@ def _read(at: int, plan: _Planned, r: LegResult, table: ResultTable, base: LiveC
             digest=digest,
             op=plan.op,
             params=bound.resolved,
-            params_digest=bound.digest,
+            params_digest=receipted,
             rows=len(table.rows),
         ),
         namespace=reg.namespace,

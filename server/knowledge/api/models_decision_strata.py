@@ -35,13 +35,15 @@ class SampleRuleIn(BaseModel):
 
 
 class DecisionSampleInput(BaseModel):
-    """Draw, read or close a namespace's measurement task of mined decisions."""
+    """Draw, read, report on or close a namespace's measurement task of mined decisions."""
 
     org: str
     namespace: str
-    # `draw` a new task (refused while one is open), `get` a task, `close` it.
-    action: Literal["draw", "get", "close"]
-    # With `get` or `close`, the task; '' names the open task, else the newest closed one.
+    # `draw` a new task (refused while one is open), `get` a task with its stored report,
+    # `report` to compute and store the task's figures, `close` it.
+    action: Literal["draw", "get", "report", "close"]
+    # With `get`, `report` or `close`, the task; '' names the open task, else the newest
+    # closed one.
     task_id: str = Field(default="", max_length=64)
     # With `draw` only: the rule the task is drawn by; unset takes every default.
     rule: SampleRuleIn | None = None
@@ -62,8 +64,10 @@ class DecisionSampleInput(BaseModel):
 
 
 class OriginProgress(BaseModel):
-    # Mined decisions drawn for the precision sample.
+    # Mined decisions drawn for the precision sample, and those a person's review stands on
+    # (confirmed, corrected or marked wrong).
     precision_drawn: int = 0
+    precision_reviewed: int = 0
     # Documents drawn for the labelling sample.
     documents_drawn: int = 0
     # Documents a link of a sampled document joined to its set.
@@ -106,6 +110,42 @@ class SampledItemOut(BaseModel):
     memory_key: str = ""
 
 
+class FigureOut(BaseModel):
+    # The items the figure counts as hits, and the items it counts.
+    hits: int = 0
+    n: int = 0
+    # hits / n and its Wilson 95% interval; null over no items.
+    value: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    # `pass`; `fail`, below the gate; `too_few`, over fewer than 30 items, which never
+    # alerts; `not_measured`, a people figure no review can correct yet, which never alerts.
+    state: Literal["pass", "fail", "too_few", "not_measured"] = "too_few"
+
+
+class OriginFigures(BaseModel):
+    # From the reviewed precision sample: mined decisions a person kept, and among them the
+    # decision makers, owners and due dates a person kept.
+    decision_precision: FigureOut = Field(default_factory=FigureOut)
+    maker_precision: FigureOut = Field(default_factory=FigureOut)
+    owner_precision: FigureOut = Field(default_factory=FigureOut)
+    due_precision: FigureOut = Field(default_factory=FigureOut)
+    # From the labelled documents: gold decisions a mined decision found, and gold owners
+    # it named.
+    decision_recall: FigureOut = Field(default_factory=FigureOut)
+    owner_recall: FigureOut = Field(default_factory=FigureOut)
+    # From the linked sets whose every document has settled gold (two agreeing labels or
+    # an adjudication): item pairs a mined decision joined that state one decision, and
+    # such pairs it joined.
+    lineage_precision: FigureOut = Field(default_factory=FigureOut)
+    lineage_recall: FigureOut = Field(default_factory=FigureOut)
+
+
+class SourceFigures(BaseModel):
+    decision_precision: FigureOut = Field(default_factory=FigureOut)
+    decision_recall: FigureOut = Field(default_factory=FigureOut)
+
+
 class DecisionSampleOutput(BaseModel):
     # '' with state `none`.
     task_id: str = ""
@@ -125,6 +165,17 @@ class DecisionSampleOutput(BaseModel):
     hidden_items: int = 0
     # Pass as `cursor` for the next page; '' on the last.
     next_cursor: str = ""
+    # The task's latest report, as `report` computed it: every figure per drawn origin
+    # with its interval and state; empty before the first report.
+    figures: dict[str, OriginFigures] = Field(default_factory=dict)
+    # The latest report's decision precision and recall per source.
+    by_source: dict[str, SourceFigures] = Field(default_factory=dict)
+    # The origins with a figure below the gate in the latest report.
+    below_gate: list[str] = Field(default_factory=list)
+    # When the latest report was computed (UTC); null before the first.
+    reported_at: datetime | None = None
+    # The origins Loom ships decision mining on for, whose public stratum passed the gate.
+    public_default_origins: list[str] = Field(default_factory=list)
 
 
 # A label holds references only: spans, pointers and dates, never an item's words. Each of

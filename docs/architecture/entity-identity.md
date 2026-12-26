@@ -731,8 +731,9 @@ A namespace's pass reads from its watermark, a `code_index_state` row
 mention address it read and the `(version, kind, key)` of the last record. One write gives many
 rows one version, so a window ends at a row, not at a version, and the next pass reads on from
 that row. A window leaves out rows less than 2 minutes old, since such a row may still land
-behind one already read (a slow insert, a replica behind); they wait for a later pass. Both
-windows read with sequential consistency:
+behind one already read (a slow insert, a replica behind); they wait for a later pass. The
+watermark is read with sequential consistency, since the window before may have moved it a moment
+ago on another replica, and so are both windows:
 
 1. **Mentions.** The entity addresses the namespace's live `mentions` links wrote since the
    watermark, at most 2,000 a pass. An address that an alias row or a record key of the namespace

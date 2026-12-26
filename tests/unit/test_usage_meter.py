@@ -746,6 +746,7 @@ async def test_an_mcp_replay_is_not_billed(
         input_obj=None,
         request_id="r",
         stamped_run=False,
+        toolset=None,
         listing=lambda: mcp_listing(None, None),
     )
     response, _, _ = await mcp_call._idempotency_gate(call, "memory.set", "k")  # type: ignore[arg-type]
@@ -879,8 +880,10 @@ def test_the_assistants_charge_for_a_call_with_no_usage_is_estimated() -> None:
 
     generation = SimpleNamespace(record_accounting=lambda **_: None)
     # Sent, and failed before its usage arrived: charged its reservation.
+    turn = models.Turn()
+    turn.mark_sent()
     with customer.for_org("acme"):
-        agent._account(agent.State(), models.Turn(sent=True), "gpt-4o", 0.25, generation)
+        agent._account(agent.State(), turn, "gpt-4o", 0.25, generation)
     assert _spend() == (250_000_000, 250_000_000)
 
 
@@ -888,15 +891,11 @@ def test_vertex_charges_an_unreported_reply_as_estimated() -> None:
     pytest.importorskip("google.auth")
     from server.llm import vertex
 
-    generation = SimpleNamespace(
-        record_accounting=lambda **_: None, record_content=lambda **_: None
-    )
+    generation = SimpleNamespace(record_accounting=lambda **_: None)
     with customer.for_org("acme"):
         vertex._report_unreported(
             generation,
             "gpt-4o",  # any priced model: an unpriced one is charged 0
-            SimpleNamespace(system="s", user="u"),  # type: ignore[arg-type]
-            SimpleNamespace(text="t"),  # type: ignore[arg-type]
             {"contents": "a question"},
             100,
         )

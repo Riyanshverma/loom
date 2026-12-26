@@ -218,7 +218,8 @@ def _written(base: str, org: str, ns: str) -> None:
     """`ns` exists, holding one memory."""
     writer = _token(org, [ns], role="writer", flags=None, subject="sa:bot-flags-writer")
     body = {"org": org, "namespace": ns, "agent": "itest", "memory_key": "fact/1"}
-    r = _post(base, writer, "memory.set", {**body, "value": _FACT})
+    # `labels: []`: the writer, a bot, declares content from outside Loom.
+    r = _post(base, writer, "memory.set", {**body, "value": _FACT, "labels": []})
     assert r.status_code == 200, r.text[:300]
 
 
@@ -280,7 +281,8 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
     assert _claim(token) == bot_flags.to_claim(bot_flags.from_row(bot_flags.to_row(flags)))
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     at = {"org": org, "namespace": ns}
-    fact = {**at, "agent": "itest", "memory_key": "fact/1", "value": _FACT}
+    # `labels: []`: the writer, a bot, declares content from outside Loom.
+    fact = {**at, "agent": "itest", "memory_key": "fact/1", "value": _FACT, "labels": []}
     assert _post(base, writer, "memory.set", fact).status_code == 200
     refused: list[str] = []
     for op, body in (
@@ -351,7 +353,8 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     assert _claim(granter) == {"grants_only": True, "grants_only_max_role": "viewer"}
     assert _claim(twin) is None
     fact = {"org": org, "namespace": held, "agent": "itest", "memory_key": "fact/1"}
-    wrote = _post(base, twin, "memory.set", {**fact, "value": _FACT})
+    # `labels: []`: the twin, a bot, declares content from outside Loom.
+    wrote = _post(base, twin, "memory.set", {**fact, "value": _FACT, "labels": []})
     assert wrote.status_code == 200, wrote.text[:300]
 
     def answer(token: str, op: str, namespace: str, body: dict[str, Any]) -> httpx.Response:

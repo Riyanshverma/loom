@@ -1277,10 +1277,12 @@ class _Run:
             return "skipped", "run from the redaction records"
         if self.memory_store != self.restored:
             return "skipped", f"memory is in {self.memory_store}, which was not restored"
-        if self.memory_store == "clickhouse" and await _live_head(record.org, memory_id, version):
-            return "re-issue", REDACTED_HEAD
-        self.tallied["redactions"] += 1
         if not self.apply:
+            if self.memory_store == "clickhouse" and await _live_head(
+                record.org, memory_id, version
+            ):
+                return "re-issue", REDACTED_HEAD
+            self.tallied["redactions"] += 1
             return "would apply", f"memory {memory_id} v{version}"
         await self._read_registry()
         actor = str(record.doc.get("actor") or "")
@@ -1291,6 +1293,9 @@ class _Run:
             "redaction_reason": f"|{actor}",
         }
         state = await restore_reconcile.replay_redaction(entry, self.memory_store)
+        if state == "refused":
+            return "re-issue", REDACTED_HEAD
+        self.tallied["redactions"] += 1
         return "applied", f"memory {memory_id} v{version}: {state}"
 
     async def clear(self, record: Opened) -> RecordOutcome:
@@ -1346,7 +1351,8 @@ _REPLAYS: Final[Mapping[str, Callable[[_Run, Opened], Awaitable[RecordOutcome]]]
 
 async def _live_head(org: str, memory_id: str, version: int) -> bool:
     """Whether `version` of `memory_id` is its key's live head, which `memory.redact`
-    refuses (`curation.refuses_head`)."""
+    refuses (`curation.refuses_head`): a dry run's check, which an apply leaves to the
+    redaction replay's own."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
 

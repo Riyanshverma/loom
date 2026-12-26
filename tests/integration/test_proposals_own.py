@@ -70,6 +70,7 @@ class _Space:
         namespace. Returns its content hash."""
         body: dict[str, Any] = {"agent": "a", "memory_key": key, "value": text, "proposed": True}
         body["tags"] = TAGS
+        body["labels"] = []
         if capture:
             body.update(session_id="s1", source_trace="conversation:t1")
         wrote = self.call("memory.set", body, token)

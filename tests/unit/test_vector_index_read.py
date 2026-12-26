@@ -24,6 +24,7 @@ the request could not read when warm named `cold`.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import math
@@ -52,7 +53,7 @@ from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.live_chunks import live_copy_at_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import source_candidates
-from server.knowledge.store.vector_copy import KEYED_ROWS
+from server.knowledge.store.vector_copy import COPY_TABLE, KEYED_ROWS
 from server.observability import degradations, provider_health
 from server.settings import settings as live
 from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, ddl, run
@@ -647,6 +648,7 @@ _NOT_A_FILTER = {
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
     "measured_from",  # the rewrite leg's statement measures a column from it, keeps every row
+    "every_joined",  # which words of `every_token` its terms look up among a chunk's words
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],
@@ -1598,6 +1600,29 @@ async def test_the_rewrite_leg_leaves_the_report_to_the_vector_leg(clock: Manual
     assert ch.calls[2][2]["q"] == [0.25] * WIDTH and hit.source_uri == "doc://a"
     assert report.vector_methods() == ["hnsw"] and report.vector_index_skipped() == []
     assert degradations.current() == []
+
+
+async def test_the_rewrite_leg_reads_its_distances_as_many_at_once_as_its_rows() -> None:
+    """A rewrite page past one batch of keys reads each key's distance from its copy row
+    beside its chunk row, `_READS_AT_ONCE` statements of each at a time: fewer leave the
+    page waiting on the distances."""
+    at_once = vector_index_read._READS_AT_ONCE
+    keys = [("docs", f"doc://{i}", 0, 1) for i in range(source_candidates.KEYED_BATCH * 10)]
+    open_now = {"copy": 0, "chunks": 0}
+    peak = dict(open_now)
+
+    class Reads:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            table = "copy" if f"FROM {COPY_TABLE} " in sql else "chunks"
+            open_now[table] += 1
+            peak[table] = max(peak[table], open_now[table])
+            await asyncio.sleep(0)
+            open_now[table] -= 1
+            return []
+
+    q = _q(measured_from=[0.25] * WIDTH)
+    await vector_index_read._hit_rows(q, keys, ["org = {org:String}"], {}, Reads())  # type: ignore[arg-type]
+    assert peak == {"copy": at_once, "chunks": at_once}
 
 
 async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock) -> None:

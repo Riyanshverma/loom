@@ -4,17 +4,19 @@ what an undeclared or a marked answer prints, and `loom knowledge source live`."
 from __future__ import annotations
 
 import argparse
+import asyncio
 import io
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
-from server.cli import _client, shell
+from server.cli import _client, import_recall, okf, shell
 from server.cli import knowledge_source as cli
-from tests.unit.cli_declaration_cases import CASES, HINT
+from tests.unit.cli_declaration_cases import AGENT, CASES, HINT
 from tests.unit.transcript_fakes import Server as TranscriptServer
 from tests.unit.transcript_source_fixtures import clean_client_env, write_claude_session
 
@@ -145,7 +147,7 @@ def test_the_header_is_sent_exactly_when_the_call_declares(
     """Fails when a request of the shared client lacks the header at a terminal, or
     carries it with standard output piped."""
     _streams(monkeypatch, out=True)
-    assert _client._headers("t")["X-Loom-Session-Protection"] == "v1"
+    assert _client.json_headers("t")["X-Loom-Session-Protection"] == "v1"
     _client.get_json("http://x/v1/health", "t")
     _client.post_json("http://x/v1/a.b", {}, "t")
     _client.post_bytes("http://x/v1/knowledge.upload", b"x", "t")
@@ -154,12 +156,127 @@ def test_the_header_is_sent_exactly_when_the_call_declares(
     assert sent[2].get_header("Content-type") == "application/octet-stream"
     del sent[:]
     _streams(monkeypatch, out=False, err=True)
-    assert "X-Loom-Session-Protection" not in _client._headers("t")
+    assert "X-Loom-Session-Protection" not in _client.json_headers("t")
     _client.get_json("http://x/v1/health", "t")
     _client.post_json("http://x/v1/a.b", {}, "t")
     _client.post_bytes("http://x/v1/knowledge.upload", b"x", "t")
     _client.post_op("http://x", "a.b", {}, "t")
     assert [req.get_header(HEADER) for req in sent] == [None] * 4
+
+
+_REFUSED = {"detail": {"code": "SESSION_PROTECTION_REQUIRED", "message": "declare it"}}
+
+
+def _import_client(answer: httpx.Response) -> tuple[okf._Client, list[httpx.Request]]:
+    """The client of `loom import` and `loom export`, answered `answer`, and its requests."""
+    requests: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requests.append(req)
+        return answer
+
+    client = okf._Client(argparse.Namespace(server_url="http://x"), "t")
+    client._c = httpx.AsyncClient(
+        base_url="http://x", headers=client._c.headers, transport=httpx.MockTransport(handler)
+    )
+    return client, requests
+
+
+def _memory_search(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response
+) -> tuple[int, list[dict[str, str]]]:
+    """What `loom memory-search` exits with when it is answered `answer`, and the headers it
+    sent."""
+    sent: list[dict[str, str]] = []
+
+    async def _post(self: Any, url: str, json: Any, headers: dict[str, str]) -> httpx.Response:
+        sent.append(headers)
+        return answer
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _post)
+    parser = argparse.ArgumentParser()
+    shell._add_memory_search_parser(parser.add_subparsers())
+    args = parser.parse_args(
+        ["memory-search", "--namespace", "n", "--query", "q", "--server-url", "http://x"]
+        + ["--token", "t", "--json"]
+    )
+    return int(args.func(args)), sent
+
+
+@pytest.mark.parametrize(
+    ("out", "env"),
+    [(True, {}), (False, {"LOOM_SESSION_PROTECTION": "v1"}), (False, {}), (True, AGENT)],
+    ids=["terminal", "piped_v1", "piped", "agent"],
+)
+async def test_import_export_and_memory_search_declare_as_the_shared_client_does(
+    monkeypatch: pytest.MonkeyPatch, out: bool, env: dict[str, str]
+) -> None:
+    """Fails when a command with an HTTP client of its own leaves the header out of a call
+    that declares, which a server with mirrored sources refuses at every write, or sends it
+    from a call that does not."""
+    _streams(monkeypatch, out, env=env)
+    want = "v1" if _client.declares() else None
+    client, requests = _import_client(httpx.Response(200, json={}))
+    async with client:
+        await client.post("memory.set", {})
+    assert [r.headers.get("X-Loom-Session-Protection") for r in requests] == [want]
+    assert requests[0].headers["Authorization"] == "Bearer t"
+    # The command starts a loop of its own.
+    answer = httpx.Response(200, json={"results": []})
+    code, searched = await asyncio.to_thread(_memory_search, monkeypatch, answer)
+    assert (code, [h.get("X-Loom-Session-Protection") for h in searched]) == (0, [want])
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_refused_memory_search_says_how_a_call_declares(
+    monkeypatch: pytest.MonkeyPatch, declared: bool
+) -> None:
+    """Fails when an undeclared search refused for it does not say so, or when another
+    refusal, or one of a call that declared, does."""
+    _, err = _streams(monkeypatch, out=declared)
+    assert _memory_search(monkeypatch, httpx.Response(409, json=_REFUSED))[0] == 1
+    assert (HINT in err.getvalue().splitlines()) is not declared
+    _, err = _streams(monkeypatch, out=declared)
+    assert _memory_search(monkeypatch, httpx.Response(409, json={"detail": "x"}))[0] == 1
+    assert HINT not in err.getvalue()
+
+
+async def test_an_import_says_once_how_a_call_declares(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a piped import that the server refuses at each row does not say how it
+    would declare, or says it at each row."""
+    _streams(monkeypatch, out=False)
+    client, _ = _import_client(httpx.Response(409, json=_REFUSED))
+    lines = []
+    async with client:
+        for _row in range(3):
+            with pytest.raises(RuntimeError) as refused:
+                await client.post("memory.set", {})
+            lines.append(str(refused.value))
+    assert lines[0].endswith(f"; {HINT}") and HINT not in "".join(lines[1:])
+
+
+async def test_recall_import_never_declares(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `import-recall` sends the header: the transcripts it posts can be of a
+    session that was flagged."""
+    clean_client_env(monkeypatch, tmp_path)
+    _streams(monkeypatch, out=True, env={"LOOM_SESSION_PROTECTION": "v1"})
+    sent: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(200, json={})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    args = argparse.Namespace(base_url="http://x", token="t")
+    write, close = await import_recall._recall_make_writer(args)
+    await write("conversation.append", {})
+    await close()
+    assert [r.headers.get("X-Loom-Session-Protection") for r in sent] == [None]
 
 
 @pytest.mark.parametrize("kind", ["json", "jsonl", "undo"])

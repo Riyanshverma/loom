@@ -13,6 +13,7 @@ and as each transport serves it.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -25,13 +26,14 @@ from server.core import ttl_cache
 from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import read_filters_bound, resolve_read_filters
 from server.memory.api.models_context import ContextPackInput
-from server.memory.app import context_pack
+from server.memory.app import context_pack, stored_advice
 from server.memory.app import namespace_health as nh
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
+from tests.unit.stored_advice_fake import StoredAdvice
 
 
 class _CH:
@@ -74,11 +76,11 @@ M_INDEX = "substring(value, 1, {index_clip:UInt32})"
 M_DOUBLE = "AND JSONType(value) = 'String' AND JSONType(JSONExtractString(value))"
 M_UNEMB = "AS error_class"
 M_HASHKEY = "match(memory_key, {hash_key_re:String})"
-M_COORD = "hasAny(splitByChar('/', lower(m.memory_key))"
+M_COORD = "{coord_segs:Array(String)}"
 M_VER = "FROM loom.memory_versions FINAL"
 M_PREFIX = "length(value) > {clip:UInt32}"
-M_OVER = "length(value) > {advisory:UInt32}"
-M_EPI = "length(value) > {episodic_chars:UInt32}"
+M_OVER = "value_len > {advisory:UInt32}"
+M_EPI = "value_len > {episodic_chars:UInt32}"
 
 # An unhealthy namespace: an object store.
 # The coordination read embeds the hot-key subquery, so its marker goes first.
@@ -115,6 +117,10 @@ def _wire(monkeypatch: pytest.MonkeyPatch, by_marker: dict[str, Any]) -> _CH:
     ch = _CH(by_marker)
     monkeypatch.setattr(na, "get_client", lambda: ch)
     return ch
+
+
+async def _audits_done() -> None:
+    await asyncio.gather(*nh._computing._running.values())
 
 
 # --- the service -------------------------------------------------------------
@@ -183,7 +189,7 @@ def test_service_caches_by_ttl(monkeypatch: pytest.MonkeyPatch, clock: ManualClo
         # recompute replaces it.
         assert await nh.namespace_health("o", "ns") is first
         assert await nh.namespace_health("o", "ns") is first
-        await asyncio.gather(*nh._computing._running.values())
+        await _audits_done()
         assert len(ch.sqls) == 2 * n
         assert await nh.namespace_health("o", "ns") is not first
         # Another namespace is its own entry.
@@ -221,29 +227,26 @@ def test_a_failed_refresh_keeps_the_health_it_was_to_replace(
     retry = 300
     monkeypatch.setattr(settings, "memory_namespace_health_failure_ttl_s", retry)
 
-    async def refreshes_done() -> None:
-        await asyncio.gather(*nh._computing._running.values())
-
     async def packs() -> None:
         first = await nh.namespace_health("o", "ns")
         computed_at = clock.t
         ch.by_marker = {**ch.by_marker, M_LIVE: RuntimeError("ch down")}
         clock.advance(3601)
         assert await nh.namespace_health("o", "ns") is first
-        await refreshes_done()
+        await _audits_done()
         degradations.begin()
         assert await nh.namespace_health("o", "ns") is first
         assert degradations.current() == []
         n = len(ch.sqls)
         clock.advance(retry + 1)
         assert await nh.namespace_health("o", "ns") is first
-        await refreshes_done()
+        await _audits_done()
         assert len(ch.sqls) > n  # retried after the failure's TTL
         while clock.t < computed_at + 2 * 3600 + retry:
             clock.advance(retry - 1)
             got = await nh.namespace_health("o", "ns")
             assert got is (first if clock.t < computed_at + 2 * 3600 else None), clock.t
-            await refreshes_done()
+            await _audits_done()
         assert "context.pack: namespace_health_dropped" in str(degradations.current())
 
     asyncio.run(packs())
@@ -351,7 +354,7 @@ def test_lookup_failure_returns_none_never_raises_and_is_held_briefly(
 
     async def retried() -> None:
         await nh.namespace_health("o", "ns")
-        await asyncio.gather(*nh._computing._running.values())
+        await _audits_done()
 
     asyncio.run(retried())
     assert len(ch.sqls) > n
@@ -371,6 +374,183 @@ def test_cache_is_size_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     for i in range(5):
         asyncio.run(nh.namespace_health("o", f"ns{i}"))
     assert len(nh._cache) == 3 and ("o", "ns0") not in nh._cache
+
+
+# --- the deployment's stored health ------------------------------------------
+
+
+_ADVICE = stored_advice.AdviceKey("o", "ns", nh.KIND, "", 7 * 86400)
+
+
+@pytest.fixture
+def stored(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> StoredAdvice:
+    return StoredAdvice(clock).install(monkeypatch)
+
+
+def _store_health(stored: StoredAdvice, age_s: float, *codes: str) -> None:
+    findings = [
+        {"code": c, "severity": "critical", "count": 7, "share": 0.5, "remedy": "r"} for c in codes
+    ]
+    stored.put(_ADVICE, age_s, {"findings": findings})
+
+
+def _codes(health: nh.NamespaceHealth | None) -> list[str]:
+    assert health is not None
+    return [f.code for f in health.findings]
+
+
+def test_an_audit_is_stored_for_every_process(
+    monkeypatch: pytest.MonkeyPatch, stored: StoredAdvice
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    first = asyncio.run(nh.namespace_health("o", "ns"))
+    assert first is not None and len(ch.sqls) == 6
+    assert stored.rows[_ADVICE][1] == {"findings": [dataclasses.asdict(f) for f in first.findings]}
+    nh.reset_cache()  # another process
+    again = asyncio.run(nh.namespace_health("o", "ns"))
+    assert again is not None and again.findings == first.findings
+    assert len(ch.sqls) == 6
+
+
+def test_a_stored_health_serves_until_the_ttl_from_its_audit(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, stored: StoredAdvice
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    _store_health(stored, 600, "exact_key_store")
+
+    async def packs() -> None:
+        health = await nh.namespace_health("o", "ns")
+        assert _codes(health) == ["exact_key_store"]
+        clock.advance(2999)
+        assert await nh.namespace_health("o", "ns") is health
+        assert ch.sqls == []
+        clock.advance(2)  # the stored audit is past the TTL: this process audits
+        assert await nh.namespace_health("o", "ns") is health
+        await _audits_done()
+        assert len(ch.sqls) == 6 and stored.rows[_ADVICE][0] == stored.at(0)
+        assert _codes(await nh.namespace_health("o", "ns")) != ["exact_key_store"]
+
+    asyncio.run(packs())
+
+
+@pytest.mark.parametrize(
+    ("age", "held"),
+    [(3600 + 400, False), (None, True), (2 * 3600, True)],
+    ids=["stored_past_the_ttl", "none_stored", "stored_too_old_to_serve"],
+)
+def test_a_process_audits_and_stores_when_it_takes_the_lease_or_has_no_answer_to_serve(
+    monkeypatch: pytest.MonkeyPatch, stored: StoredAdvice, age: int | None, held: bool
+) -> None:
+    """A stored health past the TTL is audited by the process that takes its lease. With
+    none young enough to serve, a process audits even while another holds the lease: the
+    pack waits on no other process."""
+    ch = _wire(monkeypatch, _SICK)
+    if age is not None:
+        _store_health(stored, age, "exact_key_store")
+    stored.held = held
+
+    async def packs() -> None:
+        degradations.begin()
+        health = await nh.namespace_health("o", "ns")
+        assert _codes(health) != ["exact_key_store"] and degradations.current() == []
+        assert len(ch.sqls) == 6 and stored.rows[_ADVICE][0] == stored.at(0)
+
+    asyncio.run(packs())
+
+
+def test_while_another_process_audits_the_stored_health_serves_and_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, stored: StoredAdvice
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    _store_health(stored, 3600 + 400, "exact_key_store")
+    stored.held = True
+
+    async def packs() -> None:
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        _store_health(stored, 0, "double_encoded_values")  # the other process stored its audit
+        clock.advance(stored_advice.RECHECK_S - 1)
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        await _audits_done()
+        assert stored.reads == 1
+        clock.advance(2)
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        await _audits_done()
+        assert stored.reads == 2
+        assert _codes(await nh.namespace_health("o", "ns")) == ["double_encoded_values"]
+        assert ch.sqls == []
+
+    asyncio.run(packs())
+
+
+def test_a_failed_audit_keeps_the_stored_health_until_twice_the_ttl_from_its_audit(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, stored: StoredAdvice
+) -> None:
+    ch = _wire(monkeypatch, {M_LIVE: RuntimeError("ch down")})
+    monkeypatch.setattr(settings, "memory_namespace_health_failure_ttl_s", 3600)
+    _store_health(stored, 600, "exact_key_store")
+
+    async def packs() -> None:
+        degradations.begin()
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        clock.advance(3000 + 1)  # the stored audit is past the TTL
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        await _audits_done()
+        assert ch.sqls and degradations.current() == []
+        clock.advance(3600 - 2)  # a second short of twice the TTL from that audit
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        clock.advance(2)
+        assert await nh.namespace_health("o", "ns") is None
+        assert "context.pack: namespace_health_dropped" in str(degradations.current())
+
+    asyncio.run(packs())
+
+
+def test_a_process_whose_audit_fails_serves_the_stored_health_it_was_to_replace(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, stored: StoredAdvice
+) -> None:
+    """Even with nothing cached: a process that just started, or dropped the namespace. It
+    audits again after the failure TTL."""
+    ch = _wire(monkeypatch, {M_LIVE: RuntimeError("ch down")})
+    _store_health(stored, 3600 + 400, "exact_key_store")
+
+    async def packs() -> None:
+        degradations.begin()
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        tried = len(ch.sqls)
+        assert tried and degradations.current() == []
+        clock.advance(settings.memory_namespace_health_failure_ttl_s - 1)
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        await _audits_done()
+        assert len(ch.sqls) == tried
+        clock.advance(2)
+        assert _codes(await nh.namespace_health("o", "ns")) == ["exact_key_store"]
+        await _audits_done()
+        assert len(ch.sqls) > tried
+
+    asyncio.run(packs())
+
+
+def test_the_stored_health_shape_is_pinned_to_its_kind() -> None:
+    """A check, a step, a finding field or a severity the summary gains or loses changes what
+    a stored body holds, and a check's new rule version changes what it finds: raise the
+    number in `nh.KIND` with either, so no build reads a body of another shape or serves the
+    findings of another build's rules."""
+    shape = (
+        nh.KIND,
+        tuple(f.name for f in dataclasses.fields(nh.HealthFinding)),
+        nh.HEALTH_CHECKS,
+        tuple(na._CONTRACT[check].version for check in nh.HEALTH_CHECKS),
+        nh.HEALTH_SUMMARY_STEPS,
+        nh.HEALTH_SEVERITIES,
+    )
+    assert shape == (
+        "namespace_health/1",
+        ("code", "severity", "count", "share", "remedy"),
+        ("exact_key_store", "double_encoded_values", "unembedded_rows", "coordination_as_memory"),
+        (5, 1, 2, 2),
+        ("summary_live", "summary_ledger"),
+        ("critical", "warning"),
+    )
 
 
 def test_healthy_namespace_renders_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

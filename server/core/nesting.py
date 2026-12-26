@@ -1,10 +1,11 @@
-"""How deep a JSON value nests, and a copy of one cut at a level.
+"""How deep a JSON value nests, a copy of one cut at a level, and whether its keys, read as
+paths, give one path two values.
 
 An array or an object is one level, what it holds is one level deeper, and a scalar is
 level 0. Each dot in an object's key is one more level for what the key holds: the JSON
-column holds a dotted key as a path, one object per part. Both walks keep their own
-stack, so they read a value of any depth without recursion. They descend a `dict`, a
-`list` and a wire model (its instance dict): nothing else holds a parsed value.
+column holds a dotted key as a path, one object per part. Each walk keeps its own stack, so
+it reads a value of any depth without recursion. `nests_past` and `cut_copy` descend a
+`dict`, a `list` and a wire model (its instance dict): nothing else holds a parsed value.
 """
 
 from __future__ import annotations
@@ -58,6 +59,38 @@ def nests_past(value: Any, limit: int) -> bool:
                 stack.append((member, holder + 1))
             elif holder > limit:
                 return True
+    return False
+
+
+def repeats_a_path(value: dict[str, Any]) -> bool:
+    """Whether an object in `value` gives one path two values, or a value and members, each
+    key read as the path its dots spell: `{"a.b": 1, "a": {"b": 2}}`, `{"a": 1, "a.b": 2}`.
+    The JSON column refuses the first, and with it the whole insert, and the text it
+    renders of the second loses the value. A null member and an empty object take no path
+    there, an array is a value, and each object in an array has paths of its own. An object
+    that holds only such members still counts as members: kept out, it is served whole."""
+    at_one_path: list[list[dict[str, Any]]] = [[value]]
+    while at_one_path:
+        named: dict[str, list[Any]] = {}
+        for node in at_one_path.pop():
+            for key, member in node.items():
+                if member is None or member == {}:
+                    continue
+                part, dot, rest = key.partition(".")
+                named.setdefault(part, []).append({rest: member} if dot else member)
+        for members in named.values():
+            if all(isinstance(member, dict) for member in members):
+                at_one_path.append(members)
+                continue
+            if len(members) > 1:
+                return True
+            arrays = [members[0]] if isinstance(members[0], list) else []
+            while arrays:
+                for item in arrays.pop():
+                    if isinstance(item, dict):
+                        at_one_path.append([item])
+                    elif isinstance(item, list):
+                        arrays.append(item)
     return False
 
 

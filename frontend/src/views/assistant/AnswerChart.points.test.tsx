@@ -1,6 +1,8 @@
 // The dashboard draws the chat app's chart point for point: the chat app's recorded chart
 // (chat_app/tests/fixtures/answers/chart.json) is drawn as each mark, and each drawn mark
-// carries one value row of the spec, in order. Both clients also give the same chart words
+// carries one value row of the spec, in order. A pie whose rows repeat a category
+// (chat_app/tests/fixtures/answers/pie.json) draws a slice per row in its category's paint
+// and lists the category once. Both clients also give the same chart words
 // (chat_app/tests/fixtures/chart_words.json): the line for a chart left out, a chart's
 // accessible name and the marker shapes. The chat app's half is
 // chat_app/tests/test_charts.py. The files are absent from a frontend-only checkout, which
@@ -21,6 +23,7 @@ type Words = {
 };
 
 const fixtureText = await repositoryText("chat_app", "tests/fixtures/answers/chart.json");
+const pieText = await repositoryText("chat_app", "tests/fixtures/answers/pie.json");
 const wordsText = await repositoryText("chat_app", "tests/fixtures/chart_words.json");
 const words = wordsText === null ? null : (JSON.parse(wordsText) as Words);
 
@@ -51,6 +54,25 @@ describe("the chat app's chart in the dashboard", () => {
       expect(drawn).toEqual(spec.data.values.map((v) => [String(v.x), String(v.y), v.color ?? ""]));
     },
   );
+
+  it.skipIf(pieText === null)("draws each row of a repeated category as a slice in its paint", () => {
+    if (pieText === null) return;
+    const recorded = chartOf((JSON.parse(pieText) as { chart: unknown }).chart);
+    if (recorded === null) throw new Error("the recorded pie does not parse");
+    const values = (recorded.spec as Spec).data.values;
+    const categories = [...new Set(values.map((v) => String(v.x)))];
+    expect(categories.length).toBeLessThan(values.length);
+    render(<AnswerChart chart={recorded} />);
+    const slices = [...screen.getByRole("img").querySelectorAll('[data-mark="slice"]')];
+    expect(slices.map((el) => [el.getAttribute("data-x"), el.getAttribute("data-y")])).toEqual(
+      values.map((v) => [String(v.x), String(v.y)]),
+    );
+    const paint = new Map(slices.map((el) => [el.getAttribute("data-x"), el.getAttribute("fill")]));
+    expect(slices.map((el) => el.getAttribute("fill"))).toEqual(values.map((v) => paint.get(String(v.x))));
+    expect(new Set(paint.values()).size).toBe(categories.length);
+    const listed = screen.getAllByRole("listitem").map((li) => li.textContent?.split(": ")[0]);
+    expect(listed).toEqual(categories);
+  });
 });
 
 describe("the chart words the chat app gives too", () => {

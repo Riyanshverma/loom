@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhoAmI } from "../api";
+import type { DeploymentStatus } from "../api/deployment";
 import { operatorItems } from "../layout/Sidebar";
 import { Setup } from "../views/Setup";
 import { Deployment } from "../views/admin/Deployment";
@@ -42,6 +43,24 @@ const OLDER_REPLICA: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"] };
 
 const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.|deployment\.|org\.(list|get|create|update|delete)\b)/;
 const ORG_WIDE = "One user id, across the org";
+
+// A complete `deployment.status` answer that lists no move, absorb, next move or way in.
+// Typed as the page reads it, so a field the type gains fails this file's type check
+// until the stub answers it.
+const DEPLOYMENT_STATUS: DeploymentStatus = {
+  shape: "clickhouse",
+  deployment_id: "d-1",
+  authority: "clickhouse",
+  authority_epoch: 0,
+  clickhouse: { kind: "clickhouse", address: "ch:8123/loom", version: "26.11", secure: false },
+  postgres: null,
+  version: "1.5.0",
+  build_commit: "abc1234",
+  moves: [],
+  absorbs: [],
+  next_moves: [],
+  bring_in: [],
+};
 
 function sent(): string[] {
   return vi.mocked(fetch).mock.calls.map(([u]) => (u instanceof Request ? u.url : String(u)));
@@ -109,14 +128,7 @@ beforeEach(() => {
             changes: [],
             entries: [],
             ...EMPTY_NAMESPACE_HEALTH,
-            // deployment.status
-            shape: "clickhouse",
-            clickhouse: { kind: "clickhouse", address: "ch:8123/loom", version: "26.11", secure: false },
-            postgres: null,
-            moves: [],
-            absorbs: [],
-            next_moves: [],
-            bring_in: [],
+            ...DEPLOYMENT_STATUS,
           }),
           {
             status: 200,

@@ -100,6 +100,7 @@ from server.cli._client import (
     stored_without,
     typed_command,
     unapplied,
+    undeclared_hint,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -1859,8 +1860,8 @@ def _call(
         refusal = detail if isinstance(detail, dict) else {}
         code = str(refusal.get("code") or "")
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
-        if code == "SESSION_PROTECTION_REQUIRED" and not declares():
-            lines.append(UNDECLARED_HINT)
+        if hint := undeclared_hint(code):
+            lines.append(hint)
         if status == 401 and not token:
             lines.append(not_signed_in(args))
         if lines:

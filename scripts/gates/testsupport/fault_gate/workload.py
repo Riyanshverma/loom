@@ -197,6 +197,14 @@ def _short(body: Any) -> bool:
     )
 
 
+def _stored_scope(op: schedule.Op) -> tuple[str, str]:
+    """The user and session `op`'s write is stored under. A document's body names neither,
+    so it is stored under '-' for both."""
+    if op.op == "knowledge.upsert":
+        return "-", "-"
+    return op.user_id, op.session_id
+
+
 class Workload:
     """The writers, readers, erasures and admin changes, over servers A, B and C.
 
@@ -291,19 +299,18 @@ class Workload:
     async def write(self, op: schedule.Op, server: str | None = None) -> None:
         if self.blocked(op):
             return
+        user_id, session_id = _stored_scope(op)
         if op.op == "memory.bulk_set":
             await self.bulk_set(
                 op.org,
                 op.namespace,
                 [op.key, f"{op.key}-b", f"{op.key}-c"],
-                op.user_id,
-                op.session_id,
+                user_id,
+                session_id,
                 server,
             )
             return
-        w = self._write(
-            op.op, op.org, op.namespace, op.key, user_id=op.user_id, session_id=op.session_id
-        )
+        w = self._write(op.op, op.org, op.namespace, op.key, user_id=user_id, session_id=session_id)
         ident = w.ident()
         body: dict[str, Any] = {"org": op.org}
         value = text(self.rng, w.sentinel)
@@ -317,9 +324,7 @@ class Workload:
             body |= self._ident(op) | {"memory_key": op.key}
             w.sentinel = ""
         elif op.op == "knowledge.upsert":
-            # A document is stored under no user or session, as the body names none.
             w.key = f"https://docs.example.com/{op.org}/{op.namespace}/{op.key}"
-            w.user_id = w.session_id = "-"
             body |= {
                 "namespace": op.namespace,
                 "source_uri": w.key,
@@ -552,6 +557,7 @@ class Workload:
         from t_stop to t_done)."""
         if op.org in self.stopped_orgs:
             return True
+        user_id, session_id = _stored_scope(op)
         probe = Write(
             0,
             op.op,
@@ -559,8 +565,8 @@ class Workload:
             op.namespace,
             op.key,
             agent=AGENT,
-            user_id=op.user_id,
-            session_id=op.session_id,
+            user_id=user_id,
+            session_id=session_id,
         )
         for e in self.ledger.erasures:
             if not e.holds(probe):

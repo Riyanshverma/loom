@@ -19,6 +19,8 @@ from server.core.ch import get_client, own_write_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import BASES
 from server.core.versions import next_version
 from server.identity.api.models_namespace_catalog import (
     NamespaceListCategoriesInput,
@@ -362,6 +364,7 @@ async def write_category[Answer: BaseModel](
         # ClickHouse's clock and the name's newest row, not this host's clock: under FINAL
         # the highest version is the live category whichever host wrote it.
         row["version"] = await next_version(ch, "loom.categories", key)
+        await class_index.write_rows("categories", [row], ch=ch)
         await ch.insert("loom.categories", [row])
     return None
 
@@ -556,32 +559,54 @@ async def handle_namespace_search_categories(
     except Exception:  # noqa: BLE001 — embed failure answers no categories
         return NamespaceSearchCategoriesOutput(results=[])
 
-    rows = await get_client().query_all(
-        """
-        SELECT
-            category_id,
-            name,
-            description,
-            substring(summary, 1, 280) AS summary_excerpt,
-            cosineDistance(embedding, {q:Array(Float32)}) AS distance
-        FROM loom.categories FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND embedding_dim > 0
-          AND embedding_model = {model:String}
-          AND embedding_dim = {dim:UInt32}
-          AND tombstoned_at IS NULL
-        ORDER BY distance ASC, category_id ASC
-        LIMIT {top_k:UInt32}
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "q": q_vec,
-            "model": embedder.model_name,
-            "dim": len(q_vec),
-            "top_k": int(input.top_k),
-        },
+    ch = get_client()
+    params = {
+        "org": input.org,
+        "ns": input.namespace,
+        "q": q_vec,
+        "model": embedder.model_name,
+        "dim": len(q_vec),
+    }
+
+    async def category_rows(
+        keys: list[Any] | None, limit: int, *, codes: bool
+    ) -> list[dict[str, Any]]:
+        # The statement sends no codes-first settings, so a scan reads the full vectors
+        # whatever `codes` asks.
+        keyed = f"AND {BASES['categories'].key_restriction}" if keys is not None else ""
+        bound = {**params, "top_k": limit, **({"ck": keys} if keys is not None else {})}
+        rows: list[dict[str, Any]] = await ch.query_all(
+            f"""
+            SELECT
+                category_id,
+                name,
+                description,
+                substring(summary, 1, 280) AS summary_excerpt,
+                cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+            FROM loom.categories FINAL
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND embedding_dim > 0
+              AND embedding_model = {{model:String}}
+              AND embedding_dim = {{dim:UInt32}}
+              AND tombstoned_at IS NULL
+              {keyed}
+            ORDER BY distance ASC, category_id ASC
+            LIMIT {{top_k:UInt32}}
+            """,
+            params=bound,
+        )
+        return rows
+
+    rows = await class_index.nearest(
+        "categories",
+        input.org,
+        input.namespace,
+        model=embedder.model_name,
+        vector=q_vec,
+        limit=int(input.top_k),
+        run=category_rows,
+        ch=ch,
     )
     return NamespaceSearchCategoriesOutput(
         results=[

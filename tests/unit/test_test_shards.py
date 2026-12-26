@@ -7,7 +7,9 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -237,11 +239,15 @@ def test_the_command_merges_into_the_weights_file_the_environment_names(
     assert json.loads(default.read_text()) == {_OTHER: 4.0}
 
 
+def _jobs() -> dict[str, dict[str, Any]]:
+    """The jobs of `ci.yml`, by job id."""
+    return yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+
+
 def test_the_weights_job_runs_after_a_failed_part_and_not_in_a_cancelled_run() -> None:
     """Fails when the job is skipped after a failed part (no status function in its
     condition), or starts in a run a newer push cancelled (`always()`)."""
-    workflow = yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())
-    job = workflow["jobs"]["shard-weights"]
+    job = _jobs()["shard-weights"]
     assert set(job["needs"]) == {"validate-ref", "unit", "integration", "integration-postgres"}
     assert job["if"] == "${{ !cancelled() && needs.validate-ref.result == 'success' }}"
 
@@ -319,23 +325,169 @@ def test_a_file_pytest_ignores_takes_no_share_of_a_part(
     assert files[0] | files[1] == set(rest)
 
 
+def _split_steps() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """Each step of `ci.yml` that sets LOOM_TEST_SHARD, as (job id, job, step)."""
+    return [
+        (job_id, job, step)
+        for job_id, job in _jobs().items()
+        for step in job.get("steps", [])
+        if step.get("env", {}).get("LOOM_TEST_SHARD")
+    ]
+
+
+def _numbered_parts(job: dict[str, Any]) -> list[int]:
+    return [int(p) for p in job["strategy"]["matrix"]["part"] if str(p).isdecimal()]
+
+
 def test_a_job_split_by_its_parts_runs_every_share() -> None:
     """Fails when a job's LOOM_TEST_SHARD count and its numbered matrix parts disagree: a
-    part past the count is refused, and a share that no part runs is never tested."""
-    workflow = yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())
-    split = 0
-    for job in workflow["jobs"].values():
-        for step in job.get("steps", []):
-            spec = str(step.get("env", {}).get("LOOM_TEST_SHARD", ""))
-            count = re.fullmatch(r"\$\{\{ matrix\.part \}\}/(\d+)", spec)
-            if not count:
-                continue
-            n = int(count.group(1))
-            parts = [int(p) for p in job["strategy"]["matrix"]["part"] if str(p).isdecimal()]
-            assert sorted(parts) == list(range(1, n + 1)), job["name"]
+    part past the count is refused, and a share that no part runs is never tested. Fails too
+    when the step that combines the unit parts' coverage data for the changed-line report
+    lists another count: the report then leaves out a part's lines, or the step fails on a
+    part that does not exist."""
+    steps = _split_steps()
+    # The script lines of the changed-line report's job: a comment that holds the list is
+    # not one of them.
+    combine = [
+        line.strip()
+        for step in _jobs()["python-patch-coverage"]["steps"]
+        for line in str(step.get("run", "")).splitlines()
+    ]
+    for _, job, step in steps:
+        count = str(step["env"]["LOOM_TEST_SHARD"]).removeprefix("${{ matrix.part }}/")
+        parts = _numbered_parts(job)
+        if count == "${{ strategy.job-total }}":
+            # The job total is the part count only where the numbered parts are the whole matrix.
+            matrix = job["strategy"]["matrix"]
+            assert list(matrix) == ["part"] and len(parts) == len(matrix["part"]), job["name"]
+            n = len(parts)
+            assert f"parts=(.coverage.unit-{{1..{n}}})" in combine, "the report's part list"
+        else:
+            n = int(count)
             assert f"of {n}" in job["name"]
-            split += 1
-    assert split == 2, "the integration parts and the Postgres storage parts"
+        assert sorted(parts) == list(range(1, n + 1)), job["name"]
+    jobs = sorted(job_id for job_id, _, _ in steps)
+    assert jobs == ["integration", "integration-postgres", "unit"]
+
+
+# For each job that splits its files (LOOM_TEST_SHARD): the most minutes of recorded seconds
+# its heaviest part may hold, and the limit (`timeout-minutes`) that bound is sized for.
+# - unit: four workers collect a part in about 0.12 of its recorded seconds and run it in
+#   about 0.6 of them, after the setup: a part of 40 minutes takes about 32 of the limit's 40.
+# - integration: one process takes about 1.33 times a part's recorded seconds, after about
+#   3 minutes of setup: a part of 36 minutes takes about 51 of the limit's 60, and the 9
+#   left are for part 2, which also runs the governance outbox file against a second server.
+# - integration-postgres: one process takes about 1.3 times a part's recorded seconds: a part
+#   of 50 minutes takes about 65 of the limit's 120, before the setup, the reconcile drills
+#   and part 1's steps (the cases without the latch and the durability drills).
+_FIT = {"unit": (40, 40), "integration": (36, 60), "integration-postgres": (50, 120)}
+
+
+def _part_limit(job: dict[str, Any]) -> int:
+    """The `timeout-minutes` of a numbered part: the number, or the second one of an
+    expression that gives the isolation part another."""
+    limit = str(job["timeout-minutes"])
+    numbered = re.fullmatch(r"\$\{\{ matrix\.part == 'isolation' && \d+ \|\| (\d+) \}\}", limit)
+    return int(numbered.group(1) if numbered else limit)
+
+
+def _heaviest(weights: Mapping[str, float], parts: int) -> float:
+    """The seconds of the heaviest of `parts` parts of `weights`."""
+    load = [0.0] * parts
+    for name, part in _shards.assign(weights, parts).items():
+        load[part - 1] += weights[name]
+    return max(load)
+
+
+def _misfits(
+    job: str, weights: Mapping[str, float], parts: int, limit: int, fit: tuple[int, int]
+) -> list[str]:
+    """What keeps `job`, which splits `weights` into `parts` parts under a limit of `limit`
+    minutes, from ending inside that limit, by its `fit` (an entry of `_FIT`); empty when
+    nothing does."""
+    bound, sized_for = fit
+    said = []
+    if limit < sized_for:
+        said.append(
+            f"{job}: a part's limit is {limit} minutes and its bound of {bound} minutes of "
+            f"recorded seconds is sized for {sized_for}. Raise timeout-minutes in "
+            ".github/workflows/ci.yml, or size the bound in _FIT for the limit."
+        )
+    heaviest = _heaviest(weights, parts)
+    if heaviest > bound * 60:
+        alone = max(weights, key=lambda name: weights[name])
+        if weights[alone] > bound * 60:
+            fix = (
+                f"no part count fits, since {alone} alone holds {weights[alone] / 60:.1f} "
+                "minutes. Split that file."
+            )
+        else:
+            fits = next(
+                n for n in range(parts + 1, len(weights) + 1) if _heaviest(weights, n) <= bound * 60
+            )
+            fix = (
+                f"{fits} parts fit. Write that count in the job's matrix.part in "
+                ".github/workflows/ci.yml and in each place the comment beside it names."
+            )
+        said.append(
+            f"{job}: the heaviest of its {parts} parts holds {heaviest / 60:.1f} minutes of "
+            f"recorded seconds and its bound is {bound}: {fix}"
+        )
+    return said
+
+
+def test_the_heaviest_part_of_each_split_job_ends_inside_the_jobs_limit() -> None:
+    """Fails when the test files a job splits outgrow its parts, so that a part is cancelled
+    at the job's limit and reports nothing: the heaviest part's recorded seconds pass the
+    job's bound (`_FIT`), or the limit is set below the one the bound is sized for."""
+    steps = _split_steps()
+    assert sorted(job_id for job_id, _, _ in steps) == sorted(_FIT), "one _FIT entry for each split"
+    said = []
+    for job_id, job, step in steps:
+        # The paths pytest is given and the ones it ignores, as `_shards.requested` reads them.
+        tokens = str(step["run"]).split()
+        args = [_shards.ROOT / t.split("::", 1)[0] for t in tokens if t.startswith("tests/")]
+        ignored = tuple(
+            _shards.ROOT / t.removeprefix("--ignore=") for t in tokens if t.startswith("--ignore=")
+        )
+        name = step["env"].get("LOOM_TEST_SHARD_WEIGHTS", "")
+        seconds = _shards.ROOT / name if name else _shards.WEIGHTS
+        weights = _shards.file_weights(args, ignored, seconds)
+        assert weights, f"{job_id}: the step's run text names no test file"
+        said += _misfits(job_id, weights, len(_numbered_parts(job)), _part_limit(job), _FIT[job_id])
+    assert not said, "\n".join(said)
+
+
+def test_a_part_over_its_bound_and_a_limit_under_the_bounds_are_reported(tmp_path: Path) -> None:
+    """Fails when the check of the jobs' limits passes a split whose heaviest part is over
+    its bound, or a limit below the one the bound is sized for."""
+    seconds = {"test_a.py": 150.0, "test_b.py": 120.0, "test_c.py": 120.0, "test_d.py": 90.0}
+    for name in seconds:
+        (tmp_path / name).write_text("def test_one(): ...\n")
+    recorded = tmp_path / "weights.json"
+    recorded.write_text(json.dumps({(tmp_path / n).as_posix(): s for n, s in seconds.items()}))
+    weights = _shards.file_weights([tmp_path], (), recorded)
+    where = (
+        "Write that count in the job's matrix.part in .github/workflows/ci.yml and in each "
+        "place the comment beside it names."
+    )
+    # Two parts hold 240 s each and three hold 150, 210 and 120: four are the fewest whose
+    # heaviest is within 180 s.
+    assert _misfits("unit", weights, 2, 40, (3, 40)) == [
+        "unit: the heaviest of its 2 parts holds 4.0 minutes of recorded seconds and its bound "
+        f"is 3: 4 parts fit. {where}"
+    ]
+    assert _misfits("unit", weights, 4, 40, (3, 40)) == []
+    assert _misfits("unit", weights, 2, 40, (2, 40)) == [
+        "unit: the heaviest of its 2 parts holds 4.0 minutes of recorded seconds and its bound "
+        f"is 2: no part count fits, since {(tmp_path / 'test_a.py').as_posix()} alone holds 2.5 "
+        "minutes. Split that file."
+    ]
+    assert _misfits("unit", weights, 4, 30, (3, 40)) == [
+        "unit: a part's limit is 30 minutes and its bound of 3 minutes of recorded seconds is "
+        "sized for 40. Raise timeout-minutes in .github/workflows/ci.yml, or size the bound in "
+        "_FIT for the limit."
+    ]
 
 
 @pytest.mark.parametrize("weights_name", ["shard_weights.json", "shard_weights_postgres.json"])

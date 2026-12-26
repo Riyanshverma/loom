@@ -50,7 +50,7 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
         : refused
           ? {
               title: "Loom finds no namespace by this name that your role reaches",
-              why: "Check the name. A restricted namespace needs a grant and a token that names it, and a repository a grant: ask one of its admins.",
+              why: "Check the name. A restricted namespace or a repository needs a grant: ask one of its admins.",
               lead: "You",
             }
           : {

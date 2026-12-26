@@ -199,14 +199,36 @@ test("a click on a row's padding opens it, on Memories and in the Library", asyn
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
+test("the Memories search keeps focus and its examples when the filters move", async ({ page }) => {
+  await installApi(page, { memoryRows: 17 });
+  await page.goto("/memories");
+  const field = page.getByRole("textbox", { name: "Search memories" });
+  await field.focus();
+  for (const [width, example] of [
+    [1600, /loom:/],
+    [1400, /agent:name/],
+    [1280, /tag:work/],
+    [320, /^Search$/],
+    [1600, /loom:/],
+  ] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(field).toHaveAttribute("placeholder", example);
+    await expect(field).toHaveAccessibleDescription(/tag:work.*agent:name.*loom:/);
+    await expect(field).toBeFocused();
+  }
+});
+
 // The Memories toolbar stays one 48 px row whatever the page's width: beside the Ask AI dock
 // at its default width, on a 1024 px window and on a wide one, no two of its parts overlap,
 // none leaves the bar and the search has room for its placeholder. Where the page is too
 // narrow for the filters, Filters opens them under the bar.
 for (const [width, dock, folded] of [
-  [1400, 420, true],
-  [1024, 0, true],
-  [1400, 0, false],
+  [320, 0, "all"],
+  [1400, 420, "all"],
+  [1024, 0, "all"],
+  [1280, 0, "type"],
+  [1400, 0, "type"],
+  [1460, 0, "none"],
 ] as const) {
   test(`at ${width} px${dock ? " beside the Ask AI dock" : ""} the memories toolbar's parts never overlap`, async ({
     page,
@@ -242,16 +264,24 @@ for (const [width, dock, folded] of [
       const style = getComputedStyle(input);
       if (ctx) ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
       const needs = ctx?.measureText(input.placeholder).width ?? 0;
-      if (input.clientWidth < needs) out.push(`search ${input.clientWidth}px for a ${Math.ceil(needs)}px placeholder`);
+      const available =
+        input.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+      if (available < needs) out.push(`search ${available}px for a ${Math.ceil(needs)}px placeholder`);
       return out;
     });
     expect(problems).toEqual([]);
-    // The status filter in view: in the bar on a wide page, under it once Filters opens it.
+    await expect(bar.getByRole("textbox", { name: "Search memories" })).toHaveAccessibleDescription(
+      /tag:work.*agent:name.*loom:/,
+    );
+    // Status fits before Entity type. Check both sides of each fold.
     const status = page.getByLabel("Status", { exact: true }).filter({ visible: true });
-    if (folded) {
-      await expect(status).toHaveCount(0);
-      await bar.getByRole("button", { name: "Filters" }).click();
-    } else await expect(bar.getByRole("button", { name: "Filters" })).toBeHidden();
+    const type = page.getByLabel("Entity type", { exact: true }).filter({ visible: true });
+    const filters = bar.getByRole("button", { name: "Filters" });
+    await expect(status).toHaveCount(folded === "all" ? 0 : 1);
+    await expect(type).toHaveCount(folded === "none" ? 1 : 0);
+    if (folded === "none") await expect(filters).toBeHidden();
+    else await filters.click();
     await expect(status).toHaveCount(1);
+    await expect(type).toHaveCount(1);
   });
 }

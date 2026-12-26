@@ -15,7 +15,7 @@ from server.clients import _http
 from server.core.errors import AssistantUpstreamError
 from server.observability import cost_accumulator
 from server.settings import settings
-from tests.unit._assistant_script import unlabelled
+from tests.unit._assistant_script import passing_check, unlabelled
 
 
 @pytest.fixture
@@ -317,6 +317,7 @@ def test_host_plan_refuses_paid_context_before_first_model_turn(
                     [{"role": "user", "content": "our deployment policy"}],
                     state,
                     reader_digest="reader",
+                    check=passing_check,
                 )
             ]
         assert state.turns == 0 and state.receipts == [] and state.spent == 0
@@ -850,14 +851,6 @@ def test_only_a_followed_redirect_releases_its_hops_reservation(hop: str) -> Non
     assert not budget.refused
 
 
-class _Span:
-    def __init__(self) -> None:
-        self.attrs: dict[str, Any] = {}
-
-    def set_attribute(self, key: str, value: object) -> None:
-        self.attrs[key] = value
-
-
 def _reasoning_bodies(client: str) -> tuple[dict, dict]:
     """A reply that reasoning starved (40 prompt tokens, 10 output) and the answer to its
     re-send (40 and 7), in the client's API."""
@@ -925,9 +918,14 @@ def test_each_billed_reply_of_a_re_sent_call_settles_on_its_own_send(
     # the caller's cap plus the ceiling, so a reply starved again ends the call.
     # Each billed reply settles the send that bought it, so none is refused and a known
     # charge leaves no reservation estimate behind.
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
     from server.llm import anthropic, openai, traits
     from server.llm.local import LocalLLMClient
-    from server.observability import genai, provider_budget
+    from server.observability import provider_budget
 
     # A starved reply teaches its model a reserve; this test's alone.
     monkeypatch.setattr(traits, "_TRAITS", {})
@@ -941,13 +939,10 @@ def test_each_billed_reply_of_a_re_sent_call_settles_on_its_own_send(
     else:
         replies += [httpx.Response(503)] if then == "retried" else []
         replies.append(httpx.Response(200, json=answer))
-    span = _Span()
-
-    @contextlib.contextmanager
-    def generation_span(**_: Any) -> Any:
-        yield genai._Generation(span, price)
-
-    monkeypatch.setattr(genai, "generation_span", generation_span)
+    exporter = InMemorySpanExporter()
+    tracer = TracerProvider()
+    tracer.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *a, **k: tracer.get_tracer(name))
     make = {
         "openai": lambda: openai.OpenAILLMClient("gpt-4o-mini", api_key="fixture-key"),
         "anthropic": lambda: anthropic.AnthropicLLMClient("claude-haiku-4-5", api_key="k"),
@@ -998,9 +993,11 @@ def test_each_billed_reply_of_a_re_sent_call_settles_on_its_own_send(
     unknown = [sent.reserved for sent in budget.sends if not sent.reported]
     assert answer_ledger.llm_calls == len(unknown)
     assert answer_ledger.cost_usd == pytest.approx(sum(unknown))
-    # The span counts every billed reply, also when the call failed, and costs their rows.
-    assert span.attrs["gen_ai.usage.input_tokens"] == 40 * len(billed)
-    assert span.attrs["gen_ai.usage.cost"] == pytest.approx(sum(each))
+    # Each billed reply's request span carries its tokens and its row's cost, also when the
+    # call failed.
+    priced = [s for s in exporter.get_finished_spans() if "gen_ai.usage.cost" in s.attributes]
+    assert [s.attributes["gen_ai.usage.input_tokens"] for s in priced] == [40] * len(billed)
+    assert [s.attributes["gen_ai.usage.cost"] for s in priced] == pytest.approx(each)
     # And the call's result counts the tokens of every billed reply.
     if then != "refused":
         assert (result.tokens_in, result.tokens_out) == tuple(map(sum, zip(*usage, strict=True)))

@@ -1331,8 +1331,8 @@ def _grant(subject: str, status: str = "active") -> dict[str, Any]:
 RESTRICT = ("classification=restricted",)
 RESTRICT_LINES = [
     "restricting support is permanent: no command or op returns it to standard",
-    "after it, a read or write needs a token that names support and a direct grant of the "
-    "caller's own: 2 people hold a direct grant here",
+    "after it, a read or write needs a direct grant of the caller's own, and a token that "
+    "names support or the caller's own sign-in: 2 people hold a direct grant here",
     "grants that are not direct (group or inherited), tokens whose namespace claim is `*` "
     "and org-readable rules stop reaching it",
     "visibility becomes private, and the join policy approval unless it is closed or approval",
@@ -1364,7 +1364,7 @@ def test_restricting_prints_what_it_does_and_sends_nothing_without_apply(
     assert server.ops() == [GET, GRANTS]
     server.more_grants = True
     _, out, _ = _run(capsys, "set", "support", *RESTRICT)
-    assert "caller's own: 500 or more people hold a direct grant here" in out
+    assert "own sign-in: 500 or more people hold a direct grant here" in out
     assert REGISTER not in server.ops()
 
 

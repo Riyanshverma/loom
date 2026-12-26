@@ -498,8 +498,8 @@ async def _owes_drain(plan: RepoPass) -> bool:
 
 async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """Re-extract the entry's queued dependents at its head, up to
-    `code_reconcile_heal_per_pass` paths within `budget`, the entry's share of the leg
-    (`_run_leg`)."""
+    `code_ingest_dependents_drain_per_pass` paths within `budget`, the entry's share of the
+    leg (`_run_leg`)."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import drain_staged
@@ -518,7 +518,7 @@ async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudge
             cfg.namespace,
             head=plan.head,
             git_dir=cfg.git_dir,
-            budget=int(settings.code_reconcile_heal_per_pass),
+            budget=settings.code_ingest_dependents_drain_per_pass,
             show_file=gitrepo.show_file,
             ingest_file=ingest_file,
             embedding_model=get_embedder().model_name,
@@ -998,12 +998,18 @@ async def _backfill_missing(
     budget: PassBudget | None,
     *,
     left: int,
+    owed: dict[str, Any],
 ) -> tuple[Any, dict[str, str], dict[str, str]]:
-    """A path in scope the index has no row for (the prefix list widened, or the walk
-    never reached it) is ingested at head inside what is `left` of the heal budget.
+    """A path in scope the index has no row for (the prefix list widened, or the walk never
+    reached it) is ingested at head inside what is `left` of the heal budget. Each round
+    records in `owed` the paths that ingest may index before it writes them
+    (`owe_dependents`); a refused file writes no symbol, so no dependent's answer changes.
     Returns the heal, the paths ingest refused, and the refusals to keep."""
-    from server.code.app.index.reconcile import backfill_missing
+    from server.code.app.index.reconcile import backfill_missing, owe_dependents
     from server.embedding.embedder import get_embedder
+
+    async def owe(paths: list[str]) -> None:
+        await owe_dependents(repo, cfg, owed, paths, sha=head)
 
     backfilled, refused = await backfill_missing(
         repo,
@@ -1013,6 +1019,7 @@ async def _backfill_missing(
         limit=max(0, left),
         embedder=get_embedder(),
         stop_after=budget.stop_after if budget is not None else None,
+        before_write=owe,
     )
     kept = dict(list({**unindexable, **refused}.items())[-_UNINDEXABLE_KEPT:])
     return backfilled, refused, kept
@@ -1137,9 +1144,8 @@ async def _maybe_reconcile(
                     cfg=cfg,
                 )
         left = heal_budget - (healed.files if healed else 0)
-        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)], sha=head)
         backfilled, refused, kept = await _backfill_missing(
-            repo, cfg, head, found, prior, budget, left=left
+            repo, cfg, head, found, prior, budget, left=left, owed=owed
         )
         # An indexed path the head tree no longer has can never
         # be healed (show_file returns None on every pass); tombstone it like the commit walk

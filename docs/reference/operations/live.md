@@ -57,6 +57,12 @@ Run approved live operations and get current rows from a namespace's live source
 | `max_age_s` | `float \| None` | `None` | The oldest cached result, in seconds, a call may be answered from, with calls only; 0 reads the upstream. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all`, `context`, `core+context`, `coding+context` | `loom_query` | `audience`, `deadline_ms`, `handle_ttl_s`, `include_per_item`, `max_age_s`, `org`, `reply_chars` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |

@@ -177,6 +177,13 @@ Overwrite one working-memory block.
 | `content` | `str` | `''` | The block's whole new text, replacing what it held; empty stores an empty block. |
 | `char_limit` | `int` | `4096` | The block's size cap in characters; `content` longer than it is refused with 422. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `coding`, `coding+context` | `loom_working_memory_set` | `agent`, `derived_from_complete`, `derived_from_run`, `labels`, `org`, `session_id`, `user_id` |
+| `atomic`, `all` | `loom_working_memory_set` | `agent`, `derived_from_complete`, `derived_from_run`, `org`, `session_id`, `user_id` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |

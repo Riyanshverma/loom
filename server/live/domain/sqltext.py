@@ -22,6 +22,8 @@ No I/O; each function is linear in the text.
 
 from __future__ import annotations
 
+import hashlib
+import math
 import re
 from collections.abc import Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -1017,3 +1019,247 @@ def words(text: str) -> frozenset[str]:
             if len(w) >= 3 and w not in _KEYWORDS:
                 out.add(w)
     return frozenset(out)
+
+
+# ---- parameterized statements
+
+# not a setting: the literals a statement may hold to be parameterized
+PARAMS_MAX: Final = 256
+# not a setting: the largest value of ClickHouse's Int64, the type an integer parameter takes
+_INT64_MAX: Final = 2**63 - 1
+# not a setting: the largest value of UInt64, which carries a larger one
+_UINT64_MAX: Final = 2**64 - 1
+# A decimal integer with no leading zero. One with a leading zero stays as written, so a
+# parameter never holds another value than the one the target reads.
+_DECIMAL: Final = re.compile(r"(?:0|[1-9](?:_?\d)*)")
+_RADIX: Final = {"0x": 16, "0X": 16, "0b": 2, "0B": 2}
+# The words a number right after which the target reads as a row count, an offset or a
+# sample ratio, where it takes no parameter: kept as written, as is a number after a `,`
+# or `/` that follows one (`LIMIT 5, 10`, `SAMPLE 1/10`).
+_COUNT_WORDS: Final = frozenset({"LIMIT", "OFFSET", "TOP", "SAMPLE"})
+# The words that open a list whose bare number names a column by its position.
+_POSITIONAL_LISTS: Final = frozenset({"ORDER", "GROUP"})
+# The words a shape upper-cases; any other word is an identifier, compared as written.
+_SHAPE_KEYWORDS: Final = (
+    frozenset(w.upper() for w in _KEYWORDS)
+    | _CLAUSES
+    | {"AS", "ON", "IN", "IS", "OR", "NULL", "TRUE", "FALSE", "NULLS", "OVER", "PARTITION"}
+)
+# The escapes of a ClickHouse string; any other escaped character stands for itself.
+_STRING_ESCAPES: Final = {
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "0": "\0",
+    "a": "\a",
+    "v": "\v",
+    "e": "\x1b",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Parameterized:
+    """A query with each literal value made a typed parameter."""
+
+    # The text with each literal written `{pN:Type}`, comments dropped.
+    statement: str
+    # (pN, ClickHouse type) of each parameter, in order of appearance.
+    params: tuple[tuple[str, str], ...]
+    # The value each parameter held, by name.
+    example: Mapping[str, str | int | float]
+    # The sha256 hex of the statement's shape: every placeholder written `?`, keywords
+    # upper-cased, identifiers as written, one space between tokens.
+    shape: str
+
+
+def parameterize(text: str) -> Parameterized | None:
+    """`text`, a SELECT or WITH query, with every string and number literal a typed
+    parameter: a string `String`, an integer `Int64` (`UInt64` above its maximum) and a
+    float `Float64`, numbered from 1 in order of appearance. A literal the target reads
+    where it takes no parameter stays as written: a number after LIMIT, OFFSET, TOP or
+    SAMPLE, a tuple element's index (`t.1`), a column's position in an ORDER BY or GROUP
+    BY list, and a type's arguments (`AS Decimal(10, 2)`). Two runs of one query with other
+    values share a shape; an IN list of another length is another shape.
+
+    None when the text does not lex, is not a query, holds more than `PARAMS_MAX`
+    literals, or holds a value no parameter carries as written: an integer past UInt64, a
+    float past Float64, a string that is not UTF-8, or a `{name:Type}` parameter of its
+    own."""
+    tokens = lex(text)
+    if isinstance(tokens, GuardRefusal) or query_form(tokens) is None:
+        return None
+    if any(t.kind == "param" for t in tokens):
+        return None  # a name of its own could be one of the parameters'
+    if tokens[-1].kind == "semicolon":
+        tokens = tokens[:-1]
+    kept = _kept_literals(tokens)
+    parts: list[str] = []
+    shape: list[str] = []
+    params: list[tuple[str, str]] = []
+    example: dict[str, str | int | float] = {}
+    end = 0
+    for i, t in enumerate(tokens):
+        parts.append(_gap(text[end : t.pos]) if parts else "")
+        end = t.pos + len(t.text)
+        try:
+            typed = None if i in kept else _literal(t)
+        except _Uncarried:
+            return None
+        if typed is None:
+            parts.append(t.text)
+            shape.append(t.upper if t.kind == "word" and t.upper in _SHAPE_KEYWORDS else t.text)
+            continue
+        if len(params) == PARAMS_MAX:
+            return None
+        name, (kind, value) = f"p{len(params) + 1}", typed
+        params.append((name, kind))
+        example[name] = value
+        parts.append(f"{{{name}:{kind}}}")
+        shape.append("?")
+    return Parameterized(
+        statement="".join(parts),
+        params=tuple(params),
+        example=example,
+        shape=hashlib.sha256(" ".join(shape).encode()).hexdigest(),
+    )
+
+
+class _Uncarried(ValueError):
+    """A literal no parameter carries as written: the statement is not parameterized."""
+
+
+def _literal(t: Token) -> tuple[str, str | int | float] | None:
+    """The (type, value) of a string or number token; None for any other token.
+    `_Uncarried` for a literal no parameter carries as written."""
+    if t.kind == "string":
+        if (value := _string_value(t.text)) is None:
+            raise _Uncarried
+        return ("String", value)
+    if t.kind != "number":
+        return None
+    digits = t.text.replace("_", "")
+    if (base := _RADIX.get(t.text[:2])) is not None:
+        n = int(digits[2:], base)
+    elif _DECIMAL.fullmatch(t.text):
+        n = int(digits)
+    elif digits.isdigit():
+        return None  # a leading zero: kept as written
+    else:
+        f = float(digits)
+        if not math.isfinite(f):
+            raise _Uncarried
+        return ("Float64", f)
+    if n > _UINT64_MAX:
+        raise _Uncarried
+    return ("Int64" if n <= _INT64_MAX else "UInt64", n)
+
+
+def _string_value(text: str) -> str | None:
+    """The value of a string token as ClickHouse reads it: a heredoc's body as written,
+    a quoted string with its escapes and doubled quotes read; None when its bytes are not
+    UTF-8."""
+    if text.startswith("$"):
+        tag = text[: text.index("$", 1) + 1]
+        return text[len(tag) : -len(tag)]
+    out = bytearray()
+    body, at = text[1:-1], 0
+    while at < len(body):
+        c = body[at]
+        if c == "\\" and at + 1 < len(body):
+            nxt = body[at + 1]
+            if nxt in "xX" and re.fullmatch(r"[0-9A-Fa-f]{2}", body[at + 2 : at + 4]):
+                out.append(int(body[at + 2 : at + 4], 16))
+                at += 4
+                continue
+            out += _STRING_ESCAPES.get(nxt, nxt).encode()
+            at += 2
+        elif c == "'" and body.startswith("'", at + 1):
+            out += b"'"
+            at += 2
+        else:
+            out += c.encode()
+            at += 1
+    try:
+        return out.decode()
+    except UnicodeDecodeError:
+        return None
+
+
+def _gap(between: str) -> str:
+    """The text between two tokens without its comments: its whitespace as written, or
+    one space where a comment alone stood between them."""
+    out: list[str] = []
+    at = 0
+    while at < len(between):
+        if between.startswith("/*", at):
+            at = _comment_end(between, at)
+        elif between.startswith(("--", "#"), at):
+            line_end = between.find("\n", at)
+            at = len(between) if line_end < 0 else line_end
+        else:
+            out.append(between[at])
+            at += 1
+    return "".join(out) or (" " if between else "")
+
+
+def _kept_literals(tokens: Sequence[Token]) -> set[int]:
+    """The indexes of the literals `parameterize` keeps as written (its docstring)."""
+    kept: set[int] = set()
+    # The numbers right after a count word, which a `,` or `/` continues (`LIMIT 5, 10`).
+    counts: set[int] = set()
+    # Per bracket depth: whether a position list (ORDER BY, GROUP BY) is open there, and
+    # whether the bracket holds a type's arguments.
+    positional: list[bool] = [False]
+    typed: list[bool] = [False]
+    for i, t in enumerate(tokens):
+        prev = tokens[i - 1] if i else None
+        if t.text in _OPENS:
+            # `AS T(` or `::T(` opens a type's arguments, and so does any bracket in them.
+            opens_type = (
+                prev is not None
+                and prev.kind == "word"
+                and i >= 2
+                and (
+                    tokens[i - 2].upper == "AS"
+                    or (i >= 3 and tokens[i - 3].text + tokens[i - 2].text == "::")
+                )
+            )
+            typed.append(typed[-1] or opens_type)
+            positional.append(False)
+            continue
+        if t.text in _CLOSES and len(typed) > 1:
+            typed.pop()
+            positional.pop()
+            continue
+        if t.kind == "word":
+            if t.upper == "BY" and prev is not None and prev.upper in _POSITIONAL_LISTS:
+                positional[-1] = True
+            elif t.upper in _CLAUSES:
+                positional[-1] = False
+            continue
+        if t.kind not in ("string", "number"):
+            continue
+        after = tokens[i + 1] if i + 1 < len(tokens) else None
+        if t.kind == "number" and prev is not None and prev.upper in _COUNT_WORDS:
+            counts.add(i)
+        if (
+            typed[-1]
+            or i in counts
+            or (
+                t.kind == "number"
+                and prev is not None
+                and (
+                    prev.text == "."
+                    or (prev.text in (",", "/") and i - 2 in counts)
+                    or (
+                        positional[-1]
+                        and (prev.upper == "BY" or prev.text == ",")
+                        and (after is None or after.text in (",", ")") or after.kind == "word")
+                    )
+                )
+            )
+        ):
+            kept.add(i)
+    return kept

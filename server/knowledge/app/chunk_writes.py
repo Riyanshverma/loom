@@ -333,16 +333,17 @@ async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], d
 
 async def _width_of_index(org: str, namespace: str) -> int:
     """The vector width the namespace's index rows have; 0 when the namespace takes
-    none: its method is not `hnsw`, or the table holds no index."""
+    none (`index_state.indexed_namespaces`), or the table holds no index."""
     if namespace not in await index_state.indexed_namespaces(DOCUMENT_INDEX, org):
         return 0
     return await index_state.index_width(DOCUMENT_INDEX, org)
 
 
 async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]] | None:
-    """The org's state rows, read now, when they show no `hnsw` method for the
-    namespace. None when they show one or cannot be read: only a state that was read
-    says a namespace has no index."""
+    """The org's state rows, read now, when they show no index of the namespace that
+    takes rows: no `hnsw` method, and no `build` row that keeps a graph serving
+    (`index_domain.indexed_namespaces`). None when they show one or cannot be read:
+    only a state that was read says a namespace has no index."""
     rows = await index_state.state_rows(DOCUMENT_INDEX, org, fresh=True)
     if rows is None or namespace in index_domain.indexed_namespaces(rows):
         return None
@@ -352,7 +353,7 @@ async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]]
 async def reset_after_erasure(org: str, namespace: str) -> None:
     """Remove the vector a write that raced an erasure put in the index table, which
     the erasure's own step may have run too early to remove. The state is read now,
-    not from the cache the write used. A namespace whose method is `hnsw` is asked to
+    not from the cache the write used. A namespace whose index takes rows is asked to
     build its index again, and so is one whose state cannot be read. A namespace with
     no index (the erasure deleted its state, or its method was turned off and the
     build has dropped the index) loses its partitions of the index table: no search

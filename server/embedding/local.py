@@ -42,6 +42,7 @@ import asyncio
 import contextvars
 import logging
 import math
+import platform
 import threading
 import time
 from collections.abc import Iterable, Mapping
@@ -304,7 +305,7 @@ def _lane_key(text: str) -> _LaneKey | None:
 
 
 class LocalEmbedder:
-    """Synchronous ONNX inference off the event loop, on every thread the process has
+    """Synchronous ONNX inference off the event loop, within the process's CPU share
     (`onnx_threads`): one inference call per embed (fastembed batches within it), or one
     per part within a model's token budget, or per document batch of a model with serial
     batches, each part or batch in its turn. A process that embeds in bulk runs on its
@@ -366,7 +367,7 @@ class LocalEmbedder:
         # The one-thread streams `share_cpus` sets for a model with no token budget.
         self._streams: ThreadPoolExecutor | None = None
         # The session's threads `share_cpus` sets: one beside the streams, the share for a
-        # model with a token budget; None: `onnx_threads`.
+        # model with a token budget. None lets the loader size the session.
         self._threads: int | None = None
 
     @staticmethod
@@ -404,7 +405,7 @@ class LocalEmbedder:
         from server.core.web_workers import cpu_limit
 
         share = max(1, cpu_limit() // max(1, processes))
-        self._embedder = None  # a session loaded before this holds every thread
+        self._embedder = None  # reload with the bulk process's thread count
         if self.max_batch_tokens is not None:
             self._threads = share
             log.info(
@@ -476,7 +477,16 @@ class LocalEmbedder:
             local_models.register(self.alias)
             path = local_models.model_dir(self.alias)
             self._tokenizer()
-            threads = onnx_threads() if self._threads is None else self._threads
+            threads = self._threads
+            if threads is None:
+                threads = onnx_threads()
+                # Larger pools can slow bge-small queries and document batches on arm64 macOS.
+                if (
+                    self.alias == "bge-small"
+                    and platform.system() == "Darwin"
+                    and platform.machine() == "arm64"
+                ):
+                    threads = min(threads, 4)
             log.info(
                 "loading local embedder %s from %s (dim=%d, threads=%d)",
                 self.model_name,
@@ -502,12 +512,10 @@ class LocalEmbedder:
 
         Through the query cache, as a hosted embedder's: the sections of one
         context.pack (memories, procedures) and the legs of one search that embed the
-        same text do so at the same moment, and in a server process an inference holds
-        every thread the process has (`onnx_threads`), so the second one waits for the
-        first instead of running. A query past the model's limit, its prefix counted, is
-        cut to it, counted; a search's was cut to the query lane before (`fit_search`), so
-        the key names the text embedded. The prefix goes on after the cache normalises the
-        text, so a newline in it stays."""
+        same text at the same moment share a single inference on the session's threads.
+        The query must fit the model's limit with its prefix. A search already cut its
+        query to the query lane (`fit_search`), so the key names the text embedded. The
+        prefix goes on after the cache normalises the text, so a newline in it stays."""
         text = await self._fit(text, self.max_input_tokens)
         vec, _ = await cached_embed(
             self._cache_model, text, self._query_vector, dim=self.dim, remote=False

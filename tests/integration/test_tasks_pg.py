@@ -30,6 +30,7 @@ from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.domain.states import TERMINAL
 from server.tasks.store import pg_tasks
 from tests.integration._pg_database import own_database
+from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -619,9 +620,12 @@ async def test_reads_stay_in_their_index_ranges_over_a_long_history(
         assert index in _indexes(plan), sql
 
 
+@pytest.mark.usefixtures("erasure_history")
 async def test_the_erasure_step_leaves_no_residue(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Only the Postgres database is private to this test.
+    monkeypatch.setattr(f"{__name__}.ORG", unique_org("pg-tasks"))
     monkeypatch.setattr(settings, "pg_erasure_page_rows", 7)
     await _bulk(40, namespace="'team'")
     await _bulk(5, namespace="'other'", inbox="'elsewhere'")

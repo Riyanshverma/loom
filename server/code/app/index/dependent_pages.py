@@ -28,6 +28,8 @@ PAGE_PATHS = 5000
 PAGE_READS = 8
 TARGETS_PER_READ = 1000
 # A batch of ambiguous targets also ends at a target whose hash is a multiple of this.
+# not a setting: a step's checkpoint names each lookup by its batch's targets, so another
+# value moves where batches end and a retry misses each saved lookup whose batch moved.
 _BATCH_END = 512
 _TARGET_EDGES = ("calls", "inherits", "fixture_use", "reads", READ_DEPENDENCY)
 _EDGE_KINDS = {

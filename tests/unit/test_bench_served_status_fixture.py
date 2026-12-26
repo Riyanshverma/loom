@@ -190,9 +190,11 @@ def test_query_files_load_under_retrieval_recall(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list[dict[str, Any]] = []
+    ops: list[str] = []
 
-    def search(_client: Any, _url: str, _token: str, body: dict[str, Any]) -> Any:
+    def search(_client: Any, _url: str, _token: str, body: dict[str, Any], op: str) -> Any:
         sent.append(body)
+        ops.append(op)
         return {"results": []}, ""
 
     monkeypatch.setattr(retrieval_recall, "search", search)
@@ -204,6 +206,7 @@ def test_query_files_load_under_retrieval_recall(
     questions = json.loads((ssf.FIXTURE / name).read_text())["questions"]
     assert [b["query"] for b in sent] == [q["query"] for q in questions]
     assert {(b["org"], b["namespace"]) for b in sent} == {("o", "n")}
+    assert set(ops) == {"memory.search"}
     with out.open() as fh:
         assert len(list(csv.DictReader(fh))) == len(questions)
 

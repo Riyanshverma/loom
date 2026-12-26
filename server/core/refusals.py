@@ -206,6 +206,19 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         retryable=True,
     ),
     *_rows(
+        "screen_unavailable",
+        status=503,
+        code="BACKEND_UNAVAILABLE",
+        next_step=RETRY_AFTER,
+        retryable=True,
+    ),
+    *_rows(
+        "screen_text_too_long",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Screen the text in parts, or post nothing.",
+    ),
+    *_rows(
         "rollout_incomplete",
         status=503,
         code="OVERLOADED",

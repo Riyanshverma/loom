@@ -230,7 +230,14 @@ def _shared_evidence(
         elif held:
             # A promoted row has its own lifecycle. The review of the rows it came
             # from does not attest the shared copy and may not be readable here.
-            evidence[i] = {"status": "active", "source_class": hits[i].source_class}
+            # `loom.shared` holds no label columns and takes no labelled copy
+            # (`label_scope.copy_widens`), so a copy's columns are the defaults.
+            evidence[i] = {
+                "status": "active",
+                "source_class": hits[i].source_class,
+                "label_set_id": 0,
+                "reach_removed": (),
+            }
             if (
                 not parked
                 and hits[i]._row_chunk is None
@@ -732,7 +739,7 @@ async def attach_search_guidance(
             if i in authorized:
                 # The hash the head confirms, for the version the hit's receipt names
                 # (`hit_item`): not every leg notes its own. A shared copy's evidence holds
-                # no hash and no label columns.
+                # no hash, and the default label columns (`_shared_evidence`).
                 head = evidence[i]
                 read_receipts.note_memory(
                     *hit_row(hit, input.namespace),

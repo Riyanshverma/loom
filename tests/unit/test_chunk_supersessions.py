@@ -37,7 +37,9 @@ def test_liveness_is_decided_in_one_place() -> None:
     fill and the counts and samples of the chunks it copies: the copy holds a retired
     ingestion's rows as the chunks do, and its reads leave them out. One of those counts,
     the namespaces the copy is to hold with their rows (`COPY_NAMESPACES`), is a constant
-    of the vector index's domain, from which the copy's store reads it."""
+    of the vector index's domain, from which the copy's store reads it. An upgrade runs the
+    fill, and counts the chunks of other widths it leaves out, before migration 441
+    (`server/core/schema/prechecks.py`)."""
     allowed = {
         "server/knowledge/domain/live_chunks.py",
         "server/knowledge/store/vector_index.py",
@@ -45,6 +47,7 @@ def test_liveness_is_decided_in_one_place() -> None:
         "server/core/vectors/index/domain.py",
         "server/knowledge/store/past_time.py",
         "server/knowledge/domain/chunk_terms.py",
+        "server/core/schema/prechecks.py",
     }
     hits = []
     for p in _server_py():

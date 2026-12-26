@@ -76,6 +76,12 @@ _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
 # Refusals of a set, raised before any write.
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
+# An agent's conversations are a partition of the namespace's conversation graph, which
+# one build fills for every agent at once: the graph is set for the whole namespace.
+AGENT_GRAPH: Final = (
+    "An agent's conversations are read from the namespace's HNSW graph, which holds every "
+    "agent's. Set HNSW for the whole namespace (scope ''); an agent's scope takes a scan."
+)
 BUDGET_EXCEEDED: Final = (
     "This build needs {size} of loaded memory, past the deployment's index memory "
     f"budget ({VECTOR_BUDGET_SETTING}). Ask a platform admin to raise it, or move another "
@@ -98,14 +104,6 @@ RESERVED: Final = (
     "rows. It takes no graph or cluster index."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
-# The namespace's state that refuses clusters (`not_eligible`): partitions that may hold
-# a graph's rows, which nothing drops once the method row names `ivf`, and a state that
-# could not be read.
-GRAPH_IN_PLACE: Final = (
-    "This namespace may still hold an HNSW graph, which IVF would not drop. IVF can be set "
-    "a few minutes after a scan method is set, once the index worker has dropped the graph."
-)
-INDEX_STATE_UNREAD: Final = "This namespace's vector index state could not be read."
 
 # The reasons a scope's status can carry besides the read path's skip words.
 REASON_ERASURE: Final = "erasure"
@@ -208,6 +206,10 @@ DETAIL: Final[Mapping[str, str]] = {
         "class default ({default}) to adopt it."
     ),
     "not_built": "The graph is not built; {serving} serves until it is.",
+    "moving": (
+        "The index worker checks the recall of {configured} on this namespace before "
+        "searches move to it; {serving} serves until it passes."
+    ),
     "failed": "The build failed; {serving} keeps serving.",
     "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
@@ -297,6 +299,13 @@ def unavailable(cls: VectorClass, method: Method) -> str:
     return METHOD_UNAVAILABLE.format(cls=cls, method=words(method))
 
 
+def agent_graph(scope: str, requested: str) -> str:
+    """The refusal of `hnsw` asked for an agent's scope (`AGENT_GRAPH`): no build fills
+    one agent's partition alone, so the scope would wait for a graph forever; '' for any
+    other scope or method."""
+    return AGENT_GRAPH if requested == vi.HNSW and scope.startswith(_AGENT_PREFIX) else ""
+
+
 def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Method:
     """The method a set asks for: `brute_force` is the class's scan method, `default`
     the class default."""
@@ -370,13 +379,13 @@ class Facts(NamedTuple):
     budget_read: bool
 
 
-def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
+def refusal(facts: Facts, method: Method) -> str:
     """Why `method` may not be set for a namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
-    a reserved name, an unread budget, in that order. `ivf`: a reserved
-    name, an unread budget, then a graph that may still be in place (`graph_in_place`,
-    None while the namespace's state could not be read). A budget or share the change
-    would pass depends on the change, so it is no refusal here: the set answers it."""
+    a reserved name, an unread budget, in that order. `ivf`: a reserved name, then an
+    unread budget. A graph in place is none: the move keeps it serving until its check
+    passes, and the index build drops it then. A budget or share the change would pass
+    depends on the change, so it is no refusal here: the set answers it."""
     if method == vi.HNSW:
         if facts.clickhouse_version is None:
             return VERSION_UNREAD
@@ -387,11 +396,6 @@ def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str
             return RESERVED
         if not facts.budget_read:
             return BUDGET_UNREAD
-    if method == vi.IVF:
-        if graph_in_place is None:
-            return INDEX_STATE_UNREAD
-        if graph_in_place:
-            return GRAPH_IN_PLACE
     return ""
 
 

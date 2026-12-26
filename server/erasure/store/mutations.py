@@ -18,10 +18,11 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.core.ch import write_limit_s
+from server.core.ch import class_timeout_s, statement_timeout, write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.held_scope import DocFilter, Kind
@@ -75,6 +76,13 @@ class MutationFailed(RuntimeError):
 
 class MutationStillRunning(TimeoutError):
     """The saga's mutation was still running when the wait budget ran out."""
+
+
+class MutationsAhead(BackendUnavailableError):
+    """A step's rows wait for a mutation another writer runs on their table, behind which
+    the step sends none of its own: the saga runs the step again once it ends, and the
+    attempt is not counted (`saga._gives_back_attempt`), since that mutation ends without
+    this saga."""
 
 
 # The saga whose steps are running, for the mutation tag. With the saga id in
@@ -167,6 +175,19 @@ def completed() -> datetime | None:
     """The second the erasure a replay runs again completed in; None in a saga, whose
     steps bound nothing by it."""
     return _COMPLETED.get()
+
+
+def count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
+    """The deadline one table's count runs under. Few sort keys order a user's rows, so a
+    user-scope count can read every row the org has in a table, and `loom.read_receipts`
+    has one for each item a read served: it takes the DDL class's deadline, as a step's
+    delete does, where the read deadline would fail the census of a large org. With
+    `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands. A
+    namespace's or a session's count keeps the read deadline: it reads the granules of
+    its key range."""
+    if scope_type in ("namespace", "session"):
+        return contextlib.nullcontext()
+    return statement_timeout(class_timeout_s("ddl"))
 
 
 # The document tables an erasure's document steps change, by how a legal hold's filter
@@ -289,6 +310,14 @@ def mutation_tag(
     bound = json.dumps(params or {}, sort_keys=True, default=str)
     statement = f"{_STEP.get()}\n{table}\n{mutation}\n{where}\n{bound}"
     return f"{prefix}{sha256_text(statement)}"
+
+
+def step_tag() -> str:
+    """The tag a statement the running saga's step sends outside `run_mutation` carries,
+    the same on every run of the step, which `find_pending_mutation` and
+    `wait_for_saga_mutations` find ("" outside a saga)."""
+    prefix = _saga_tags()
+    return f"{prefix}{sha256_text(_STEP.get())}" if prefix else ""
 
 
 def _saga_tags() -> str:

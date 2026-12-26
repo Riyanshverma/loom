@@ -193,6 +193,8 @@
           "audience",
           "live",
           "charts",
+          "citation_retry",
+          "require_quotes",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -215,6 +217,8 @@
           "audience",
           "live",
           "charts",
+          "citation_retry",
+          "require_quotes",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -814,6 +818,23 @@
           "class": "ConsolidationsOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "content": {
+          "class": "ContentOps",
+          "methods": {
+            "screen": [
+              "body",
+              "options"
+            ],
+            "screen_terms_list": [
+              "body",
+              "options"
+            ],
+            "screen_terms_set": [
               "body",
               "options"
             ]
@@ -2285,6 +2306,10 @@
         "namespace": {
           "class": "NamespaceOps",
           "methods": {
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "audit": [
               "body",
               "options"
@@ -2365,11 +2390,19 @@
               "body",
               "options"
             ],
+            "list_ontology_starters": [
+              "body",
+              "options"
+            ],
             "mark_seen": [
               "body",
               "options"
             ],
             "ontology_verbs": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
               "body",
               "options"
             ],
@@ -3244,15 +3277,24 @@
           "symbol_id",
           "top_k"
         ],
+        "file_catalog": [
+          "namespace",
+          "path_prefix",
+          "extension",
+          "include_links"
+        ],
         "file_selection": [
           "query",
-          "namespace"
+          "namespace",
+          "sources"
         ],
         "files": [
           "glob",
           "stem",
           "path_prefix",
-          "limit"
+          "limit",
+          "include_declarations",
+          "include_links"
         ],
         "first_build": [
           "sha",

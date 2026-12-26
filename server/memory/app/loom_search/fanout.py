@@ -1366,6 +1366,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         if payload["memory"].get("private_results"):
             payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
+        if (memory := results.get("memory")) is not None and memory.leg.state in SERVED_STATES:
+            payload[SERVED_PASS_TYPE_CHECK] = memory.value._pass_type_check
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]
@@ -1596,6 +1598,9 @@ def _first_matched_by(section: Any) -> Sequence[str]:
 SERVED_MEMORY_HITS = "_memory_hits"
 # The same for the caller's private notes beside them (`SearchOutput._private_hits`).
 SERVED_PRIVATE_HITS = "_private_hits"
+# The same for the type check of the memory search's own pass
+# (`SearchOutput._memory_type_check`).
+SERVED_PASS_TYPE_CHECK = "_pass_type_check"
 # The section's reader fields without the private notes among its rows, set when it holds
 # any (`SearchOutput._team_part`).
 SERVED_TEAM_BLOCK = "_team_block"

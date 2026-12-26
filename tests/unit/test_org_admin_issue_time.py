@@ -64,11 +64,7 @@ def clock(
     revocations: _Revocations,
     monkeypatch: pytest.MonkeyPatch,
 ) -> _Clock:
-    async def _same(subject: str, org: str, namespaces: list[str]) -> list[str]:
-        return namespaces
-
     monkeypatch.setattr(cell, "gate_reason", lambda: "")  # the cell has read its rows
-    monkeypatch.setattr(login, "widen_with_restricted_grants", _same)
     return _Clock(monkeypatch, cell_writes)
 
 
@@ -257,7 +253,7 @@ async def test_a_dashboard_sign_in_reads_the_role_after_its_issue_time(
 
     monkeypatch.setattr(revocation, "subjects_revoked", _not_revoked)
     await cell_writes.grant("acme", "ann")
-    resolved = await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
+    resolved = await login._with_org_admin(("ann", "acme", ["ann"], ["writer"]))
     assert resolved[3] == ["org_admin"]
     await _remove()
     clock.now += 7
@@ -280,7 +276,7 @@ async def test_a_password_sign_in_is_issued_before_its_role_read(
         identifier: str, password: str, *, address: str = "", **kw: Any
     ) -> login.Identity:
         clock.now += 3  # the password check
-        return await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
+        return await login._with_org_admin(("ann", "acme", ["ann"], ["writer"]))
 
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(login, "resolve_user_credentials", _checked)

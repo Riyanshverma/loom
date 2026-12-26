@@ -38,6 +38,7 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
                     "memory_key": key,
                     "value": value,
                     "tags": ["triage"],
+                    "labels": [],
                     "proposed": True,
                 },
             )
@@ -74,6 +75,7 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
         assert row == {
             "memory_key": "deploy_window",
             "memory_id": asked["memory_id"],
+            "version_text": str(asked["version"]),
             "content_sha256": asked["content_sha256"],
             "agent": "release-bot",
             "actor": whole["actor"],
@@ -98,6 +100,7 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             "checks": None,
             # Written into the namespace, not copied into it.
             "copied_from": "",
+            "source_class": "",
             "copy_rule": "",
             # It cites no document.
             "citation_check": None,

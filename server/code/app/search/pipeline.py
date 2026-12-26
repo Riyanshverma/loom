@@ -7,17 +7,17 @@ from typing import Any
 
 from server.code.api.models_search import CodeDeliveredRange
 from server.code.app.read import PreviewReader
-from server.code.app.search import delivery
+from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
-from server.code.app.search.preview_delegation import preview_terms
+from server.code.app.search.preview import _MAX_FILES, set_preview_intent
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
 from server.code.app.search.routes import _route_before_legs
 from server.code.app.search.serve import _explain_score, _serve_page, _serve_unfused
-from server.code.app.search.state import CodeSearchResult, _model_name
+from server.code.app.search.state import CodeSearchResult, _model_name, _SearchState
 from server.code.app.search.vector import _resolve_vector_arm
 from server.code.app.search.window import _order_window
 from server.code.app.search_legs import resolve_deadline_ms
@@ -49,6 +49,19 @@ def _search_text(query: str, report: str, work: dict[str, int]) -> str:
 def _asks(text: str) -> tuple[bool, bool]:
     """Whether `text` asks for tests, and for documentation."""
     return asks_for_tests(text), asks_for_docs(text)
+
+
+def _uses_preview_index(st: _SearchState, bodies: str, vector_model: str) -> bool:
+    return (
+        settings.storage == "chdb"
+        and bodies == "preview"
+        and st.run_lexical
+        and not st.constrained
+        and st.result.budget is None
+        and not st.result.path_prefix
+        and not vector_model
+        and st.model == settings.embedding_model
+    )
 
 
 async def search(
@@ -111,9 +124,8 @@ async def search(
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
-    # The routes, the legs and the priors read one text. The definition leg reads the
-    # text as sent, for the names and the frames its pasted code holds, as the cause
-    # sentence after a confident pick does, and a reranker reads the query as sent.
+    # Definitions and the cause read the full report. Reranking and preview
+    # delegation need the original question even when the legs search its prose.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
     st = await _route_before_legs(
@@ -138,6 +150,10 @@ async def search(
     if st is None:
         return result
     # ---- route 2: hybrid ----------------------------------------------------
+    if _uses_preview_index(st, bodies, vector_model):
+        repo = await preview_index.prepare(repo, org, ns, model)
+    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+    preview = bodies == "preview" and sort_by == "score" and not min_fan_in and plain
     await _gather_legs(
         repo,
         org,
@@ -156,6 +172,7 @@ async def search(
         pr_leg_before=pr_leg_before,
         llm_legs=llm_legs,
         location_mode=bodies if rerank_endpoint == "none" and not track_path else "",
+        preview_request=(asked, report) if preview and top_k > _MAX_FILES else None,
     )
     fused, fusion_kind = _fuse(st)
     if not fused:
@@ -181,8 +198,7 @@ async def search(
         abstain_threshold=abstain_threshold,
         confident_similarity=confident_similarity,
     )
-    # The units are this namespace's code, judged by it: a search over several namespaces
-    # or for a bound index (memory.ask's code grounding) is made for another namespace.
+    # Judge each namespace's code under its own endpoint policy, even in a fan-out.
     with endpoint_posture.carrying([(org, ns)]):
         ranked = await _rank_units(
             repo,
@@ -201,6 +217,7 @@ async def search(
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
+            preview=preview and not track_path,
         )
         ranked = await _order_window(
             repo,
@@ -219,9 +236,8 @@ async def search(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
             ),
         )
-        plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-        if bodies == "preview" and sort_by == "score" and not min_fan_in and plain:
-            result.preview_terms = preview_terms(st, asked, report)
+        if preview:
+            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
         section_tokens = await _serve_page(
             repo,
             org,

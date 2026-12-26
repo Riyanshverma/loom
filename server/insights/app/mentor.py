@@ -18,11 +18,15 @@ count labelled rows count those the caller's label scope reads, resolved before 
 agent's read under the reach the token's profile is counted under (`_keyed_reach`:
 its audience claim, else the audience its request reads for), as its code facts are.
 The agent's read is cached per (org, namespace, agent) and that scope's
-`cache_key`, every plain scope as one key, and the profile as each token is told it
-under that token's claims, the audience it is counted for and the host org of its
-request, both for `settings.mentor_ttl_seconds` at most. A scope or a reach that cannot
-be resolved counts no labelled row: those facts are left out and named in `skipped`. A
-failed read is None, held briefly, never raised.
+`cache_key`, every plain scope as one key. A read under a plain scope, which every
+reader of the namespace reads the same rows under, is stored for the deployment in
+`loom.stored_advice` (`stored_advice.get`): one `settings.mentor_ttl_seconds` old is
+read again by one process at a time while the others serve it until it is twice that
+age, and one with a step that failed serves only the process that made it. A process
+keeps the read, and the profile as each token is told it (under that token's claims,
+the audience it is counted for and the host org of its request), for the TTL at most.
+A scope or a reach that cannot be resolved counts no labelled row: those facts are left
+out and named in `skipped`. A failed read is None, held briefly, never raised.
 
 Three channels read it: `context.pack` renders up to three hints as its
 `mentor` section; both transports attach one `hint` to a successful
@@ -49,19 +53,21 @@ narrowed to one user or session, the call's own scope completes on each of them
 hint's advice is not namespace-wide (`NAMESPACE_WIDE_ADVICE`). Such a token gets
 no mentor line at the MCP handshake and is refused `mentor.brief`.
 
-Nothing here writes, refuses or rewrites a call. The rules are the checks a
-reviewer would run; when a rule is wrong it is edited, not re-prompted.
+Nothing here refuses or rewrites a call. The rules are the checks a reviewer
+would run; when a rule is wrong it is edited, not re-prompted.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from server.auth import fail_closed, namespace_labels, org_host, reach
@@ -69,6 +75,7 @@ from server.auth.context import current_auth, org_quota_key, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import ch, cut_deadline, label_scope, pg
 from server.core.background import create_deferred_task, outside_request
+from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
@@ -100,6 +107,7 @@ from server.insights.app.mentor_rules import (
 )
 from server.insights.store import mentor as mentor_store
 from server.insights.store.mentor import LabelScopeUnresolved, ProfileReads
+from server.memory.app import stored_advice
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.namespace_shapes import EPISODIC_BLOB_CHARS
@@ -117,6 +125,9 @@ PACK_CHARS = 480
 MUTE_AFTER_SESSIONS = 5
 # A failed profile read is remembered this long (bounded by the TTL).
 FAILURE_TTL_SECONDS = 300
+# The agent's read in `loom.stored_advice`. Raise the number when a body's fields change or
+# a fact counts something else (rules read a missing fact as 0); a test pins the shape.
+KIND = "mentor_read/1"
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
 REPOS_FACT = "repos"
 # The hint that quotes the `code.*` calls beside the repository count.
@@ -519,13 +530,13 @@ def adoption_counts(
 
 async def _compute(
     org: str, namespace: str, agent: str, window_seconds: int, *, scope: LabelScope | None
-) -> MentorProfile:
+) -> stored_advice.Computed:
     """The agent's read: its calls and its namespace's facts, the same for every caller
-    whose label scope has `scope`'s key; the steps over labelled rows count the rows
-    `scope` reads, and with no scope they are skipped. It holds no code fact and no hint;
-    `_for_caller` adds both for one token."""
+    whose label scope has `scope`'s key, and whole when no step was skipped; the steps over
+    labelled rows count the rows `scope` reads, and with no scope they are skipped. It holds
+    no code fact, no hint, no hint shown and no tracker source: `_for_caller` adds the first
+    two for one token, and each process reads the last two (`_with_process_facts`)."""
     rd = _Read(org, namespace, agent, window_seconds, scope)
-    rd.in_process_facts()
     for name in (
         "usage_by_op",
         "every_agent_reads",
@@ -541,44 +552,81 @@ async def _compute(
         "documents",
         "records",
         "row_shapes",
-        "shown_hints",
     ):
         await rd.guarded(name, getattr(rd, name))
+    body = {"usage": rd.usage, "sessions": rd.sessions, "facts": rd.facts, "skipped": rd.skipped}
+    return body, not rd.skipped
+
+
+def _agent_profile(
+    org: str,
+    namespace: str,
+    agent: str,
+    window_seconds: int,
+    body: dict[str, Any],
+    computed_at: datetime,
+) -> MentorProfile:
+    """The read's profile from its body, with no hint. A body without a field it reads
+    raises KeyError."""
     return MentorProfile(
         org=org,
         namespace=namespace,
         agent=agent,
         window_seconds=int(window_seconds),
-        usage=rd.usage,
-        sessions=rd.sessions,
-        facts=rd.facts,
+        usage=body["usage"],
+        sessions=body["sessions"],
+        facts=body["facts"],
         hints=(),
-        skipped=tuple(rd.skipped),
+        skipped=tuple(body["skipped"]),
+        computed_at=computed_at,
+    )
+
+
+async def _with_process_facts(profile: MentorProfile) -> MentorProfile:
+    """`profile` with the facts each process reads when it takes up a read: the org's tracker
+    sources as this process is configured, and the profile hints the ledger saw told to the
+    agent within the TTL, since a stored read is older than the hints other processes told."""
+    rd = _Read(profile.org, profile.namespace, profile.agent, profile.window_seconds, None)
+    rd.in_process_facts()
+    await rd.guarded("shown_hints", rd.shown_hints)
+    return replace(
+        profile, facts={**profile.facts, **rd.facts}, skipped=(*profile.skipped, *rd.skipped)
     )
 
 
 async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
-    """Read the agent under `scope` and keep the read; a failed one, one made with no
-    scope and one under a scope that left out every row carrying a removal it does not
-    hold (`summary_unread`: the org holds more than `label_removals_max`) are remembered
-    for `FAILURE_TTL_SECONDS` at most. Its statements carry their own tag and the org's
-    quota key. Never raises."""
+    """Read the agent under `scope` and keep the read, with this process's own facts
+    (`_with_process_facts`). A read under a plain scope is the deployment's, stored once for
+    every process (`stored_advice.get`); one under any other scope is this process's own.
+    A failed one, one made with no scope and one under a scope that left out every row
+    carrying a removal it does not hold (`summary_unread`: the org holds more than
+    `label_removals_max`) are remembered for `FAILURE_TTL_SECONDS` at most. Its statements
+    carry their own tag and the org's quota key. Never raises."""
     org, namespace, agent, window_seconds, _ = key
     ch.set_query_tag("insights.mentor_read")
     ch.set_quota_key(org_quota_key(org))
     started = time.monotonic()
+    ttl = _ttl()
+    retry_s = min(ttl, FAILURE_TTL_SECONDS)
+    compute = functools.partial(_compute, org, namespace, agent, window_seconds, scope=scope)
+    parse = functools.partial(_agent_profile, org, namespace, agent, window_seconds)
     try:
-        profile: MentorProfile | None = await _compute(
-            org, namespace, agent, window_seconds, scope=scope
-        )
+        if scope is not None and scope.plain:
+            advice_key = stored_advice.AdviceKey(org, namespace, KIND, agent, window_seconds)
+            advice = await stored_advice.get(advice_key, compute, parse, ttl_s=ttl, retry_s=retry_s)
+            read, life = advice.value, advice.keep_s
+        else:
+            computed_at = naive_utc_now_ms()
+            body, _ = await compute()
+            read = parse(body, computed_at)
+            life = ttl if scope is not None and not scope.summary_unread else retry_s
+        profile = await _with_process_facts(read)
     except Exception as exc:  # noqa: BLE001 — advisory; the caller must not fail on it
         log.warning("mentor profile %s/%s/%s failed: %s", org, namespace, agent, exc)
-        profile = None
-    whole = profile is not None and scope is not None and not scope.summary_unread
-    life = _ttl() if whole else min(_ttl(), FAILURE_TTL_SECONDS)
-    read = _AgentRead(profile, _shown_codes(profile), key)
-    _reads.put(key, read, ttl_s=life, started=started)
-    return read
+        profile, life = None, retry_s
+    agent_read = _AgentRead(profile, _shown_codes(profile), key)
+    _reads.put(key, agent_read, ttl_s=life, started=started)
+    return agent_read
 
 
 def _scope_key(scope: LabelScope | None) -> _ScopeKey:

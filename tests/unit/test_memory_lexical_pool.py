@@ -273,3 +273,27 @@ async def test_the_page_equals_the_single_statements_on_clickhouse_local(indexed
     params = {**ch.sent[0][1], "q": _QUERY}
     reference = await ch.query_all(_REFERENCE.replace("{where}", " AND ".join(where)), params)
     assert [r["memory_key"] for r in reference] == keys
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_word_inside_a_run_written_without_spaces_is_a_candidate() -> None:
+    """Fails when the pool finds a row only through the text indexes, which hold the run
+    `他补充道，这项研究将在明年发表。` whole: `研究` is then no candidate, and in semantic mode,
+    where the pool is memory.search's only keyword leg, no keyword finds the row. The
+    query's run is its words, so the score counts each of them, and a Latin word of the
+    query still matches through the indexes."""
+    rows = [
+        _row("study", "他补充道，这项研究将在明年发表。", 50),
+        _row("lunch", "午饭在中午。", 5),
+        _row("deploy_days", "deploy window opens tuesday", 10),
+    ]
+    ch = _Recording("SET enable_quantized_codec = 1", ddl("memory_embeddings"), *rows)
+    q = _q(org="acme", query_vec=_QUERY, user_id="u", agent="bot", query_text="这项研究 deploy")
+    hits = await _lexical_recall_fallback(ch, q, limit=5, max_distance=2.0)
+    ranking, params = ch.sent[0]
+    assert lexical_pool.token_match(params) in ranking
+    assert params["words"] == ["deploy", "这项", "研究"]
+    assert params["unspaced_tokens"] == ["这项", "研究"]
+    lexical = {h.memory_key: h.score_components["lexical"] for h in hits}
+    assert lexical == {"study": pytest.approx(2 / 3), "deploy_days": pytest.approx(1 / 3)}

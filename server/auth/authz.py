@@ -7,19 +7,17 @@ grant in `loom.namespace_grants` is additive: it elevates the principal above
 their JWT role for one (org, namespace) but never demotes (the shared-datapack
 "invite as Maintainer" workflow).
 
-A namespace classified `restricted` is the one exception to
-"additive": every default that widens a read — the org-readable code rule,
-`visibility=public`, a wildcard claim, a service account inheriting its
-creator's grant — is switched off there, and a read needs BOTH a token that
-names the namespace AND a live direct grant, and a token with a creator
-holds `writer` there at most (`restricted_own_role`). A token that wields
-`platform_admin` (`AuthorizationClaims.wielded_roles`) may also read a configured
-repository, subject to the restricted serving kill switch and classification
-availability, and covers every standard namespace of every tenant org but a
-repository, with no grant capping it (`_platform_covers`). An org admin's own token
-administers access (the grant ops) on every namespace of its org but a personal
-collection, a restricted one included, and reads it only through a grant
-(`_administers_access`).
+A namespace classified `restricted` is the one exception to "additive": every default that
+widens a read — the org-readable code rule, `visibility=public`, a wildcard claim, a service
+account inheriting its creator's grant — is switched off there, and a read needs BOTH a
+token that names the namespace, or the person's own sign-in, AND a live direct grant, and a
+token with a creator holds `writer` there at most (`restricted_own_role`). A token that
+wields `platform_admin` (`AuthorizationClaims.wielded_roles`) may also read a configured
+repository, subject to the restricted serving kill switch and classification availability,
+and covers every standard namespace of every tenant org but a repository, with no grant
+capping it (`_platform_covers`). An org admin's own token administers access (the grant
+ops) on every namespace of its org but a personal collection, a restricted one included,
+and reads it only through a grant (`_administers_access`).
 """
 
 from __future__ import annotations
@@ -39,6 +37,7 @@ from server.auth.fail_closed import (
     marks_unverified,
     note_answered_unverified,
     note_unreadable,
+    noting_failures,
     reset,
     unreadable,
 )
@@ -1336,6 +1335,24 @@ def names_namespace(auth: AuthorizationClaims, org: str, namespace: str) -> bool
     return any(ns == namespace for ns, _role in auth.ns_roles)
 
 
+async def naming_predicate(auth: AuthorizationClaims, org: str) -> Callable[[str, str], bool]:
+    """A predicate over (org, namespace): `names_namespace`, and for a person's own sign-in
+    of `org` also each namespace there its subject holds a live grant on, which the
+    restricted gate counts as named (`_sign_in_grant`). For a refusal that names a
+    restricted or closed namespace only to a caller that knows it. A grant map that cannot
+    be read leaves the claim's names alone: it only offers names."""
+    held: GrantMap | None = None
+    if auth.own_sign_in and auth.org == org:
+        held = await _for_wording(_cached_grants(org, auth.subject))
+
+    def named(at: str, namespace: str) -> bool:
+        if names_namespace(auth, at, namespace):
+            return True
+        return held is not None and at == org and bool(held.rank(namespace))
+
+    return named
+
+
 def _scoped_role(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str, *, cap: int | None
 ) -> Role | None:
@@ -1726,8 +1743,10 @@ async def _check_restricted(
     """The two-factor gate for restricted namespaces. Raises PermissionError unless:
 
     1. the token belongs to `org` (no cross-org wildcard);
-    2. the token names `namespace` (claim or ns_roles; no wildcard), and a
-       write also needs it in the token's `ns_write` set when it has one;
+    2. the token names `namespace` (claim or ns_roles; no wildcard), or is its person's
+       own sign-in (`own_sign_in`) whose subject holds a live direct grant there (on a
+       soft-deleted namespace, at admin); a write also needs it in the token's
+       `ns_write` set when it has one, which a sign-in never carries;
     3. the token's own role there — the scoped `ns_roles` entry, else the
        flat roles it wields (`wielded_roles`), at most `writer` on a delegated token
        (`restricted_own_role`) — reaches `required_role`;
@@ -1738,13 +1757,17 @@ async def _check_restricted(
     repository viewer reads after the kill switch and classification check, within held
     orgs.
     A token whose claim does not cover the namespace is refused in the words a name that
-    does not exist gets (`_unnamed_message`); one whose claim covers it (by name or `*`), in
-    the generic "cannot access" line, which says nothing of why. The message tells the
-    first kind of token nothing about whether the namespace exists; the second is admitted
-    to a name that does not exist, so for it the refusal itself does, and the note can. An
-    org admin's own token (`holds_org_admin`), which administers access here, is told the
-    namespace is restricted and how to grant itself a role there
-    (`ORG_ADMIN_GRANTS_ITSELF`).
+    does not exist gets (`_unnamed_message`); one whose claim covers it (by name or `*`), or
+    a sign-in whose subject holds a grant there, in the generic "cannot access" line, which
+    says nothing of why. The message tells the first kind of token nothing about whether the
+    namespace exists; the second is admitted to a name that does not exist, so for it the
+    refusal itself does, and the note can. An org admin's own token (`holds_org_admin`),
+    which administers access here, gets the generic words and, where it has one, the way in:
+    a grant to itself where it holds none there (`ORG_ADMIN_GRANTS_ITSELF`), a higher one
+    where the grant it holds is what refuses (`ORG_ADMIN_RAISES_GRANT`, or
+    `ORG_ADMIN_RAISES_TO_ADMIN` for a sign-in on a soft-deleted namespace), or the tokens
+    that reach a grant this one does not (`ORG_ADMIN_OTHER_TOKENS_REACH`). Where this token
+    reaches its grant and the token itself refuses, the generic words stand alone.
     For a token that holds `platform_admin` without wielding it, the refusals a wielding
     token would pass are an `UnwieldedRefusal` (`wielding_admits`): a repository read,
     and the own-role factor where the direct grant reaches the role (`_wielding_passes`).
@@ -1762,54 +1785,148 @@ async def _check_restricted(
         if auth.can_access(org, namespace)
         else _unnamed_message(auth, required_role, org, namespace)
     )
+    org_admin = False  # set once the namespace's classification is read
 
-    def refused(passes: bool) -> PermissionError:
-        # `passes`: the token, wielding the platform_admin it holds, would pass.
+    async def refused(passes: bool, way_in: str | None = None) -> PermissionError:
+        # `passes`: the token, wielding the platform_admin it holds, would pass. An org
+        # admin is told the way in: `way_in` where the refusing step decides it ("" for
+        # none), else (None) what its grant map says, read only now, so an admitted call
+        # reads nothing for the words.
         noted = wielding_admits(
             auth, required_role, org, namespace, covered=passes, restricted=True
         )
-        return _refusal(message, noted, auth)
+        if not org_admin:
+            return _refusal(message, noted, auth)
+        if way_in is None:
+            way_in = await _org_admin_way_in(auth, org, namespace, grants)
+        return _refusal(f"{message}: {way_in}" if way_in else message, noted, auth)
 
     if not settings.restricted_serve:
-        raise refused(False)
+        raise await refused(False)
     try:
         await directory().is_restricted(org, namespace)
     except ClassificationUnavailable as e:
         note_unreadable()
-        raise refused(False) from e
-    if holds_org_admin(auth, org):
+        raise await refused(False) from e
+    org_admin = holds_org_admin(auth, org)
+    if org_admin:
         # An org admin administers access here (`_administers_access`), so it may tell the
         # namespace exists, and is told the way in.
-        message = f"{_denied_message(auth, org, namespace)}: {ORG_ADMIN_GRANTS_ITSELF}"
-    refusal = refused(False)
-    if allow_repository_read and _repository_read(required_role, org, namespace):
-        if auth.has_role(Role.PLATFORM_ADMIN):
-            from server.auth import tenancy
+        message = _denied_message(auth, org, namespace)
+    repository_read = allow_repository_read and _repository_read(required_role, org, namespace)
+    if repository_read and auth.has_role(Role.PLATFORM_ADMIN):
+        from server.auth import tenancy
 
-            # restricted_allows also calls this gate directly, outside check_authorized.
-            await tenancy.ensure_held(org, auth)
-            return
-        refusal = refused(True)  # a token wielding the role it holds reads here
+        # restricted_allows also calls this gate directly, outside check_authorized.
+        await tenancy.ensure_held(org, auth)
+        return
+    passes = repository_read  # a token wielding the role it holds reads a repository here
     if auth.org != org:
-        raise refusal
-    if not names_namespace(auth, org, namespace):
-        raise refusal
-    if required_role.value >= Role.WRITER.value and not auth.can_write(org, namespace):
-        raise refusal
+        raise await refused(passes)
+
+    named = names_namespace(auth, org, namespace)
+    sign_in_grant: Role | None = None
+    if not named:
+        # A person's own sign-in counts as naming it where its live grant is, and as
+        # writable there: a sign-in carries no write claim, so the grant decides a write as
+        # it decides a read.
+        sign_in_grant = await _sign_in_grant(auth, org, namespace, grants)
+        if sign_in_grant is None:
+            raise await refused(passes)
+        if sign_in_grant.value < Role.ADMIN.value and await _may_be_deleted(org, namespace):
+            # A soft-deleted namespace counts only for its admins, who decide whether it
+            # comes back. One the directory cannot answer is not called deleted, and no way
+            # in is named for it.
+            raise await refused(passes, "" if unreadable() else ORG_ADMIN_RAISES_TO_ADMIN)
+        if not org_admin:
+            # The grant tells the person the name, so the generic words say nothing new.
+            message = _denied_message(auth, org, namespace)
+    elif required_role.value >= Role.WRITER.value and not auth.can_write(org, namespace):
+        raise await refused(passes)
     own = auth.effective_role(org, namespace) if auth.has_ns_roles() else None
     if own is None and not auth.has_ns_roles():
         own = max(auth.wielded_roles, default=None)
     own = restricted_own_role(auth, own)
     if own is None or own.value < required_role.value:
         if await _wielding_passes(auth, required_role, org, namespace, grants):
-            raise refused(True)
-        raise refusal
-    if grants is not None:
-        grant = rank_role(grants.rank(namespace) or 0)
-    else:
-        grant = await grant_role_for(org, namespace, auth.subject)
+            raise await refused(True)
+        raise await refused(passes)
+    grant = await _direct_grant(auth, org, namespace, grants) if named else sign_in_grant
     if grant is None or grant.value < required_role.value:
-        raise refusal
+        raise await refused(passes, None if grant is None else ORG_ADMIN_RAISES_GRANT)
+
+
+async def _direct_grant(
+    auth: AuthorizationClaims, org: str, namespace: str, grants: GrantMap | None
+) -> Role | None:
+    """The live direct grant of the token's subject on (org, namespace): from `grants`, the
+    cached grant map, when the caller holds it."""
+    if grants is not None:
+        return rank_role(grants.rank(namespace) or 0)
+    return await grant_role_for(org, namespace, auth.subject)
+
+
+async def _sign_in_grant(
+    auth: AuthorizationClaims, org: str, namespace: str, grants: GrantMap | None
+) -> Role | None:
+    """The live direct grant by which a person's own sign-in reaches a restricted namespace
+    its claim does not name: the sign-in counts as naming it, so a grant made after the
+    sign-in counts too. None for any other token and for no grant. The gate then refuses one
+    below admin on a soft-deleted namespace."""
+    if not auth.own_sign_in:
+        return None
+    # The subject's grant map says where it holds a live grant at all, so a fan-out over the
+    # org's restricted namespaces reads nothing where it holds none. Where the caller passed
+    # no map, the grant itself is then read as for a token that names it.
+    held = grants if grants is not None else await _cached_grants(org, auth.subject)
+    if held is None or not held.rank(namespace):
+        return None
+    return await _direct_grant(auth, org, namespace, grants)
+
+
+async def _org_admin_way_in(
+    auth: AuthorizationClaims, org: str, namespace: str, grants: GrantMap | None
+) -> str | None:
+    """The way in the restricted gate names to an org admin's own token it refuses where the
+    refusing step leaves it to the grant map: a grant of its own where its subject holds
+    none there, or, where it holds one this token does not reach, the tokens that do (its
+    sign-in, or a token that names the namespace). None where this token reaches the grant,
+    so the token, not the grant, refused. A map that cannot be read names the first."""
+    from server.core.errors import BACKEND_NOT_NOW
+
+    held = grants
+    if held is None:
+        try:
+            held = await _for_wording(_cached_grants(org, auth.subject))
+        except BACKEND_NOT_NOW:
+            pass  # only the words read it: the refusal stands as decided
+    if held is None or not held.rank(namespace):
+        return ORG_ADMIN_GRANTS_ITSELF
+    if auth.own_sign_in or names_namespace(auth, org, namespace):
+        return None
+    return ORG_ADMIN_OTHER_TOKENS_REACH
+
+
+async def _cached_grants(org: str, subject: str) -> GrantMap | None:
+    """The subject's cached grant map; None, noted, where it cannot be read."""
+    from server.core.errors import BackendUnavailableError
+    from server.core.grant_cache import grant_map
+
+    try:
+        return await grant_map(org, subject)
+    except BackendUnavailableError:
+        note_unreadable()
+        return None
+
+
+async def _may_be_deleted(org: str, namespace: str) -> bool:
+    """Whether `namespace.delete` may have soft-deleted (org, namespace). A directory that
+    cannot be read answers True, noted, so the restricted gate refuses on it."""
+    try:
+        return await directory().is_deleted(org, namespace)
+    except ClassificationUnavailable:
+        note_unreadable()
+        return True
 
 
 async def _wielding_passes(
@@ -1978,11 +2095,24 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     return None if row is None else grant_role(row.get("role"))
 
 
-# The restricted gate's refusal of an org admin's own token: the way in it holds.
+# The restricted gate's refusal of an org admin's own token: the way in it has, a grant of
+# its own where it holds none there, a higher one where the grant it holds is what refuses,
+# or the tokens that reach a grant this one does not.
 ORG_ADMIN_GRANTS_ITSELF = (
     "it is restricted, so an org admin reads it only through a grant of its own. Give "
-    "yourself a role there with grants.create, which is audited, then use a token that "
-    "names it, such as a new sign-in"
+    "yourself a role there with grants.create, which is audited; your sign-in then reaches it"
+)
+ORG_ADMIN_RAISES_GRANT = (
+    "it is restricted, so an org admin reads it only through a grant of its own, and yours "
+    "is below this call's role. Raise it with grants.create, which is audited"
+)
+ORG_ADMIN_RAISES_TO_ADMIN = (
+    "it is restricted and deleted, so a sign-in reaches it only through an admin grant, "
+    "and yours is below admin. Raise it with grants.create, which is audited"
+)
+ORG_ADMIN_OTHER_TOKENS_REACH = (
+    "it is restricted, so an org admin reads it only through a grant of its own. Yours "
+    "reaches it from your sign-in or a token that names the namespace, not from this token"
 )
 # Where a grant below the role is the refusal, raising it is the remedy.
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
@@ -2088,10 +2218,12 @@ async def _lookup_grant(org: str, namespace: str, subject: str) -> Role | None:
     A service account with no grant of its own reads through its creator's
     when its row says it inherits (`service_accounts.inheriting_creator`) —
     the rule every namespace listing applies, so the gate admits exactly
-    what the listings include.
+    what the listings include. An own grant that could not be read is not
+    one the account lacks: its creator's is not read, and the answer is
+    None with the failure noted.
     """
-    role = await grant_role_for(org, namespace, subject)
-    if role is None:
+    role, unread = await noting_failures(grant_role_for(org, namespace, subject))
+    if role is None and not unread:
         from server.auth.service_accounts import inheriting_creator
 
         creator = await inheriting_creator(org, subject)

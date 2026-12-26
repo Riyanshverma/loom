@@ -1,15 +1,19 @@
 """The `expire_reason` prefix a blacklist sweep stamps on its tombstones, and the value
 and `redaction_reason` prefix the expiry sweep stamps on an anonymized row.
 
-The write fence (server/memory/app/write_fence.py) tells a sweep's tombstone from a delete's
-by the blacklist prefix, so that prefix lives only on the sweep's tombstone: a caller may
-not send it, and every other version drops it when it carries a row's reason forward (the
-row builder `server.memory.store.rows.build_memory_version_row`, memory.set's and
-memory.bulk_set's own rows). The sweep and namespace.rollback, which writes a swept version
-back as it was, pass it to the builder as an override.
+Both write fences (server/memory/app/write_fence.py, server/memory/store/write_fence.py)
+tell a sweep's tombstone from a delete's by the blacklist prefix (`is_sweep_tombstone`), so
+that prefix lives only on the sweep's tombstone: a caller may not send it, and every other
+version drops it when it carries a row's reason forward (the row builder
+`server.memory.store.rows.build_memory_version_row`, memory.set's and memory.bulk_set's own
+rows). The sweep and namespace.rollback, which writes a swept version back as it was, pass
+it to the builder as an override.
 """
 
 from __future__ import annotations
+
+from datetime import datetime
+from typing import Protocol
 
 from server.core.hashing import sha256_value
 
@@ -28,6 +32,17 @@ def is_anonymized(content_sha256: str, redaction_reason: str) -> bool:
     """A version the sweep anonymized: its marker value and the sweep's redaction reason (a
     write of the marker text has no reason)."""
     return content_sha256 == ANONYMIZED_SHA and redaction_reason.startswith(ANONYMIZED_REASON)
+
+
+class _Deletable(Protocol):
+    tombstoned_at: datetime | None
+    expire_reason: str
+
+
+def is_sweep_tombstone(row: _Deletable) -> bool:
+    """Whether a version is a blacklist sweep's tombstone. The marker alone does not say so:
+    a row an older build restored can hold it while live."""
+    return row.tombstoned_at is not None and row.expire_reason.startswith(SWEEP_REASON_PREFIX)
 
 
 def caller_reason(reason: str, field: str = "expire_reason") -> str:

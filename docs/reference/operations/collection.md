@@ -137,7 +137,7 @@ Put a collection under another one, or detach it.
 
 ## `collection.settings_set`
 
-Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by), its default…
+Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by), the categories…
 
 `POST /v1/collection.settings_set` · MCP `loom_collection_settings_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -148,6 +148,7 @@ Change only the settings sent of a collection: its archive (the date it is archi
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
+| `decision_categories` | `list[str] \| None` | `None` | The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps the stored list. |
 | `assistant_default_namespaces` | `list[str] \| None` | `None` | Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
@@ -167,6 +168,7 @@ Change only the settings sent of a collection: its archive (the date it is archi
 | `archived_on` | `date \| None` | The stored archive date; null when none is set. |
 | `preferred_namespaces` | `list[str]` | The stored replacements, only those the caller reaches. |
 | `archived_down_rank_factor` | `float \| None` | The stored down-rank factor; null uses the server's setting. |
+| `decision_categories` | `list[str]` | The stored decision categories; [] mines into the defaults. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_person_writes. |
 | `label_preview` | `LabelPreview \| None` | The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |

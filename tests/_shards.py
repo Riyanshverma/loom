@@ -99,16 +99,24 @@ def test_files(paths: list[Path]) -> list[Path]:
     return sorted(out)
 
 
+def file_weights(
+    args: list[Path], ignore_paths: tuple[Path, ...], seconds_file: Path
+) -> dict[str, float]:
+    """The weight of each test file under `args` that no path of `ignore_paths` holds, by
+    the seconds `seconds_file` lists: what a split deals, and what the check of each job's
+    limit weighs (`tests/unit/test_test_shards.py`)."""
+    files = [f for f in test_files(args) if not any(f.is_relative_to(p) for p in ignore_paths)]
+    sources = {_name(f): f.read_text(encoding="utf-8", errors="replace") for f in files}
+    return weigh(sources, json.loads(seconds_file.read_text()))
+
+
 class Split:
     """The files of the requested part, worked out once per session (`requested`)."""
 
     def __init__(
         self, k: int, n: int, args: list[Path], ignore_paths: tuple[Path, ...] = ()
     ) -> None:
-        files = [f for f in test_files(args) if not any(f.is_relative_to(p) for p in ignore_paths)]
-        sources = {_name(f): f.read_text(encoding="utf-8", errors="replace") for f in files}
-        recorded = json.loads(weights_file().read_text())
-        part = assign(weigh(sources, recorded), n)
+        part = assign(file_weights(args, ignore_paths, weights_file()), n)
         self.walked = set(part)
         self.kept = {name for name, p in part.items() if p == k}
         self.first = k == 1

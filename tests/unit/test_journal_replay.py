@@ -1274,6 +1274,29 @@ def test_an_erasure_the_reconcile_names_for_a_new_request_is_skipped(
 
 
 @pytest.mark.parametrize("apply", [False, True])
+def test_an_erasure_the_reconcile_runs_from_the_ledger_and_names_is_skipped_as_run_from_the_ledger(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """The reconcile hands the id of an erasure both of its lists hold as one run from the
+    erasure ledger and as one named for a new request. Its record is skipped as run from
+    the ledger, in a dry run and an apply alike: the replay queues it for nobody, counts
+    it in neither list of the run, and the recovery target is met."""
+    census = _Census(monkeypatch)
+    run = _run(_journal(ring, [_erasure("user_id", "ada")]), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    replay = run.replay(
+        "clickhouse", apply=apply, ch=None, from_ledger=["e-1"], to_request_again=["e-1"]
+    )
+    assert asyncio.run(replay) == 0
+    assert [(r.kind, r.status, r.detail) for r in run.report.restrictive] == [
+        ("erasure.request", "skipped", "run from the erasure ledger")
+    ]
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert run.report.recovery_target_met
+
+
+@pytest.mark.parametrize("apply", [False, True])
 def test_a_named_erasure_whose_record_holds_its_scope_by_digest_is_listed_for_re_issue(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
 ) -> None:
@@ -1394,7 +1417,6 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
         cleared.append(kw)
         return counts
 
-    _live_head_at(monkeypatch, 9)
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
     monkeypatch.setattr(repo_registry, "read_registry", read_registry)
     monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", bulk_tombstone_scope)
@@ -1482,18 +1504,21 @@ def test_a_redaction_of_the_restored_live_head_is_listed_with_no_postgres_author
     """With no Postgres authority the restored store holds the key's only head: a version
     the restore made the head again (the write that replaced it was lost) is one a
     redaction refuses and no other store holds redacted. A dry run and an apply list it,
-    run no redaction, and leave the recovery target not met."""
-    from server.memory.app import restore_reconcile
+    scrub nothing and leave the recovery target not met, each reading the head once: a
+    dry run itself, an apply through the redaction replay, which refuses it."""
+    from server.code.app.index import repo_registry
+    from server.memory.app import curation
 
     looked_up = _live_head_at(monkeypatch, 3)
-    replay_redaction = AsyncMock(return_value="covered")
-    monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    scrub = AsyncMock(side_effect=AssertionError("a refused head is scrubbed"))
+    monkeypatch.setattr(curation, "_scrub_version", scrub)
     redact = outbox_row(AT, body={"ids": ["m-1"], "version": 3}, kind="memory.redact")
     run = _run(_journal(ring, [redact]), apply=apply)
     assert _replayed(run, apply=apply) == [("memory.redact", "re-issue")]
     assert run.report.restrictive[0].detail == journal_replay.REDACTED_HEAD
     assert looked_up == [("acme", "m-1", 3)]
-    replay_redaction.assert_not_called()
+    assert run.counts()["redactions"] == 0
     assert run.exit_code(0) == 3
 
 

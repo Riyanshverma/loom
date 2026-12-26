@@ -832,9 +832,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # search.
     page: str = Field(default="", max_length=120)
     # all: keep only chunks whose text or context holds every word of the query (a run
-    # of letters or digits of three bytes or more), in every mode; a query of more than
-    # 32 words is refused (TOO_MANY_TOKENS). Default any: one word is enough for the
-    # lexical leg.
+    # of letters or digits, or a word ICU's dictionaries find in Chinese, Japanese,
+    # Thai, Lao, Khmer or Myanmar text, of three bytes or more), in every mode; a query
+    # of more than 32 words is refused (TOO_MANY_TOKENS). Default any: one word is
+    # enough for the lexical leg.
     match: Literal["any", "all"] = "any"
     # Keep only chunks whose text holds this exact string, in any case (1-200
     # characters): an error code, a UUID, a hyphenated name, a quoted line, which words

@@ -231,7 +231,7 @@ class ToolingIssuesTests(unittest.TestCase):
 
     def test_a_skipped_shared_job_does_not_hide_its_last_result(self) -> None:
         runs = [run(2), run(3, conclusion="success")]
-        name = "typescript sdk (generated types)"
+        name = "typescript sdk (generated types in sync, lint, tsc, vitest, dist)"
         outcomes = {
             2: [{"name": name, "conclusion": "failure"}],
             3: [{"name": name, "conclusion": "skipped"}],
@@ -277,10 +277,13 @@ class ToolingIssuesTests(unittest.TestCase):
 
     def test_shared_ci_only_reports_current_job_groups(self) -> None:
         jobs = [
-            {"name": "pytest integration part 3 of 4", "conclusion": "failure"},
+            {"name": "pytest integration part 3 of 20", "conclusion": "failure"},
             {"name": "pytest unit part 1", "conclusion": "failure"},
             {"name": "pytest unit part 2", "conclusion": "failure"},
-            {"name": "typescript sdk (generated types)", "conclusion": "timed_out"},
+            {
+                "name": "typescript sdk (generated types in sync, lint, tsc, vitest, dist)",
+                "conclusion": "timed_out",
+            },
             {
                 "name": "python sdk wheel (py 3.12)",
                 "conclusion": "failure",

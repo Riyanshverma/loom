@@ -478,8 +478,6 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
     """The dumped result a transport returns, with `ignored_args` /
     `did_you_mean` when the call carried keys the op does not read or a header it did
     not honour, and `degraded` when the request served a fallback or a partial read."""
-    from server.core.request_work import flag_response
-    from server.observability.degradations import on_response
     from server.transport.epoch_nulls import scrub
 
     _, body = served(result)
@@ -487,8 +485,15 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
     block = ignored_block(op, args)
     if block:
         _note(op, block["ignored_args"])
-    body = on_response(_ignored_headers(attach(body, block)))
-    return flag_response(body) if isinstance(body, dict) else body
+    return response_notes(body, block) if isinstance(body, dict) else body
+
+
+def response_notes(body: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
+    """The HTTP request notes, shared by the response and its budget measurement."""
+    from server.core.request_work import flag_response
+    from server.observability.degradations import on_response
+
+    return flag_response(on_response(_ignored_headers(attach(body, block))))
 
 
 def header_value(op: Any, args: Any, result: Any) -> str:

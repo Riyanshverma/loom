@@ -71,7 +71,7 @@ SAMPLE_ENTITIES = 200
 MAX_TYPES, MAX_MEMBERS = 8, 12
 _TYPE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The exact names each kind's text says in words.
-_VERB_REFS = ["namespace.list_ontology", "memory.set_from_messages"]
+_VERB_REFS = ["namespace.list_ontology", "memory.set_from_messages", "ontology_notes"]
 _TYPE_REFS = ["draft_entity_types", "memory.set_from_messages"]
 # What both writes of a draft say of their `if_match_sha256`, in words.
 _GUARD = (
@@ -295,10 +295,10 @@ async def _verb_drafts(
                     "inferred from them. A synonym of an accepted verb is drafted on its own, "
                     "and a verb that is not a plain ASCII name (letters, digits, `_`, `.` "
                     "and `-`) is not drafted, so a verb in another script gets no draft. "
-                    "Once the namespace accepts any verb, extraction answers the agents named "
-                    "here with an ontology warning for each verb it uses that is not accepted; "
-                    "accepting a verb stemmed twice (`find_by` for `founded by`) does not end "
-                    "the warning for `founded by`." + _stems_again(verb)
+                    "Once the namespace accepts any verb or entity type, each memory write "
+                    "answers a note for each verb it states that no relation holds; accepting "
+                    "a verb stemmed twice (`find_by` for `founded by`) does not end the note "
+                    "for `founded by`." + _stems_again(verb)
                 ),
                 refs=_VERB_REFS,
             )
@@ -309,7 +309,7 @@ async def _verb_drafts(
 def _stems_again(verb: str) -> str:
     """The limit of a drafted form that a register stems again (`found_by` to `find_by`):
     the entry covers the triples of the second stem, not the ones the draft counts, for
-    what it declares and for the ontology warnings. "" for a form that stems to itself."""
+    what it declares and for the ontology notes. "" for a form that stems to itself."""
     again = lemma_relation(verb)
     if again == verb:
         return ""
@@ -317,8 +317,8 @@ def _stems_again(verb: str) -> str:
         f" A registered name is stemmed as a stated verb is, and `{verb}` stems again to "
         f"`{again}`, so this entry covers the triples stored as `{again}`, not the ones "
         "counted here: a cardinality or a transitive mark on it does not reach them, and "
-        "extraction still warns for them. The verb as the memories state it (the spelling "
-        f"stored as `{verb}`), added as an alias, covers them."
+        "a write that states them still answers a note. The verb as the memories state it "
+        f"(the spelling stored as `{verb}`), added as an alias, covers them."
     )
 
 

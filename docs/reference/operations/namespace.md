@@ -8,6 +8,52 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `namespace.apply_ontology`
+
+Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed.
+
+`POST /v1/namespace.apply_ontology` · MCP `loom_namespace_apply_ontology` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `document` | `str \| None` | `None` | The ontology document, loom-ontology/1, at most 2 MiB (document_too_large); send it or starter. |
+| `starter` | `str \| None` | `None` | A starter vocabulary, name or name@version (namespace.list_ontology_starters lists them); send it or document. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | Format of document. |
+| `base` | `str \| None` | `None` | The version of this file Loom last applied, in the document's format; turns on the three-way check. |
+| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` | create_only never changes an existing term; a starter is always create_only. |
+| `prune` | `bool` | `False` | Also retire terms not in the file (with base: only terms base listed). |
+| `take_file` | `list[TermRef]` | *(computed)* | Terms whose conflicts take the file's values. |
+| `keep_loom` | `list[TermRef]` | *(computed)* | Terms whose conflicts and changes keep Loom's values. |
+| `only` | `list[TermRef] \| None` | `None` | Only these terms; every other is untouched. |
+| `retarget` | `bool` | `False` | Allow a prune when the file names another scope. |
+| `source` | `str \| None` | `None` | Label of the file, such as repo:path, recorded with the apply; a plan answers its last applied version. |
+| `commit` | `str \| None` | `None` | Commit of the file, recorded with the apply. |
+| `keep_source` | `bool` | `False` | Keep each changed term's recorded source; for edits built from listed terms, not from a file or a starter. |
+| `on_refusal` | `Literal['stop', 'skip']` | `'stop'` | stop writes nothing when any term is refused or a conflict is unresolved; skip leaves refused terms out, and an unresolved conflict still stops. |
+| `status` | `Literal['accepted', 'pending']` | `'accepted'` | Status of created terms; follow entries are written in their layer state. |
+| `expect` | `list[ExpectRow] \| None` | `None` | Optional: a plan's expect, to write what it previewed and refuse a term changed since (changed_since_preview); left out, the apply writes what it plans now. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `rows` | `list[PlanRow]` | One row per term, by kind and name. |
+| `totals` | `dict[str, int]` | Rows per action. |
+| `plan_sha256` | `str` | The plan's digest; an apply of the same plan answers the same one. |
+| `expect` | `list[ExpectRow]` | Send as apply's expect to apply exactly what this plan previewed. |
+| `scope_mismatch` | `str \| None` | Set when the file names another scope: "This file was exported from acme/billing." |
+| `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
+| `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
+| `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
+| `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
+| `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
+| `applied` | `AppliedCounts` | What the apply wrote: the term rows it stored and the refused terms it left out. |
+
 ## `namespace.audit`
 
 Usage report for one namespace: is it being used as a memory, or as an object store?
@@ -260,6 +306,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `archived_on` | `date \| None` | The date the namespace is archived from; None when none is set. |
 | `preferred_namespaces` | `list[str] \| None` | The namespaces that replace it, only those the caller reaches; None when not found. |
 | `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
+| `decision_categories` | `list[str] \| None` | The categories its mined decisions take; [] when it stores none, which mines into the defaults. |
 | `assistant_default_namespaces` | `list[str] \| None` | The namespaces an answer here reads when its request names none: whole to an admin of the namespace outside a narrowed audience, else only those the caller reaches; None when not found. |
 | `assistant_max_namespaces` | `int \| None` | The most namespaces one answer reads, this one included (the server's assistant_max_namespaces); None when not found. |
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
@@ -552,6 +599,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
 | `counts` | `bool` | `False` | Also count the entities of each accepted entity type. |
+| `files_source` | `str \| None` | `None` | Only the applied version of this file, by the source label its apply recorded. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -565,6 +613,26 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, 20 per input, those the input names first. |
 | `section_warnings` | `list[TermWarning]` | Problems with the vocabulary as a whole: types_over_offer when more entity types are accepted than extraction offers per input. |
 | `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it by their latest typing); null without `counts` or when the count failed. |
+| `files` | `list[AppliedFile]` | The last applied version of each ontology file, latest first, at most 100. |
+| `files_truncated` | `bool` | True when more files were applied than listed; send files_source to read one. |
+
+## `namespace.list_ontology_starters`
+
+List the starter vocabularies plan_ontology and apply_ontology take, with their terms.
+
+`POST /v1/namespace.list_ontology_starters` · MCP `loom_namespace_list_ontology_starters` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `starters` | `list[OntologyStarter]` | Each starter's versions, the newest last. |
 
 ## `namespace.mark_seen`
 
@@ -612,6 +680,51 @@ Verbs stored in this namespace's facts that its vocabulary does not hold, with t
 | `stored_forms` | `dict[str, str]` | Each spelling of stored_form_of -> the form a fact written with it is stored as. |
 | `skipped` | `Literal['not_memory'] \| None` | Why no verb was read: "not_memory" in a namespace that holds no memories' facts. |
 
+## `namespace.plan_ontology`
+
+Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing.
+
+`POST /v1/namespace.plan_ontology` · MCP `loom_namespace_plan_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `document` | `str \| None` | `None` | The ontology document, loom-ontology/1, at most 2 MiB (document_too_large); send it or starter. |
+| `starter` | `str \| None` | `None` | A starter vocabulary, name or name@version (namespace.list_ontology_starters lists them); send it or document. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | Format of document. |
+| `base` | `str \| None` | `None` | The version of this file Loom last applied, in the document's format; turns on the three-way check. |
+| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` | create_only never changes an existing term; a starter is always create_only. |
+| `prune` | `bool` | `False` | Also retire terms not in the file (with base: only terms base listed). |
+| `take_file` | `list[TermRef]` | *(computed)* | Terms whose conflicts take the file's values. |
+| `keep_loom` | `list[TermRef]` | *(computed)* | Terms whose conflicts and changes keep Loom's values. |
+| `only` | `list[TermRef] \| None` | `None` | Only these terms; every other is untouched. |
+| `retarget` | `bool` | `False` | Allow a prune when the file names another scope. |
+| `source` | `str \| None` | `None` | Label of the file, such as repo:path, recorded with the apply; a plan answers its last applied version. |
+| `commit` | `str \| None` | `None` | Commit of the file, recorded with the apply. |
+| `keep_source` | `bool` | `False` | Keep each changed term's recorded source; for edits built from listed terms, not from a file or a starter. |
+| `on_refusal` | `Literal['stop', 'skip']` | `'stop'` | stop writes nothing when any term is refused or a conflict is unresolved; skip leaves refused terms out, and an unresolved conflict still stops. |
+| `status` | `Literal['accepted', 'pending']` | `'accepted'` | Status of created terms; follow entries are written in their layer state. |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `rows` | `list[PlanRow]` | One row per term, by kind and name. |
+| `totals` | `dict[str, int]` | Rows per action. |
+| `plan_sha256` | `str` | The plan's digest; an apply of the same plan answers the same one. |
+| `expect` | `list[ExpectRow]` | Send as apply's expect to apply exactly what this plan previewed. |
+| `scope_mismatch` | `str \| None` | Set when the file names another scope: "This file was exported from acme/billing." |
+| `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
+| `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
+| `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
+| `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
+| `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
+
 ## `namespace.register`
 
 Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin.
@@ -627,7 +740,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `description` | `str \| None` | `None` | Every setting left None (or omitted) keeps the stored value, and a fresh row takes the default named here, so a re-register that sends only what it changes resets nothing. |
 | `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None keeps a registered namespace's kind, and a new name takes `bench` for a bench `traffic_class` or prefix, else `memory`; a registered namespace of another kind and a name that holds rows outside the prefixes refuse `bench` with 422. |
 | `tags` | `list[str] \| None` | `None` | Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces them whole and `[]` clears them. |
-| `classification` | `Literal['restricted'] \| None` | `None` | "restricted" makes this registered namespace restricted: a read or write then needs a token that names it and a live direct grant of the caller's own. |
+| `classification` | `Literal['restricted'] \| None` | `None` | "restricted" makes this registered namespace restricted: a read or write then needs a live direct grant of the caller's own, and a token that names it or the caller's own sign-in. |
 | `traffic_class` | `Literal['production', 'interactive', 'bench'] \| None` | `None` | The class requests into this namespace run as when the token carries no `traffic_class` claim. |
 | `active` | `bool \| None` | `None` | fresh: True; True reactivates a soft-deleted row |
 | `conversation_logging_enabled` | `bool \| None` | `None` | None = preserve the current value (a privacy toggle must not be silently re-enabled by a settings-form re-register that omits it), and False for a namespace that doesn't exist yet — transcript capture is opt-in. |
@@ -669,6 +782,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
+| `decision_categories` | `list[str] \| None` | `None` | The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps the stored list. |
 | `assistant_default_namespaces` | `list[str] \| None` | `None` | Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |

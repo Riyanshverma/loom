@@ -7,11 +7,10 @@ word `default`, which clears the scope's override so it follows a later change o
 default too. Every refusal comes before any write, and a dry run meets the same ones:
 
 - 422 `invalid_scope` for a scope the class does not take, `method_unavailable` for a
-  method this release does not serve for the class (`methods.SERVED`);
+  method this release does not serve for the class (`methods.SERVED`) and for `hnsw` on
+  an agent's conversations scope, whose graph is the namespace's (`rules.agent_graph`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
-  namespace (`rules.refusal`), a fact that cannot be read included, and for clusters
-  while the namespace's graph is in place (`methods.Switch.graph_in_place`): nothing
-  would drop its partitions once the row names `ivf`, so a scan is set first;
+  namespace (`rules.refusal`), a fact that cannot be read included;
 - 422 `budget_exceeded` or `org_share_exceeded` when the graph or router a change
   queues would pass the vector index memory budget or the org's share of it, beside the
   loaded bytes of every graph a search may load (`budget.weigh`). At budget 0 every
@@ -23,12 +22,17 @@ default too. Every refusal comes before any write, and a dry run meets the same 
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
-naming the method and the one reads use until it is built, then the `method` row.
+naming the method and the one reads use until it is built, then the `method` row. A
+move of that scope to `exact`, `codes_first` or `ivf` keeps the method it moves from
+serving, its graph included, until the index worker's check of the move passes
+(`methods.method_from`, reason `moving`); a failed check keeps it serving with the
+reason `recall_check_failed`.
 Setting the configured method again writes nothing, except on a failed build, which is
 queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
 storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
 budget shares, with a warning for each figure worth reading first; a memory graph's
-figures are those of the rows its build copies. A cleared override
+figures, and those of a graph of the classes code, conversations, entities, tracker and
+other, are those of the rows its build copies. A cleared override
 whose class default is a graph or clusters costs the class's scan, and says so: no
 build reads it yet.
 
@@ -56,7 +60,10 @@ while its class default is a graph or clusters. The class also carries its coded
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
-class's whole-namespace scope alone, and reads each agent scope as `agent#<n>`.
+class's whole-namespace scope alone, and reads each agent scope as `agent#<n>`. The code
+class's whole-namespace scope of a namespace that indexes a repository's branch is
+labelled `<repository>@<branch>`, the name both ops take for it
+(`server/transport/namespace_resolve.py`).
 """
 
 from __future__ import annotations
@@ -73,6 +80,7 @@ from typing import Any, Final
 from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
+from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
@@ -85,7 +93,13 @@ from server.core.vectors.index import budget, classes, ivf, methods, thresholds,
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.build import read_ttl_grace_s
-from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, Method, VectorClass
+from server.core.vectors.index.classes import (
+    CLASS_INDEXES,
+    CLASS_TABLES,
+    VECTOR_CLASSES,
+    Method,
+    VectorClass,
+)
 from server.embedding import get_embedder
 from server.identity.app import retention_stamp
 from server.knowledge.api.models_vector_search import (
@@ -112,6 +126,7 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
+from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
@@ -416,7 +431,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     counted = (upkeep.get("detail") or {}) if generation else {}
     # The rows of no cluster, under one key on two rows: the `generation` row's count
     # from its build, or the `maintenance` row's once it counted since that training.
-    fresh = served.get("fresh_rows")
+    fresh = served.get(FRESH_ROWS)
     if FRESH_ROWS in counted and (vi.stamp_ms(counted.get(COUNTED_AT)) or 0) >= (
         vi.stamp_ms(served.get("trained_at")) or 0
     ):
@@ -508,11 +523,19 @@ async def _scope(
     facts: dict[str, Any] = {}
     if docs is not None:
         fields["rows"] = docs.rows
-        if state.configured == vi.IVF and state.source == "default":
+        # A move to the configured method whose check has not passed: the method it moves
+        # from serves meanwhile, and the target holds no state of its own yet.
+        move = docs.index.move()
+        checking = (
+            move is not None and move.target == state.configured and docs.index.build != vi.READY
+        )
+        if state.configured == vi.IVF and state.source == "default" and not checking:
             # A search reads clusters only for a `method` row that names `ivf`, and no
             # build reads the class default: the scope is scanned, and a generation or
-            # build an earlier `ivf` row left is none of its own. With every index
-            # switched off, no set of `ivf` begins one either.
+            # build an earlier `ivf` row left is none of its own. A move to it whose
+            # check has not passed keeps the method it moves from serving, as
+            # `method_for` says. With every index switched off, no set of `ivf` begins
+            # one either.
             fields.update(
                 serving=methods.class_scan(cls),
                 phase="queued",
@@ -522,10 +545,12 @@ async def _scope(
                     else rules.REASON_DEFAULT_NOT_BUILT
                 ),
             )
-        elif vi.IVF in (state.configured, state.serving):
+        elif state.serving == vi.IVF or (state.configured == vi.IVF and not checking):
             fields.update(await _clusters(org, namespace, docs))
         if state.configured == vi.HNSW:
             fields.update(await _graph(org, namespace, docs, state))
+        if checking:
+            fields.update(_move_check(docs.index))
         facts = fields.pop("detail_facts", {})
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
@@ -544,6 +569,7 @@ async def _scope(
     )
     return ScopeStatus(
         scope=scope,
+        label=_branch_label(org, namespace) if cls == "code" and not scope else "",
         configured=state.configured,
         serving=serving,
         phase=phase,
@@ -553,6 +579,17 @@ async def _scope(
         warnings=_kept(state, docs),
         **fields,
     )
+
+
+def _branch_label(org: str, namespace: str) -> str:
+    """`<repository>@<branch>` of the repository branch the namespace indexes, the name a
+    caller addresses it by; '' for a namespace that indexes none, and while the
+    repository registry is unread."""
+    try:
+        cfg = repo_for_namespace(org, namespace)
+    except RegistryUnread:
+        return ""
+    return f"{cfg.repo}@{cfg.git_branch}" if cfg and cfg.git_branch else ""
 
 
 def _kept(state: methods.MethodState, docs: _Documents | None) -> list[ScopeWarning]:
@@ -567,6 +604,18 @@ def _kept(state: methods.MethodState, docs: _Documents | None) -> list[ScopeWarn
         return []
     text = rules.detail(rules.KEPT_BY_UPGRADE, configured=state.configured, default=default)
     return [ScopeWarning(code=rules.KEPT_BY_UPGRADE, text=text)]
+
+
+def _move_check(index: vi.IndexState) -> dict[str, Any]:
+    """The fields of a move to a scan or to clusters whose check has not passed
+    (`vi.IndexState.move`): the recall its check measured, and once it failed, the
+    reason, with the floor the recall missed."""
+    recall = _recall(index.detail.get("recall"))
+    out: dict[str, Any] = {} if recall is None else {"recall": recall}
+    if index.build == vi.FAILED:
+        out["reason"] = vi.RECALL_CHECK_FAILED
+        out["detail_facts"] = {"recall": recall, "floor": vi.RECALL_FLOOR_METHOD}
+    return out
 
 
 def _exact_tables(cls: VectorClass, default: Method) -> list[str]:
@@ -622,10 +671,7 @@ async def _class(
     refused: dict[str, str] = {}
     if reads is not None and cls == "documents":
         facts = await reads.facts()
-        graph = await methods.graph_in_place(org, namespace, cls, spec=DOCUMENT_INDEX)
-        refused = {
-            m: text for m in _INDEXED if (text := rules.refusal(facts, m, graph_in_place=graph))
-        }
+        refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
     for scope in ["", *sorted(held - {""})]:
         whole = docs if not scope else None
         out.scopes.append(
@@ -657,16 +703,25 @@ def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
     return out
 
 
+# The (class, scope) an index keeps its own `build` and purge rows under in another
+# index's state (`IndexSpec.own_slots`): no setting names it, since the index follows that
+# state's `method` row, so the status lists it as no scope.
+_OWN_SLOTS: Final = frozenset(
+    tuple(spec.own_slots.split("/", 1)) for spec in INDEX_SPECS if spec.own_slots
+)
+
+
 async def _scopes(
     org: str, namespace: str, classes: Sequence[VectorClass]
 ) -> dict[VectorClass, set[str]]:
     """The scopes of each class that hold a state row: one walk of the namespace's
-    slots for each state table the classes' slots are in."""
+    slots for each state table the classes' slots are in, without the slots of an index
+    that follows a class's method (`_OWN_SLOTS`)."""
     held: dict[VectorClass, set[str]] = {}
     for spec in dict.fromkeys(state_spec(cls) for cls in classes):
         of = [cls for cls in classes if state_spec(cls) == spec]
         held.update(await methods.scopes_of(org, namespace, of, spec=spec))
-    return held
+    return {cls: {s for s in scopes if (cls, s) not in _OWN_SLOTS} for cls, scopes in held.items()}
 
 
 @dataclass
@@ -761,10 +816,11 @@ async def _dry_run(
     built again in their place, and the graph table's TTL merge grace when its rows
     expire. A memory graph is priced by the rows its build copies, a value row of each
     head and a key row of each key vector of the build's width
-    (`vector_index_build.graph_rows`); a class that serves no graph or clusters here
-    reads none, as its scan costs nothing more. A cleared override whose class default
-    is a graph or clusters costs the class's scan: no build reads the word `default` as
-    either yet (`reference.unbuilt_default`)."""
+    (`vector_index_build.graph_rows`), and a graph of another class by the live rows of
+    the build's width of its base tables, every agent's of a conversation
+    (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. A
+    cleared override whose class default is a graph or clusters costs the class's scan:
+    no build reads the word `default` as either yet (`reference.unbuilt_default`)."""
     cls, method = change.cls, change.method
     unbuilt = change.value == vi.DEFAULT and method in _INDEXED
     if unbuilt:
@@ -774,6 +830,8 @@ async def _dry_run(
     written = own_parts = table_parts = grace_s = 0
     if method == vi.HNSW and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(org, namespace)
+    elif method == vi.HNSW and cls in CLASS_INDEXES:
+        rows = await class_index_build.graph_rows(cls, org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
         table_parts = await budget.parts_used(graph.removeprefix("loom."))
         if docs is not None:
@@ -869,6 +927,8 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     )
     if method not in methods.SERVED[cls]:
         raise ValidationError(rules.unavailable(cls, method), reason="method_unavailable")
+    if text := rules.agent_graph(scope, input.method):
+        raise ValidationError(text, reason="method_unavailable")
     spec = state_spec(cls)
     change = await methods.plan(
         org, namespace, cls, scope, method, clear=input.method == vi.DEFAULT, spec=spec
@@ -877,7 +937,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     # A cleared override is never refused: no build reads the word `default`.
     if change.value in _INDEXED:
         facts = await reads.facts()
-        refusal = rules.refusal(facts, method, graph_in_place=change.graph_in_place)
+        refusal = rules.refusal(facts, method)
         if refusal:
             raise PreconditionFailedError(refusal, reason="not_eligible")
     docs = await _documents(org, namespace) if cls == "documents" else None

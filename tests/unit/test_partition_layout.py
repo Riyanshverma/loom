@@ -147,7 +147,7 @@ def test_the_runner_drops_the_key_only_under_postgres(
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: NO_CODEC)
     monkeypatch.setattr(mig, "_dimensions_setting_known", lambda ch: False)
     monkeypatch.setattr(mig, "_sync_settings_accepted", lambda ch: frozenset())
-    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, **_: None)
     ch = _CH()
     files = sorted_migrations(tmp_path.glob("*.sql"))
     assert mig._apply_pending(ch, files, dry=False, lease=None) == 0  # type: ignore[arg-type]

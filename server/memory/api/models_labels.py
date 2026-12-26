@@ -37,6 +37,7 @@ DerivedFrom = Annotated[
     list[DerivedRef] | None,
     Field(
         max_length=DERIVED_FROM_REFS_MAX,
+        examples=[["memory:notes/plan"]],
         json_schema_extra=MCP_HIDDEN,
         description=(
             "Items this write was derived from, as memory:<namespace>/<key> or "

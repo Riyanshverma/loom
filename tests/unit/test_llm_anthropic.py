@@ -8,6 +8,8 @@ temperature omission, usage mapping) without a key.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import httpx
 import pytest
 
@@ -523,8 +525,8 @@ async def test_cached_prefix_tokens_are_folded_into_input_and_reported(
         def record_content(self, **kw):
             pass
 
-        def note_attempt(self):
-            pass
+        async def send(self, request):
+            return await request
 
     import contextlib
 
@@ -532,7 +534,7 @@ async def test_cached_prefix_tokens_are_folded_into_input_and_reported(
     def _span(**kw):
         yield _Gen()
 
-    monkeypatch.setattr("server.observability.genai.generation_span", _span)
+    monkeypatch.setattr("server.observability.genai.provider_call", _span)
     client = anthropic_mod.AnthropicLLMClient(model="claude-haiku-4-5")
     result = await client.complete("be terse", "say hello", max_tokens=256)
     assert result.tokens_in == 1000, "uncached 100 + cache read 900"
@@ -670,28 +672,22 @@ class _Replies:
         return reply
 
 
-class _Span:
-    def __init__(self) -> None:
-        self.attrs: dict = {}
+def _spanned(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[dict]]:
+    """The attributes of each request span the calls send, in the order they were sent."""
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-    def set_attribute(self, key: str, value: object) -> None:
-        self.attrs[key] = value
-
-
-def _spanned(monkeypatch: pytest.MonkeyPatch, model: str) -> _Span:
-    """The attributes of the calls' generation span, priced as the real one prices."""
-    import contextlib
-
-    from server.observability import genai
-
-    span = _Span()
-
-    @contextlib.contextmanager
-    def generation_span(**kw):
-        yield genai._Generation(span, model)
-
-    monkeypatch.setattr("server.observability.genai.generation_span", generation_span)
-    return span
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *a, **k: provider.get_tracer(name))
+    return lambda: [
+        dict(s.attributes or {})
+        for s in exporter.get_finished_spans()
+        if s.name.startswith("chat ")
+    ]
 
 
 @pytest.mark.asyncio
@@ -700,8 +696,8 @@ async def test_a_reply_starved_by_thinking_and_its_re_send_are_both_booked(
 ) -> None:
     """Each request is one ledger entry at its own prompt's rates: a 60,000-token and a
     65,000-token prompt stay under claude-haiku-5-5's 100,000-token tier their sum would
-    pass. The result and the span count both, 5-minute and 1-hour cache writes included,
-    and the span costs what the two entries do."""
+    pass. The result counts both, 5-minute and 1-hour cache writes included, and each
+    request's span carries its own prompt and costs what its entry does."""
     model = "claude-haiku-5-5"
     starved = _thought("", 10, stop="max_tokens")
     starved["usage"].update(input_tokens=10_000, cache_creation_input_tokens=50_000)
@@ -713,7 +709,7 @@ async def test_a_reply_starved_by_thinking_and_its_re_send_are_both_booked(
         cache_creation={"ephemeral_1h_input_tokens": 5_000, "ephemeral_5m_input_tokens": 0},
     )
     monkeypatch.setattr(anthropic_mod, "_http_client", lambda: _SeqHTTP([starved, answer]))
-    span = _spanned(monkeypatch, model)
+    requests = _spanned(monkeypatch)
 
     with cost_accumulator.isolated_op() as acc:
         result = await AnthropicLLMClient(model=model).complete("", "judge", max_tokens=10)
@@ -723,18 +719,21 @@ async def test_a_reply_starved_by_thinking_and_its_re_send_are_both_booked(
     assert (result.cached_input_tokens, result.cache_write_input_tokens) == (50_000, 55_000)
     assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (2, 125_000, 73)
     assert (acc.llm_cache_read_tokens, acc.llm_cache_write_tokens) == (50_000, 55_000)
-    each = cost_accumulator.turn_cost_usd(
-        model, input_tokens=10_000, output_tokens=10, cache_creation_5m_tokens=50_000
-    ) + cost_accumulator.turn_cost_usd(
-        model,
-        input_tokens=10_000,
-        output_tokens=63,
-        cache_read_tokens=50_000,
-        cache_creation_1h_tokens=5_000,
-    )
-    assert acc.cost_usd == pytest.approx(each)
-    assert span.attrs["gen_ai.usage.cost"] == pytest.approx(each)
-    assert span.attrs["gen_ai.usage.input_tokens"] == 125_000
+    each = [
+        cost_accumulator.turn_cost_usd(
+            model, input_tokens=10_000, output_tokens=10, cache_creation_5m_tokens=50_000
+        ),
+        cost_accumulator.turn_cost_usd(
+            model,
+            input_tokens=10_000,
+            output_tokens=63,
+            cache_read_tokens=50_000,
+            cache_creation_1h_tokens=5_000,
+        ),
+    ]
+    assert acc.cost_usd == pytest.approx(sum(each))
+    assert [r["gen_ai.usage.cost"] for r in requests()] == pytest.approx(each)
+    assert [r["gen_ai.usage.input_tokens"] for r in requests()] == [60_000, 65_000]
 
 
 _MESSAGES = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
@@ -873,20 +872,22 @@ async def test_a_starved_reply_whose_re_send_is_refused_is_still_booked(
     monkeypatch: pytest.MonkeyPatch, keyed
 ) -> None:
     """The call raises the refusal, and the starved reply it was billed for is one ledger
-    entry and the span's usage and cost."""
+    entry and its request span's usage and cost; the refused request is a failed span."""
     model = "claude-haiku-5-5"
     refused = httpx.Response(400, json={"error": {"message": "bad request"}}, request=_MESSAGES)
     stub = _Replies([_Response(_thought("", 10, stop="max_tokens")), refused])
     monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
-    span = _spanned(monkeypatch, model)
+    requests = _spanned(monkeypatch)
 
     with cost_accumulator.isolated_op() as acc, pytest.raises(httpx.HTTPStatusError):
         await AnthropicLLMClient(model=model).complete("", "q", max_tokens=10)
 
     assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (1, 50, 10)
     assert acc.cost_usd > 0
-    assert span.attrs["gen_ai.usage.input_tokens"] == 50
-    assert span.attrs["gen_ai.usage.cost"] == pytest.approx(acc.cost_usd)
+    starved, refusal = requests()
+    assert starved["gen_ai.usage.input_tokens"] == 50
+    assert starved["gen_ai.usage.cost"] == pytest.approx(acc.cost_usd)
+    assert refusal["error.type"] == "400" and "gen_ai.usage.cost" not in refusal
 
 
 @pytest.mark.asyncio

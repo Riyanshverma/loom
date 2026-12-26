@@ -24,7 +24,7 @@ from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.app import hit_documents
 from server.observability import degradations
 from tests.unit import _decision_reads as decision_reads
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, citations_of, run_answer
 
 HOME = "acme-handbook"
 MODIFIED, CREATED, SYNCED = (
@@ -82,11 +82,12 @@ EVERY_FIELD = {
     "row_count": None,
     "decision": None,
 }
-# Every field a verified citation may carry beyond the check itself, as an unread one has it.
+# Every field a verified citation may carry beyond the check itself, as an unread one has
+# it. A quote is the answer's own, verified or not.
 EMPTY = {
     name: field.get_default(call_default_factory=True)
     for name, field in AssistantCitation.model_fields.items()
-    if name not in {"kind", "text", "verified", "reason", "ref", "anchor"}
+    if name not in {"kind", "text", "verified", "reason", "ref", "anchor", "quote"}
 }
 
 
@@ -148,7 +149,7 @@ def _checked(
     `receipts`, then completed; and the degradations the completion noted."""
 
     async def run() -> tuple[list[AssistantCitation], list[str]]:
-        cited = evidence.verify(text, receipts)
+        cited = citations_of(text, receipts)
         await citation_rows.fill("acme", members, cited)
         return cited, degradations.current()
 

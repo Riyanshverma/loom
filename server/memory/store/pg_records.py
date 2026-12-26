@@ -1017,8 +1017,8 @@ async def heads_by_ids(
     if not ids or not _storable(org, namespace):
         return [], {}
     rows = await pg.fetch(
-        "SELECT record_id::text AS rid, memory_key, memory_id::text AS mid, record_json, "
-        "valid_at, valid_to, updated_at, version::text AS version, source_class "
+        "SELECT record_id::text AS rid, schema_name, memory_key, memory_id::text AS mid, "
+        "record_json, valid_at, valid_to, updated_at, version::text AS version, source_class "
         "FROM loom.records WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
         "ORDER BY updated_at DESC",
         org,

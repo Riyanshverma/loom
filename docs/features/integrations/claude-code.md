@@ -2326,7 +2326,7 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   success message qualify.
   A private file under the temporary directory keeps the paths, file metadata,
   timestamps and a hash of the scope. Under Claude Code it also keeps the ranges
-  read and a hash of each call; under Codex it keeps those only with
+  read and a hash of each read's call; under Codex it keeps those only with
   `LOOM_PROMPT_OVERLAP=on` or `LOOM_PROMPT_REUSE=on`. It holds no source or
   command output. Entries expire after ten minutes and stop matching after an
   edit or change of checkout, revision, server, namespace or token. Off-record
@@ -2386,7 +2386,9 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   defaults name a reranker (`LOOM_CODE_SEARCH_RERANK_DEFAULT`) or a model-backed leg runs
   neither for a prompt. [The pick](#model-picked-pointers-for-a-bug-report), for a bug
   report on a server that names a pick model, and the pick model's second call for the
-  cause sentence after a pick that said `high` are the only other model calls.
+  cause sentence after a pick that said `high` are the only other model calls. Under
+  `LOOM_PROMPT_PLAN=compact` the request names `rerank: "none"` for every prompt, and no
+  pick is asked for.
 - **`/clickhouse-loom:loom-status` says why pointers do or do not arrive.** Its `pointers` check
   gives the mode (`off` when `prompt_context` or the install's mode rules the pointers
   out), the option as set, whether this Loom holds the checkout's own repository,

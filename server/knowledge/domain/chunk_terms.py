@@ -31,7 +31,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any, Final, NamedTuple
 
-from server.core.bm25 import MIN_TERM_LEN
+from server.core.bm25 import MIN_TERM_LEN, words_sql
 from server.core.vectors.index.domain import (
     FILL_STARTED_AT,
     from_epoch_ms,
@@ -65,7 +65,7 @@ def version_id_sql(
 VERSION_ID_SQL = version_id_sql()
 
 # The chunk's words as the ranked lexical statement splits them.
-_WORDS = "arrayConcat(splitByNonAlpha(lowerUTF8(context)), splitByNonAlpha(lowerUTF8(content)))"
+_WORDS = f"arrayConcat({words_sql('lowerUTF8(context)')}, {words_sql('lowerUTF8(content)')})"
 
 # A namespace that is not an access list's.
 NOT_ACCESS_LIST_SQL = "NOT match(namespace, '^acl-[0-9a-f]{24}$')"

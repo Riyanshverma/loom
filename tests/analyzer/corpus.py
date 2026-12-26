@@ -62,11 +62,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.core.ch_statement_text import (  # noqa: E402
-    _DIGEST_LITERALS,
-    _DIGEST_WS,
-    statement_digest,
-)
+from server.core.ch_statement_text import masked_statement, statement_digest  # noqa: E402
 
 SHAPES_PATH = Path(__file__).with_name("shapes.txt")
 HEAD_CHARS = 200
@@ -421,8 +417,7 @@ def shape_of(sql: str) -> str:
 
 
 def masked_head(sql: str) -> str:
-    flat = _DIGEST_WS.sub(" ", str(sql or "")).strip()
-    return _DIGEST_LITERALS.sub("?", flat)[:HEAD_CHARS].rstrip()
+    return masked_statement(sql)[:HEAD_CHARS].rstrip()
 
 
 def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:

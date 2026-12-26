@@ -4,7 +4,10 @@ A page lists, in (worker_id, profile_digest) order after the cursor, the profile
 routes file provisions for the org and the collection's active approvals of profiles it
 no longer provisions, which the administrator can then revoke. The cursor is the last
 key shown; a next page exists exactly when either list holds a key past it. Each profile
-shows what its spec is proven to do from the collection's own sources (`worker_spec`)."""
+shows what its spec is proven to do from the collection's own sources (`worker_spec`).
+When the reports cannot be read, the page lists every profile without a summary, and
+the answer's `degraded` names `spec_unread`: the summary is advice, and the list is where an
+administrator finds an approval to revoke."""
 
 from uuid import UUID
 
@@ -26,6 +29,9 @@ from server.knowledge.app.mcp_worker_routes import ProfileKey, WorkerProfile, Wo
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.app.worker_spec import spec_summaries
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
+from server.observability import degradations
+
+_OP = "knowledge.source.worker_profiles"
 
 type _Provisioned = dict[ProfileKey, tuple[WorkerProfile, bool]]
 type _Stored = dict[ProfileKey, approvals.WorkerApproval]
@@ -44,11 +50,12 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
             if routes is None:
                 return WorkerProfilesOutput(status="unavailable")
             provisioned, stored, more = await _read(input, routes)
-            specs = await spec_summaries(
-                input.org,
-                input.namespace,
-                {digest for _, digest in provisioned.keys() | stored.keys()},
-            )
+            digests = {digest for _, digest in provisioned.keys() | stored.keys()}
+            try:
+                specs = await spec_summaries(input.org, input.namespace, digests)
+            except Exception as e:  # noqa: BLE001 — the profile list must not fail on the advisory spec read
+                degradations.partial(_OP, "spec_unread", e)
+                specs = {}
             # The approvals read may outlast a revocation or the source worker runtime
             # stopping: answer only what the caller could still read when it ended.
             if await require_worker_setup_admin(auth, input.org, input.namespace) != subject:

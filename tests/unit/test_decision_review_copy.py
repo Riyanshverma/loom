@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.memory.domain.review_copy import (
     ERROR_COPY,
     PARTICIPANT_COPY,
@@ -14,7 +15,6 @@ from server.memory.domain.review_copy import (
 )
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
-    DISCUSSION_ORIGINS,
     NO_PARTICIPANT_EMAILS,
     NOT_PARTICIPANT,
     PERSON_REQUIRED,
@@ -43,6 +43,32 @@ SENTENCES = {
             "with write access to this namespace can confirm it."
         ),
     },
+    "email": {
+        ("confirm", NOT_PARTICIPANT): (
+            f"You aren't among the people of this email thread as ana@acme.com (+1 more). {ASK}"
+        ),
+        ("confirm", NO_PARTICIPANT_EMAILS): (
+            "Loom has no emails for the people of this email thread, so only people with "
+            "write access to this namespace can confirm it."
+        ),
+    },
+    "issue": {
+        ("confirm", NOT_PARTICIPANT): (
+            f"You aren't among the people of this issue thread as ana@acme.com (+1 more). {ASK}"
+        ),
+        ("confirm", NO_PARTICIPANT_EMAILS): (
+            "Loom has no emails for the people of this issue thread, so only people with "
+            "write access to this namespace can confirm it."
+        ),
+    },
+}
+# The words that name where a discussion took place: a sentence for one origin names no
+# other origin's.
+PLACE_WORDS = {
+    "meeting": ("meeting", "attended", "transcript"),
+    "chat": ("Slack",),
+    "email": ("email thread",),
+    "issue": ("issue thread",),
 }
 EVERY_ORIGIN = {
     ("confirm", WRITER_REQUIRED): "Confirming needs write access to this namespace.",
@@ -72,11 +98,9 @@ def test_each_sentence_is_written_for_the_decisions_origin(origin: str) -> None:
     assert set(expected) == set(REFUSAL_COPY)
     for (action, reason), sentence in expected.items():
         assert refusal_text(action, reason, origin=origin, emails=EMAILS) == sentence
-        if origin == "meeting":
-            assert "Slack" not in sentence
-        else:
-            for word in ("meeting", "attended", "transcript", "thread"):
-                assert word not in sentence
+        for other, words in PLACE_WORDS.items():
+            if other != origin:
+                assert not any(word in sentence for word in words), (other, sentence)
 
 
 def test_only_the_person_required_sentences_name_a_service_account() -> None:
@@ -87,7 +111,11 @@ def test_only_the_person_required_sentences_name_a_service_account() -> None:
 
 @pytest.mark.parametrize(
     ("origin", "took_part"),
-    [("meeting", "attended this meeting"), ("chat", "took part in this Slack conversation")],
+    [
+        ("meeting", "attended this meeting"),
+        ("chat", "took part in this Slack conversation"),
+        ("issue", "took part in this issue thread"),
+    ],
 )
 def test_a_participant_refused_an_edit_is_told_to_send_the_link(
     origin: str, took_part: str
@@ -99,7 +127,7 @@ def test_a_participant_refused_an_edit_is_told_to_send_the_link(
             f"You {took_part}, but fixing this decision needs write access to this namespace. "
             "Send its link to someone who can edit there."
         )
-        # A participant flag outside meetings and chat changes nothing.
+        # A participant flag outside a discussion changes nothing.
         assert refusal_text(action, WRITER_REQUIRED, origin="recorded", participant=True) == (
             EDIT_NEEDS_WRITE
         )

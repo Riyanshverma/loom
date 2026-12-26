@@ -6,11 +6,12 @@ where it names no accepted type is not searched, and the search is refused only 
 names one nowhere. One read of the type rows of the search's agent, user and session gives
 each other namespace the entities a row typed with the type (`_read_sets`), and its legs
 read only rows naming one of them (`SearchQuery.entity_names`): a superset, as a type row
-is not checked against its row's current value. The read starts beside the query's
-embedding (`scope._prelaunch_canonical_lookup`). A namespace whose set passes
-`TYPE_SET_MAX` names, or every namespace when the read passes its row cap, reads unfiltered
-and the check alone decides ("checked on ranked hits"). The namespaces read beside the
-search (`taken_up`, `private`) get their sets from a read of their own (`widen`).
+is not checked against its row's current value. The type resolves before the query's
+embedding and the read starts beside it (`scope._prelaunch_canonical_lookup`). A namespace
+whose set passes `TYPE_SET_MAX` names, or every namespace when the read passes its row cap,
+reads unfiltered and the check alone decides ("checked on ranked hits"). The namespaces
+read beside the search (`taken_up`, `private`) get their sets from a read of their own
+(`widen`).
 
 The check (`enforce_entity_type`) decides on the whole fused pool before the page is cut:
 it reads the entities of each stored row the legs did not fill, labels them by the vote
@@ -72,7 +73,7 @@ def refuse_combinations(input: MemorySearchInput) -> None:
         return
     if input.scope != "private":
         raise ValidationError(
-            "entity_type filters private memories; this search reads shared ones. "
+            "entity_type filters the namespace's own memories; this search reads shared ones. "
             "Leave entity_type out.",
             reason="entity_type_scope",
         )
@@ -128,6 +129,15 @@ class TypeScope:
         no row."""
         return self.names.get(ns, TypeNames(()))
 
+    def add_pass(self, merged: TypeCheck) -> None:
+        """Add how the type applied in a pass whose hits this one merges (the iterative
+        judge's retry, over the same namespaces): its capped vote, and each namespace it
+        checked on its ranked hits alone, so the answer says so for the hits it gave."""
+        self.partial = self.partial or merged.partial
+        for ns in merged.ranked_only:
+            if ns in self.names:
+                self.names[ns] = None
+
     def answer(self) -> TypeCheck:
         return TypeCheck(
             ranked_only=[ns for ns, names in self.names.items() if names is None],
@@ -154,13 +164,13 @@ class TypeScope:
         return "; ".join(lines)
 
 
-async def settle(input: MemorySearchInput, namespaces: Sequence[str]) -> TypeScope:
-    """The type scope of a search of `namespaces`, led by the addressed one: the type
-    resolved in each, then their entity sets read. Refuses as `resolve_each` does."""
-    spelling = str(input.entity_type)
-    resolved = await resolve_each(input.org, namespaces, spelling)
+async def settle(input: MemorySearchInput, resolved: SearchTypeFilter) -> TypeScope:
+    """The type scope of a search whose type resolved as `resolved` (`resolve_each`, which
+    the search awaits before its embedding, so a refusal costs no provider call): the
+    entity sets of the namespaces it resolved in."""
     bounds = entity_type_rows.scope_where(input)
-    return TypeScope(spelling, resolved, await _read_sets(input.org, resolved, bounds), bounds)
+    names = await _read_sets(input.org, resolved, bounds)
+    return TypeScope(str(input.entity_type), resolved, names, bounds)
 
 
 async def widen(ctx: SearchContext, namespaces: Sequence[str]) -> tuple[SearchContext, TypeCheck]:

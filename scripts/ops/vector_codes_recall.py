@@ -296,13 +296,15 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="session_summary_leg",
         file="server/memory/app/retrieval/summaries.py",
-        function="fetch_session_summaries",
+        function="session_rows",
         table="loom.session_summaries",
         column="summary_embedding",
         final=True,
         limit=20,
         multiplier=_CONVERSATIONS,
         read_filter=_MODEL_ROWS,
+        # the closure runs the statement its enclosing function builds
+        filter_from=("server/memory/app/retrieval/summaries.py:fetch_session_summaries",),
     ),
     Read(
         name="knowledge_scan",
@@ -340,18 +342,20 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="conversation_search",
         file="server/knowledge/app/conversation_search.py",
-        function="vector_search",
+        function="conversation_rows",
         table="loom.conversation_embeddings",
         final=True,
         # the meaning leg of a default page of 20 (`session_search.leg_window`)
         limit=82,
         multiplier=_CONVERSATIONS,
         read_filter=_MODEL_ROWS,
+        # the closure runs the statement its enclosing function builds
+        filter_from=("server/knowledge/app/conversation_search.py:vector_search",),
     ),
     Read(
         name="code_cards",
         file="server/code/store/index/search.py",
-        function="vector_search_cards",
+        function="card_rows",
         table="loom.code_summaries",
         final=True,
         limit=15,
@@ -361,7 +365,7 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="code_chunks",
         file="server/code/store/index/search.py",
-        function="vector_search_chunks",
+        function="chunk_rows",
         table="",
         resolved="code_vector_table",
         final=True,
@@ -387,7 +391,7 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="tracker_embed",
         file="server/tracker/store/embed.py",
-        function="nearest",
+        function="item_rows",
         table="loom.qa_item_embeddings",
         resolved="module constant",
         final=True,
@@ -397,6 +401,8 @@ CODED_READS: tuple[Read, ...] = (
             "org = {org:String} AND namespace = {ns:String}"
             " AND tombstoned_at IS NULL AND embedding_dim = {dim:UInt16}"
         ),
+        # the closure runs the statement its enclosing function builds
+        filter_from=("server/tracker/store/embed.py:nearest",),
     ),
 )
 
@@ -449,7 +455,7 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="entity_boost_edges",
         file="server/memory/app/search/ann_entity_boosts.py",
-        function="_one_entity",
+        function="edge_rows",
         table="loom.entity_vectors",
         column="entity_embedding",
         reason="ranks only the edges of the request's top entities (`entity_text IN top_ents`)",

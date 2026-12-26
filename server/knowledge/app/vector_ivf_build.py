@@ -73,7 +73,7 @@ import logging
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -103,7 +103,7 @@ _CLASS: Final = "documents"
 # The copy table's name without its database: the table its bands' parts are counted in,
 # and the one the build's failures are counted under (`build.failed_builds`), so the
 # alert names the clustered copy, not the graph's table.
-_COPY_TABLE_NAME: Final = split_table(copy_repo.COPY_TABLE)[1]
+COPY_TABLE_NAME: Final = split_table(copy_repo.COPY_TABLE)[1]
 # What a build fails for, each counted from 0 at every pass.
 _FAIL_REASONS: Final = (vi.RECALL_CHECK_FAILED, vi.DELETES_UNAPPLIED)
 ONE_CLUSTER: Final = "one_cluster"
@@ -257,7 +257,9 @@ class _Turn:
             )
         if held is None:
             raise GenerationGone(f"generation {g} of the build is gone")
-        return ivf_routers.centroids_of(held, g, {**self.detail, "fresh_rows": fresh_rows})
+        return ivf_routers.centroids_of(
+            held, g, {**self.detail, vector_ivf_maintenance.FRESH_ROWS: fresh_rows}
+        )
 
     async def still_stored(self) -> None:
         """GenerationGone when an erasure deleted the build's generation since the turn
@@ -612,7 +614,7 @@ async def band_of(env: Pass, org: str, namespace: str) -> tuple[int, str]:
     _value, held = env.slot(org, namespace, methods.TABLE_SLOT)
     if int(held.get("band") or 0):
         return int(held["band"]), ""
-    band, limit = await budget.allocate_band(_COPY_TABLE_NAME, held=env.bands)
+    band, limit = await budget.allocate_band(COPY_TABLE_NAME, held=env.bands)
     detail = {"band": band, "band_held_by": limit or ""}
     await index_state.write_slot(
         DOCUMENT_INDEX,
@@ -850,7 +852,7 @@ async def check_recall(
     (`RECALL_REFERENCE`), so a check that `spent()` cut goes on with them."""
     probes = max(settings.vector_ivf_probes, int(detail.get("probes") or 0))
     multiplier = max(settings.vector_ivf_codes_multiplier, int(detail.get("codes_multiplier") or 0))
-    reference = await _reference(
+    reference = await recall_reference(
         org,
         namespace,
         model=model,
@@ -883,7 +885,7 @@ async def check_recall(
 Reference = tuple[list[tuple[copy_repo.Key, list[float]]], list[dict[copy_repo.Key, float]]]
 
 
-async def _reference(
+async def recall_reference(
     org: str,
     namespace: str,
     *,
@@ -893,12 +895,12 @@ async def _reference(
     seed: int,
     spent: Callable[[], bool],
 ) -> Reference | None:
-    """The check's sampled stored vectors and the exact neighbours of each, of the
+    """A recall check's sampled stored vectors and the exact neighbours of each, of the
     namespace's `rows` copy rows, sampled under `seed`. The keys and the neighbours
-    scanned so far are kept in `detail`, so a check the pass's budget cut goes on with
-    them while the copy still holds every sampled row live and shown; else it samples
-    again. At least one exact scan a turn once sampled; None when the budget ran out
-    first."""
+    scanned so far are kept in `detail` (`RECALL_REFERENCE`), so a check the pass's
+    budget cut goes on with them while the copy still holds every sampled row live and
+    shown; else it samples again. At least one exact scan a turn once sampled; None when
+    the budget ran out first."""
     keys, exact = _kept_reference(detail.get(RECALL_REFERENCE))
     vectors = await copy_repo.recall_vectors(org, namespace, model=model, keys=keys) if keys else {}
     if keys and len(vectors) == len(keys):
@@ -968,11 +970,10 @@ async def _recall(
     *,
     model: str,
 ) -> tuple[float, float]:
-    """Recall@10 of the clustered read on the sampled stored vectors, each one's own
-    row left out: with ties (`vi.neighbours_found`), and strictly by key. Each read asks
-    for the candidates a search of the default page asks for (`vi.CANDIDATE_COUNT`,
-    as the `hnsw` check does), since its codes shortlist is a multiple of them, and is
-    scored on its nearest RECALL_NEIGHBOURS."""
+    """Recall@10 of the clustered read on the sampled stored vectors, with ties and
+    strictly by key (`neighbours_read`). Each read asks for the candidates a search of
+    the default page asks for (`vi.CANDIDATE_COUNT`, as the `hnsw` check does), since
+    its codes shortlist is a multiple of them."""
     hits = strict = wanted = 0
     for (own, vec), reference in zip(sample, exact, strict=True):
         found = await read_candidates(
@@ -985,16 +986,26 @@ async def _recall(
             probes=probes,
             multiplier=multiplier,
         )
-        top = {
-            (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
-            for r in found
-        }
-        top.pop(own, None)
-        top = dict(list(top.items())[: vi.RECALL_NEIGHBOURS])
-        got, of = vi.neighbours_found(top, reference)
-        hits, wanted = hits + got, wanted + of
-        strict += len(top.keys() & reference.keys())
+        got, by_key, of = neighbours_read(own, reference, found)
+        hits, strict, wanted = hits + got, strict + by_key, wanted + of
     return vi.recall(hits, wanted), vi.recall(strict, wanted)
+
+
+def neighbours_read(
+    own: copy_repo.Key, reference: Mapping[copy_repo.Key, float], found: Sequence[Mapping[str, Any]]
+) -> tuple[int, int, int]:
+    """What a copy read of the sampled stored vector `own`, `found`, holds of its exact
+    neighbours `reference`, on its nearest RECALL_NEIGHBOURS with `own` left out: the
+    neighbours found with ties (`vi.neighbours_found`), those found by key, and of how
+    many."""
+    top = {
+        (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
+        for r in found
+    }
+    top.pop(own, None)
+    top = dict(list(top.items())[: vi.RECALL_NEIGHBOURS])
+    got, of = vi.neighbours_found(top, reference)
+    return got, len(top.keys() & reference.keys()), of
 
 
 async def read_candidates(
@@ -1051,7 +1062,7 @@ async def serve_generation(
     `facts` and the fresh tier's rows (`sizes`): reads of an `ivf` namespace route by
     it, and its writers assign by it, from then on."""
     record = {key: facts.get(key) for key in SERVED_FACTS}
-    record["fresh_rows"] = sizes.get(0, 0)
+    record[vector_ivf_maintenance.FRESH_ROWS] = sizes.get(0, 0)
     await index_state.write_slot(
         DOCUMENT_INDEX,
         org,
@@ -1096,7 +1107,7 @@ async def _fail(t: _Turn, reason: str, value: str) -> str:
     d["reason"] = reason
     t.log("failed", reason=reason, recall=d.get("recall"), probes=d.get("probes"))
     written = await t.write(vi.FAILED)
-    build.record_failed(_COPY_TABLE_NAME, reason)
+    build.record_failed(COPY_TABLE_NAME, reason)
     return written
 
 
@@ -1126,6 +1137,17 @@ async def _settled(t: _Turn) -> str:
     if rows >= thresholds.scan_rows(_CLASS):
         return await _begin(t)
     return await t.write(vi.READY)
+
+
+def _owns(state: IndexState) -> bool:
+    """Whether the namespace's `build` row is the `ivf` build's to take: none, `off`, or
+    one that names `ivf` and is no move. A move's row is the move check's
+    (`vector_method_move`) and then the graph build's, which drops the graph it moved
+    from and writes `off` once the move passed; any other row is one a graph turn wrote
+    over a move's, which the graph build queues again (`build.lost_move`)."""
+    if state.build in ("", vi.OFF):
+        return True
+    return state.detail.get("method") == vi.IVF and state.move() is None
 
 
 def _turn_order(state: IndexState) -> tuple[int, int]:
@@ -1167,9 +1189,10 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     that take work and the builds in flight the `hnsw` pass read (`build.AfterPass`),
     inside the budget of the worker's pass: none with every index turned off for the
     deployment, and none while a process below the centroids' migration is live. Its
-    outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing."""
-    build.seed_reasons(_COPY_TABLE_NAME, _FAIL_REASONS)
-    asked = [s for s in after.states if s.method == vi.IVF]
+    outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing. The
+    build takes a namespace whose `build` row is none, `off` or its own (`_owns`)."""
+    build.seed_reasons(COPY_TABLE_NAME, _FAIL_REASONS)
+    asked = [s for s in after.states if s.method == vi.IVF and _owns(s)]
     if not asked or budget.switched_off():
         return {}
     set_query_tag(QUERY_TAG)

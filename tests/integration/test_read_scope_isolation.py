@@ -43,17 +43,27 @@ from typing import Any
 import httpx
 import pytest
 
+from server.assistant.api.models import (
+    AssistantFeedbackCloseInput,
+    AssistantFeedbackSubmitInput,
+)
 from server.core import pg
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.identity.api.models_members_in import IdentityMembersInInput
+from server.identity.api.models_org_identity import OrgSetIdentitySourceInput
 from server.insights.api.models_compliance import ComplianceExportInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
 from server.knowledge.api.models_reports import RemovalTarget
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerPutBatchInput,
+    KnowledgeSourceWorkerPutInput,
+)
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
 from server.memory.api.models_change_requests import ChangeRequestDecideInput, SuggestChangeInput
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemorySetInput
+from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
@@ -72,12 +82,12 @@ _OK = {200, 404}
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
 # its host ids, a worker's approved modes, a copy rule's conditions, a review's content
-# hash, a worker upload's text hash and type, a report's evidence references, a change
-# list's earlier bound, a schema check's declared columns, an amended period's two ends,
-# a consolidation's previewed clusters, a tune's selected drafts, a comparison's two
-# versions, a plan's repository, an import's batch id, a hook's events, an offer's id, a
-# legal hold's id, a suppression entry's id, a removal's target, a hold's targets, the
-# namespaces named, a speaker's identifiers, a group consent's end).
+# hash, a report's evidence references, a change list's earlier bound, a schema check's
+# declared columns, an amended period's two ends, a consolidation's previewed clusters,
+# a tune's selected drafts, a comparison's two versions, a plan's repository, an
+# import's batch id, a hook's events, an offer's id, a legal hold's id, a suppression
+# entry's id, a removal's target, a hold's targets, the namespaces named, a speaker's
+# identifiers, a group consent's end).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -116,10 +126,6 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.copy_rule.set: one condition that selects, so its model accepts the body
     # and the answer is the gate's.
     "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
-    # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
-    # of two types, so its model accepts the body and the answer is the gate's.
-    "text_sha256": {str: "a" * 64},
-    "mime_type": {str: "text/plain"},
     # memory.changes: a record time before every row the seed wrote, so the window
     # holds V's keys and the answer is the scope's.
     "since": {datetime: "2020-01-01T00:00:00+00:00"},
@@ -165,10 +171,8 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "namespaces": {list: ["canary"]},
     # erasure.speaker_preview: one person, by email.
     "identifiers": {SpeakerIdentifiersInput: {"emails": ["canary@example.com"]}},
-    # namespace.restore: an empty snapshot, which restores nothing if the refusal regressed;
-    # knowledge.source.worker.put: its text, one string.
+    # namespace.restore: an empty snapshot, which restores nothing if the refusal regressed.
     "payload": {
-        str: "canary",
         NamespaceSnapshotOutput: {
             "snapshot_id": "00000000-0000-4000-8000-000000000000",
             "org": "canary",
@@ -248,6 +252,40 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
         "since": "2026-01-01T00:00:00+00:00",
         "until": "2099-01-01T00:00:00+00:00",
     },
+    # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
+    # characters and one of its two types, so its model accepts the body and the gate answers.
+    KnowledgeSourceWorkerPutInput: {
+        "payload": "canary",
+        "text_sha256": "a" * 64,
+        "mime_type": "text/plain",
+    },
+    # knowledge.source.worker.put_batch: one document as a put names it, where the hints'
+    # `entries` are memory.bulk_set's, so its model accepts the body and the gate answers.
+    KnowledgeSourceWorkerPutBatchInput: {
+        "entries": [
+            {
+                "document_id": "canary",
+                "revision": "canary",
+                "text_sha256": "a" * 64,
+                "title": "canary",
+                "mime_type": "text/plain",
+                "payload": "canary",
+            }
+        ]
+    },
+    # org.set_identity_source names a source by its namespace and name; the walk's token
+    # is no org admin, so the role check refuses it first.
+    OrgSetIdentitySourceInput: {"name": "canary"},
+    # assistant.feedback.submit names an answer by a run id of the shape the runtime issues
+    # and takes one of its five labels, so its model accepts the body and the answer is the
+    # gate's.
+    AssistantFeedbackSubmitInput: {"run_id": "assistant-" + "0" * 32, "label": "wrong"},
+    # assistant.feedback.close names the same kind of run id and the label's labeler.
+    AssistantFeedbackCloseInput: {"run_id": "assistant-" + "0" * 32, "labeler": "canary"},
+    # governance.declassify selects its rows one way and names what it drops: the rows
+    # written in no run and one namespace, so its model accepts the body and the answer is
+    # the gate's.
+    GovernanceDeclassifyInput: {"run": "", "drop_namespaces": ["canary"]},
 }
 
 

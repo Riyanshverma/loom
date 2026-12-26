@@ -273,10 +273,14 @@ def _index_unread(call: _Call, head_read: str) -> BackendUnavailableError:
 
 
 async def _require_gate() -> None:
+    """Refuse a draft while the fleet does not read drafts of new documents. The handler
+    checks before it reads the index or writes anything, so the refusal is resendable on an
+    op that is not idempotent too (`retryable`)."""
     if not await machines.fleet_at(ch.get_client(), CODE_DRAFT_GATE_MIGRATION):
         raise OverloadedError(
             "not every replica reads drafts of new documents yet; retry once the rollout is done",
             retry_after_s=30,
+            retryable=True,
         )
 
 

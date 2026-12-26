@@ -641,6 +641,33 @@ async def test_a_reader_picks_its_path_from_the_binding_without_reading_the_stor
     assert checked and len(registry.point_reads) == 1  # the read checks; one point read
 
 
+async def test_the_admission_check_of_a_leg_does_not_admit_an_external_binding(
+    registry, monkeypatch
+) -> None:
+    """Fails when `admitted_on_loom` admits a binding on an external database, which its
+    own first read admits: it answers False, and the gate is asked for neither the contract
+    check nor the classification of the binding's restricted namespace."""
+    asked: list[str] = []
+
+    class _Asked(app_source._AppGate):
+        async def ensure_contract(self, cfg: Any) -> None:
+            asked.append("contract")
+
+        async def is_restricted(self, org: str, namespace: str) -> bool:
+            asked.append("classification")
+            return True
+
+    monkeypatch.setattr(base, "_gate", _Asked())
+    # restricted, so an admission would ask for the namespace's classification too
+    row = dataclasses.replace(_external(), namespaces=tl.loom_row(restricted=True).namespaces)
+    registry.row = row
+    registry_sources.reset_for_tests([row])
+    s = _source()
+    assert s.cfg is not None and s.cfg.restricted and not s.on_loom
+    assert not await s.admitted_on_loom()
+    assert asked == [] and registry.external == [] and registry.loom == []
+
+
 async def test_a_statement_formatted_before_the_binding_compares_both_id_forms(registry) -> None:
     """Before `_bind` the snapshot's contract report may belong to the store a switch left,
     so an edge end is compared under both of its forms; once bound, under the report's."""

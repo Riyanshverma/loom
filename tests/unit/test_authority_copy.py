@@ -1411,6 +1411,7 @@ async def test_a_census_reads_the_marker_through_the_client_it_was_given(
     monkeypatch.setattr(ch_mod, "get_client", unconnected)
     monkeypatch.setattr(census, "table_residue", nothing)
     monkeypatch.setattr(census, "pg_residue", nothing)
+    monkeypatch.setattr(census, "_proven_residue", nothing)
     given = _MarkerCH(0)
     assert await census.residue_census("o", "user_id", "u", ch=given) == {}  # type: ignore[arg-type]
     assert await census.evidence_census("o", "user_id", "u", ch=given) == ({}, {})  # type: ignore[arg-type]

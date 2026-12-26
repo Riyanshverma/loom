@@ -181,9 +181,9 @@ SPLIT_TRAIN_SECONDS: Final = 60.0
 MOVED_PAGE_ROWS: Final = 10_000
 # not a setting: the rows an assignment batch moves, which bound the pass's memory
 ASSIGN_BATCH_ROWS: Final = 4_096
-# The keys of the `maintenance` row's detail, which the status reads too: when its
-# clusters were last counted, the rows of no cluster and the oversized clusters then, and
-# when a split's generation was switched to.
+# The keys of the `maintenance` row's detail: when its clusters were last counted, the
+# rows of no cluster and the oversized clusters then, the three the status reads too,
+# and when a split's generation was switched to.
 COUNTED_AT: Final = "counted_at"
 FRESH_ROWS: Final = "fresh_rows"
 OVERSIZED: Final = "oversized"
@@ -939,13 +939,23 @@ _TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT]
 
 def settled(state: IndexState, slots: Callable[[str], Mapping[str, Any]]) -> bool:
     """Whether a namespace's clusters are its upkeep's to change: its method is `ivf`
-    with a build that is ready or failed, or `hnsw`, and it has a serving generation. A
-    build under way owns them."""
+    with a build that is ready or failed, or `hnsw`, or its move away from `ivf` keeps
+    them serving (`_kept_by_move`), and it has a serving generation. A build under way
+    owns them."""
     if not methods.generation_of(str(slots(methods.GENERATION_SLOT).get("value") or "")):
         return False
     if state.method == vi.IVF:
         return state.build in (vi.READY, vi.FAILED)
-    return state.method == vi.HNSW
+    return state.method == vi.HNSW or _kept_by_move(state)
+
+
+def _kept_by_move(state: IndexState) -> bool:
+    """Whether the namespace's move to a scan (`IndexState.move`) keeps `ivf` serving:
+    until its check passes, or until the next set once it failed. The writers file rows
+    into the clusters meanwhile (`ivf_routers.serving_value`), and no `ivf` build owns
+    the namespace."""
+    move = state.move()
+    return move is not None and move.serving == vi.IVF and move.target != vi.IVF
 
 
 def _due(p: _Pass, org: str, namespace: str) -> bool:
@@ -961,7 +971,8 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     count over the same state read and the same orgs that take work
     (`build.AfterPass`), inside the worker's pass budget: each split under way goes on,
     whatever the state of its build or the namespace's method (one moved off `ivf` and
-    `hnsw` would keep its copies under both ids), and each settled namespace due a count
+    `hnsw` would keep its copies under both ids), and each settled namespace due a count,
+    one whose move away from `ivf` keeps its clusters serving among them (`settled`),
     has its recorded clusters re-centred, then is counted, its rows of no cluster
     assigned and its oversized clusters split. A namespace whose lease another holder
     keeps waits for the next pass. The largest fresh tier of the settled namespaces goes
@@ -980,6 +991,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         s
         for s in after.states
         if s.method in (vi.IVF, vi.HNSW)
+        or _kept_by_move(s)
         or p.row(s.org, s.namespace, methods.MAINTENANCE_SLOT).get("value") == SPLIT
     ]
     if not asked:

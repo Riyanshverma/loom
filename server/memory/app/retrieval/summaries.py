@@ -11,6 +11,9 @@ from typing import Any
 from server.core import label_scope
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import BASES
+from server.core.vectors.index.methods import AGENT_SCOPE
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_parsing import _iso_date
@@ -134,35 +137,60 @@ async def fetch_session_summaries(
     # The shortlist stays bounded; source checks precede deduplication and top-n.
     batch = int(n) * _SESSION_SUMMARY_OVERFETCH
     lim = batch if rule is None else batch * _PACK_SUMMARY_BATCHES
-    params["lim"] = lim
-    codes = vector_search_settings(
-        limit=lim, table="loom.session_summaries", column="summary_embedding"
-    )
-    sql = f"""
-        SELECT agent, user_id, session_id, version,
-               summary_text,
-               cosineDistance(summary_embedding, {{q:Array(Float32)}}) AS distance,
-               -- The alias is not `valid_at`: under the analyzer a SELECT alias
-               -- shadows the base column in every other clause.
-               toString(coalesce(valid_at, toDateTime(0))) AS valid_at_iso,
-               derived_from, key_facts
-        FROM loom.session_summaries FINAL
-        WHERE {where_sql}
-        -- No `LIMIT 1 BY` and no `session_id` tiebreak here:
-        -- a LimitByStep between the sort and the LIMIT blocks the lazy column
-        -- read, and anything but the bare distance in ORDER BY blocks the
-        -- codes-first shortlist (the plan-shape note in search_sql), so the
-        -- statement would read every digest's vector and text. The
-        -- per-session dedup is load-bearing — with agent='*' one session can
-        -- carry a row per agent — and the (distance, session_id) order is the
-        -- served order; both happen in Python below over an over-fetched
-        -- shortlist.
-        ORDER BY distance ASC
-        LIMIT {{lim:UInt32}}
-        {codes}
-    """
+    base = BASES["session_summaries"]
+
+    async def session_rows(
+        keys: list[Any] | None, limit: int, *, codes: bool
+    ) -> list[dict[str, Any]]:
+        keyed = f"AND {base.key_restriction}" if keys is not None else ""
+        fragment = vector_search_settings(
+            limit=limit,
+            table="loom.session_summaries",
+            column="summary_embedding",
+            quantized=None if codes else False,
+        )
+        sql = f"""
+            SELECT agent, user_id, session_id, version,
+                   summary_text,
+                   cosineDistance(summary_embedding, {{q:Array(Float32)}}) AS distance,
+                   -- The alias is not `valid_at`: under the analyzer a SELECT alias
+                   -- shadows the base column in every other clause.
+                   toString(coalesce(valid_at, toDateTime(0))) AS valid_at_iso,
+                   derived_from, key_facts
+            FROM loom.session_summaries FINAL
+            WHERE {where_sql} {keyed}
+            -- No `LIMIT 1 BY` and no `session_id` tiebreak here:
+            -- a LimitByStep between the sort and the LIMIT blocks the lazy column
+            -- read, and anything but the bare distance in ORDER BY blocks the
+            -- codes-first shortlist (the plan-shape note in search_sql), so the
+            -- statement would read every digest's vector and text. The
+            -- per-session dedup is load-bearing — with agent='*' one session can
+            -- carry a row per agent — and the (distance, session_id) order is the
+            -- served order; both happen in Python below over an over-fetched
+            -- shortlist.
+            ORDER BY distance ASC
+            LIMIT {{lim:UInt32}}
+            {fragment}
+        """
+        bound = {**params, "lim": limit, **({"ck": keys} if keys is not None else {})}
+        rows: list[dict[str, Any]] = await ch.query_all(sql, params=bound)
+        return rows
+
+    named = agent if agent and agent not in ("*", "-") else ""
     try:
-        rows = await ch.query_all(sql, params=params)
+        rows = await class_index.nearest(
+            "session_summaries",
+            org,
+            namespace,
+            model=embedding_model,
+            vector=query_vec,
+            limit=lim,
+            run=session_rows,
+            scope=f"{AGENT_SCOPE}{named}" if named else "",
+            filtered=run_id is not None or session_id is not None or bool(session_ids),
+            spans_scopes=not named,
+            ch=ch,
+        )
         from server.memory.store.summary_sources import current_summary_sources
 
         # A digest one of whose sources the reader's label scope hides is withheld whole.

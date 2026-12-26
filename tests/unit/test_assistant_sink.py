@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import runtime, tools
 from server.assistant.app import sink as sink_app
 from server.assistant.domain import sink
@@ -197,6 +198,11 @@ def _search(
     return answer
 
 
+# A citation of an item the model never read stays unverified: the model plays no
+# correction turn.
+NO_RETRY = AskOptions(citation_retry=False)
+
+
 def _answer(
     monkeypatch: pytest.MonkeyPatch,
     tools_answer: ToolAnswer,
@@ -217,6 +223,7 @@ def _answer(
         tools_answer=tools_answer,
         answer_set=AnswerSet(NAMESPACE, (NAMESPACE,), audience=to.echo() or ""),
         answer_reach=reach.Reach(org=ORG, audience=to) if to.kind != "self" else None,
+        options=NO_RETRY,
     )
     return answer, events, scripted, counted
 

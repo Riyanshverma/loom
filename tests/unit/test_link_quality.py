@@ -6,7 +6,8 @@ another fixture's numbers overwrite, recall held to labels another extractor is 
 to find, an interval not the Wilson interval, a decoy that counts as a true link, a
 link from an item to itself that a sync never stores scored as asserted, an
 extractor with too few labels to measure, a page that differs between two runs, a fixture
-file scored where it should be refused, and a fixture that names a private party.
+file scored where it should be refused or refused for a blank line, and a fixture that
+names a private party.
 """
 
 from __future__ import annotations
@@ -207,6 +208,23 @@ Fixture = dict[str, Any]
             lambda d: d["gold"].append({"owner": f"{APP}1", "expected_by": ["closing"]}),
             "gold.jsonl:{n}: not an object with owner, relation, target",
         ),
+        (
+            lambda d: d["gold"].append({**d["gold"][0], "target": d["gold"][0]["owner"]}),
+            "gold.jsonl:{n}: the link's owner is its target, which a sync never stores",
+        ),
+        (
+            lambda d: d["gold"].append(
+                {**d["gold"][0], "relation": "fixes", "target": f"{APP}999"}
+            ),
+            "gold.jsonl:{n}: extractor bare_ref asserts no fixes link",
+        ),
+        (
+            # Each extractor it names must assert the relation, not one of them.
+            lambda d: d["gold"].append(
+                {**d["gold"][0], "target": f"{APP}999", "expected_by": ["bare_ref", "closing"]}
+            ),
+            "gold.jsonl:{n}: extractor closing asserts no references link",
+        ),
     ],
 )
 def test_a_fixture_the_harness_cannot_score_is_refused(
@@ -227,6 +245,21 @@ def test_a_fixture_the_harness_cannot_score_is_refused(
     assert lq.main(["--fixture", str(fixture)]) == 2
     where = error.format(c=len(data["corpus"]), n=len(data["gold"]))
     assert capsys.readouterr().err == f"link_quality: {where}\n"
+
+
+def test_a_blank_line_is_skipped_and_still_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fixture = Path(shutil.copytree(lq.FIXTURE, tmp_path / "link_quality"))
+    gold = fixture / "gold.jsonl"
+    first, *rest = gold.read_text().splitlines()
+    gold.write_text("\n".join([first, "", *rest]) + "\n")
+    assert lq.main(["--fixture", str(fixture)]) == 0
+    page = lq.DOC.read_text()
+    assert capsys.readouterr().out == page[page.index("| Extractor |") :]
+    gold.write_text(f"{first}\n\n{{\n")
+    assert lq.main(["--fixture", str(fixture)]) == 2
+    assert capsys.readouterr().err == "link_quality: gold.jsonl:3: not JSON\n"
 
 
 def test_a_fixture_file_that_is_missing_or_not_json_is_refused(

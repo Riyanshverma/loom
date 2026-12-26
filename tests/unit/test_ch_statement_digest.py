@@ -24,6 +24,16 @@ def test_literals_do_not_change_the_shape_but_the_select_list_does() -> None:
     assert sa.startswith("sql:") and len(sa) == len("sql:") + 12
 
 
+def test_a_comment_holds_no_part_of_the_shape() -> None:
+    """An apostrophe in a `--` comment opens no literal, so the tables after it stay in
+    the shape; a `--` inside a literal starts no comment."""
+    a = statement_shape("SELECT k -- the row's key\nFROM a WHERE v = 'x'")
+    b = statement_shape("SELECT k -- the row's key\nFROM b WHERE v = 'x'")
+    assert a != b
+    assert a == statement_shape("SELECT k\nFROM a WHERE v = 'y'")
+    assert statement_shape("SELECT '--' AS a, b") != statement_shape("SELECT '--' AS a, c")
+
+
 def test_the_head_is_the_first_200_characters_with_whitespace_collapsed() -> None:
     long = "SELECT\n    a,\n    b\n  FROM t WHERE " + " AND ".join(
         f"c{i} = {i}" for i in range(200)

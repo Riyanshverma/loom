@@ -17,6 +17,7 @@ import {
   sentenceCase,
   andList,
   commaEntries,
+  utcDate,
   utcDay,
   utcTime,
 } from "./format";
@@ -278,6 +279,24 @@ describe("utcTime", () => {
   it("writes nothing for no time or one that does not parse", () => {
     expect(utcTime("nope")).toBe("");
     expect(utcTime(undefined)).toBe("");
+  });
+});
+
+describe("a time held as a Date", () => {
+  it("is written in UTC as its text would be", () => {
+    const at = new Date(Date.UTC(2026, 11, 3, 14, 5, 9));
+    expect(monthYear(at)).toBe("Dec 2026");
+    expect(utcDate(at)).toBe("Dec 3, 2026");
+    expect(utcTime(at, { day: true, seconds: true })).toBe(
+      utcTime("2026-12-03 14:05:09", { day: true, seconds: true }),
+    );
+  });
+
+  it("writes nothing when it is invalid", () => {
+    const invalid = new Date(Number.NaN);
+    expect(monthYear(invalid)).toBe("");
+    expect(utcDate(invalid)).toBe("");
+    expect(utcTime(invalid)).toBe("");
   });
 });
 

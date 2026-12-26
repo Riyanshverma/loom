@@ -1289,7 +1289,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     # A speaker saga read by a principal is admitted with the view its read was decided
     # on, which names the namespaces past its scope its receipt shows.
     view = allowed if isinstance(allowed, OrgWideView) else None
-    if view is None and not allowed:
+    if not allowed:
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
     await gate_row("erasure.status")
     auth = auth_context.current_auth()

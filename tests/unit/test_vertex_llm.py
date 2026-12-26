@@ -6,7 +6,6 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator, Callable
-from contextlib import nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -23,6 +22,7 @@ from server.llm import customer, traits, vertex, vertex_auth
 from server.memory.domain.conflict_resolution import RESPONSE_FORMAT
 from server.observability import cost_accumulator
 from server.settings import settings
+from tests.fixtures.span_capture import capture
 
 _MODEL = "gemini-3.5-flash-lite"
 _PROJECT = "vertex-test-project"
@@ -190,10 +190,8 @@ async def test_missing_or_malformed_usage_preserves_the_answer_and_marks_cost_es
     if metadata is not None:
         answer["usageMetadata"] = metadata
     responses.append(httpx.Response(200, json=answer))
-    span = Mock()
-    monkeypatch.setattr(vertex, "generation_span", Mock(return_value=nullcontext(span)))
 
-    with cost_accumulator.isolated_op() as usage:
+    with capture(monkeypatch) as cap, cost_accumulator.isolated_op() as usage:
         result = await vertex.VertexLLMClient(_MODEL).complete("", "note")
     assert (result.text, result.stop_reason, result.tokens_in, result.tokens_out) == (
         "answer",
@@ -203,10 +201,13 @@ async def test_missing_or_malformed_usage_preserves_the_answer_and_marks_cost_es
     )
     assert usage.llm_calls == 1
     assert usage.cost_estimated and usage.cost_usd > 0
-    span.record_usage.assert_not_called()
-    span.record_accounting.assert_called_once_with(
-        usage_status="unknown", price_model=result.model, estimated_cost=usage.cost_usd
-    )
+    # The estimate sits on the one request the provider billed, which reported no usage.
+    (attempt,) = cap.named(f"chat {result.model}")
+    assert attempt.attributes["gen_ai.provider.name"] == "gcp.vertex_ai"
+    assert attempt.attributes["loom.llm.usage_status"] == "unknown"
+    assert attempt.attributes["loom.llm.price_model"] == result.model
+    assert attempt.attributes["loom.llm.estimated_cost_usd"] == pytest.approx(usage.cost_usd)
+    assert not [k for k in attempt.attributes if k.startswith("gen_ai.usage.")]
 
 
 async def test_global_endpoint_refreshes_adc_again_when_the_token_expires(
@@ -449,12 +450,14 @@ async def test_token_limit_and_prompt_safety_survive_translation(
 
 
 async def test_empty_token_limited_reply_counts_both_completions_before_returning(
-    credentials: Credentials, model_responses: tuple[list[httpx.Request], list[httpx.Response]]
+    credentials: Credentials,
+    model_responses: tuple[list[httpx.Request], list[httpx.Response]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sent, responses = model_responses
     responses.extend([_completion("", stop="MAX_TOKENS"), _completion()])
     client = vertex.VertexLLMClient(_MODEL)
-    with cost_accumulator.isolated_op() as usage:
+    with capture(monkeypatch) as cap, cost_accumulator.isolated_op() as usage:
         result = await client.complete("", "my note", 20)
     first, second = (
         json.loads(request.content)["generationConfig"]["maxOutputTokens"] for request in sent
@@ -466,6 +469,18 @@ async def test_empty_token_limited_reply_counts_both_completions_before_returnin
     assert (result.tokens_in, result.tokens_out, result.cached_input_tokens) == (120, 22, 40)
     assert usage.llm_calls == 2
     assert usage.llm_output_tokens == 22
+    # The resend is a second request of the one call, each billed on its own span.
+    (call,) = [s for s in cap.spans() if s.name.startswith("llm.")]
+    assert call.attributes["loom.llm.attempts"] == 2
+    starved, answered = sorted(
+        cap.named(f"chat {result.model}"), key=lambda s: s.attributes["loom.llm.attempt"]
+    )
+    assert starved.parent.span_id == answered.parent.span_id == call.context.span_id
+    costs = [s.attributes["gen_ai.usage.cost"] for s in (starved, answered)]
+    assert sum(costs) == pytest.approx(usage.cost_usd)
+    # The content is the final reply's alone.
+    assert "loom.prompt.sha" not in starved.attributes
+    assert answered.attributes["loom.prompt.sha"]
 
 
 async def test_a_cut_request_that_already_carried_the_ceiling_is_not_sent_again(

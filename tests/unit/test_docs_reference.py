@@ -157,6 +157,23 @@ def test_the_default_listing_is_counted_as_the_page_says(footprint: str) -> None
     ]
 
 
+# Every setting a listing reads, each at a value other than its default.
+OTHER_LISTING_SETTINGS = {
+    "mcp_toolset": "all",
+    "mcp_schema_profile": "compact",
+    "mcp_code_tools": True,
+    "mcp_code_upload_tools": True,
+    "mcp_always_load_tools": "memory.set",
+    "mcp_reply_max_chars": 9_000,
+    "search_top_k_max": 7,
+    "knowledge_fetch_max_items": 3,
+    "knowledge_links_traverse_max_seeds": 2,
+    "live_query_max_calls": 2,
+    "live_result_max_bytes": 2 * 2**20,
+    "live_handle_ttl_s": 61,
+}
+
+
 def test_the_footprint_does_not_follow_the_process_it_is_rendered_in(
     footprint: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -169,20 +186,7 @@ def test_the_footprint_does_not_follow_the_process_it_is_rendered_in(
     from server.settings import Settings, settings
     from server.transport.mcp_schemas import loads_on_demand, set_tool_loading
 
-    other = {
-        "mcp_toolset": "all",
-        "mcp_schema_profile": "compact",
-        "mcp_code_tools": True,
-        "mcp_code_upload_tools": True,
-        "mcp_always_load_tools": "memory.set",
-        "mcp_reply_max_chars": 9_000,
-        "search_top_k_max": 7,
-        "knowledge_fetch_max_items": 3,
-        "knowledge_links_traverse_max_seeds": 2,
-        "live_query_max_calls": 2,
-        "live_result_max_bytes": 2 * 2**20,
-        "live_handle_ttl_s": 61,
-    }
+    other = OTHER_LISTING_SETTINGS
     for name, value in other.items():
         assert value != Settings.model_fields[name].default, name
         monkeypatch.setattr(settings, name, value)
@@ -209,6 +213,35 @@ def test_the_footprint_does_not_follow_the_process_it_is_rendered_in(
     assert rendered == footprint
     assert {name: getattr(settings, name) for name in other} == other
     assert read and read <= set(other), f"a listing reads {sorted(read - set(other))}"
+
+
+def test_the_listing_tables_do_not_follow_the_process_they_are_rendered_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An op's table of the options each MCP listing leaves out reads every listing with
+    the settings a listing reads at the values they load with, whatever the process set,
+    and leaves the process's settings as it set them."""
+    from server.operations.base import Operation
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from server.transport import mcp_parity
+
+    for name, value in OTHER_LISTING_SETTINGS.items():
+        monkeypatch.setattr(settings, name, value)
+    listed = mcp_parity.listed_tool
+    seen: list[dict[str, object]] = []
+
+    def recording(op: Operation, toolset: str) -> str | None:
+        seen.append({name: getattr(settings, name) for name in gen.LISTING_SETTINGS})
+        return listed(op, toolset)
+
+    monkeypatch.setattr(mcp_parity, "listed_tool", recording)
+    assert gen._listing_rows(OPERATIONS_BY_NAME["search.query"])
+    defaults = {name: getattr(gen._loaded_defaults(), name) for name in gen.LISTING_SETTINGS}
+    assert seen and all(values == defaults for values in seen)
+    assert {name: getattr(settings, name) for name in OTHER_LISTING_SETTINGS} == (
+        OTHER_LISTING_SETTINGS
+    )
 
 
 def test_status_switches_list_what_loads_false_not_what_is_declared_false(monkeypatch) -> None:

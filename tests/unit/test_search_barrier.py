@@ -9,6 +9,7 @@ confirm."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -20,11 +21,13 @@ from server.core import pg, unconfirmed
 from server.core.ch import query_settings, sequential_reads_active
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+from server.memory.api.models_profile import ProfileStructuredInput
 from server.memory.app import (
     blacklist_sweep,
     definition_disputes,
     namespace_rollback,
     past_time,
+    profile_schema,
     query,
 )
 from server.memory.app.search import pg_validation
@@ -158,6 +161,12 @@ _CALLERS = [
         id="definitions.disputes",
     ),
     pytest.param(
+        lambda: profile_schema.handle_profile_structured(
+            ProfileStructuredInput(org="o", namespace="n", agent="a", user_id="u")
+        ),
+        id="profile.structured",
+    ),
+    pytest.param(
         lambda: namespace_rollback.wait_published("o", "n", documents=True), id="rollback"
     ),
     pytest.param(lambda: past_time._admit("o", "n"), id="past_time"),
@@ -188,7 +197,13 @@ async def test_each_caller_waits_through_the_owed_deliveries_barrier(
         fake.calls.append((sql, args))
         raise _Stopped
 
+    async def _schema(org: str, namespace: str) -> dict[str, Any]:
+        zone = {"type": "string", "description": "the user's time zone"}
+        shape = {"type": "object", "properties": {"timezone": zone}}
+        return {"schema_json": json.dumps(shape), "schema_sha256": "s"}
+
     monkeypatch.setattr(pg, "fetch", _fetch)
+    monkeypatch.setattr(profile_schema.repo, "get", _schema)
     with pytest.raises(_Stopped):
         await caller()
     ((sql, _),) = fake.calls

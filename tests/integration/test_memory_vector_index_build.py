@@ -5,7 +5,10 @@ request, revisions past the dead-row bound and the retention TTL each leave the 
 holding no copy its source no longer has. A `hnsw` row written in the index worker's own
 name, as a build of the index that chose its own namespaces left it, goes back to the
 class default at the key leg's migration and its partitions are dropped, while an
-admin's row beside it stays.
+admin's row beside it stays. A user erased while the namespace's chunk graph is ready, or
+while its build waits for its graphs in the staging table, leaves no row of the user in
+either chunk index table, and the chunk build begun again is ready with the other user's
+chunks alone.
 
 A defect these fail on: a build that never reaches `ready` or passes a recall check
 below the floor, a servable head with no index row or one held twice, a user erasure
@@ -13,11 +16,12 @@ whose rebuild copies a row of the user, a purge request that starts no rebuild o
 rebuild copies a deleted version, dead rows past the bound that start no build, an
 index a search may read while a process below the migration beats, a TTL that removes
 the documents and keeps their copies, a worker's own `hnsw` row left on a graph or an
-admin's turned back, and a statement ClickHouse refuses.
+admin's turned back, a chunk index or staging row of an erased user, or one the census
+does not count, and a statement ClickHouse refuses.
 
-The method row is written with the selection's own writer and the documents straight
-into `loom.memory_embeddings`. Each test drives its own namespace's turns, so no other
-namespace of the ClickHouse is read or dropped.
+The method row is written with the selection's own writer, the documents straight into
+`loom.memory_embeddings` and the chunks into `loom.memory_chunks`. Each test drives its
+own namespace's turns, so no other namespace of the ClickHouse is read or dropped.
 """
 
 from __future__ import annotations
@@ -39,11 +43,14 @@ from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
-from server.memory.app.vector_index_build import MEMORY
-from server.memory.domain.vector_index import KEY_LEG_MIGRATION, MEMORY_INDEX
+from server.erasure.store import census
+from server.erasure.store import steps_memory as memory_steps
+from server.memory.app.vector_index_build import MEMORY, MEMORY_CHUNKS
+from server.memory.domain.vector_index import KEY_LEG_MIGRATION, MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import vector_index as repo
 from server.settings import settings
 from server.storage import retention_overrides
+from tests.integration import _vector_index
 from tests.integration._resources import unique_org
 
 if not os.environ.get("LOOM_CH_HOST"):
@@ -56,15 +63,17 @@ KEYS = 3000
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 # `n` keys from the `first`th at `version`, half of them the user u-1's and half u-2's, their vectors
-# pseudo-random and distinct, `days` old. No index row goes in with them: what a write
-# that had not yet read the method leaves.
+# distinct and `days` old. Groups of 50 share half their coordinates so the exact
+# neighbours stand out from unrelated keys even after one user's rows are erased.
+# No index row goes in with them, as for a write that had not read the method.
 _INSERT = (
     "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, scope, "
     "memory_key, memory_type, embedding_model, embedding_dim, embedding, version, status, "
     "created_at, memory_key_embedding) "
     "SELECT {org:String}, {ns:String}, 'writer', if(number % 2 = 0, 'u-1', 'u-2'), '-', "
     "'private', concat('k-', leftPad(toString(number), 5, '0')), 'semantic', {model:String}, "
-    "{dim:UInt16}, arrayMap(i -> toFloat32(cityHash64(number, i, {version:UInt64}) % 2000) "
+    "{dim:UInt16}, arrayMap(i -> toFloat32(cityHash64("
+    "if(i % 2 = 0, intDiv(number, 50), number), i, {version:UInt64}) % 2000) "
     "/ 1000 - 1, range({dim:UInt16})), {version:UInt64}, 'active', "
     "now() - toIntervalDay({days:UInt32}), arrayMap(i -> toFloat32(0), range({dim:UInt16})) "
     "FROM numbers({first:UInt32}, {n:UInt32})"
@@ -82,6 +91,26 @@ _OF_USER = (
     "AND namespace = {ns:String} AND user_id = {uid:String}"
 )
 _HOURS_AGO = "SELECT toString(now64(3, 'UTC') - toIntervalHour({h:UInt32})) AS t"
+# `n` chunks of long memories, four a memory under its set-chunk session, a memory the
+# user u-1's or u-2's in turn, their vectors distinct in groups of 50 as the keys' are, and
+# no index row.
+CHUNKS = 400
+_INSERT_CHUNKS = (
+    "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, chunk_index, "
+    "content_sha256, content, embedding, embedding_model, embedding_dim, parent_memory_key) "
+    "SELECT {org:String}, {ns:String}, 'writer', "
+    "if(intDiv(number, 4) % 2 = 0, 'u-1', 'u-2'), "
+    "concat('memory.set:k-', toString(intDiv(number, 4))), toUInt32(number % 4), "
+    "leftPad(lower(hex(cityHash64(number))), 64, '0'), 'text', arrayMap(i -> toFloat32("
+    "cityHash64(if(i % 2 = 0, intDiv(number, 50), number), i) % 2000) / 1000 - 1, "
+    "range({dim:UInt16})), {model:String}, {dim:UInt16}, "
+    "concat('k-', toString(intDiv(number, 4))) FROM numbers({n:UInt32})"
+)
+_CHUNK_TABLES = (
+    "loom.memory_chunks",
+    MEMORY_CHUNK_INDEX.index_table,
+    MEMORY_CHUNK_INDEX.staging_table,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -301,3 +330,47 @@ async def test_a_method_row_in_the_workers_name_goes_back_to_the_default_and_is_
     assert admin.method == vi.HNSW
     assert await engine.turn_off(MEMORY, await ns.state()) == vi.OFF
     assert await ns.rows(_INDEX_ROWS) == []
+
+
+async def _chunk_residue(org: str) -> dict[str, int]:
+    """The census of u-1 in the chunk tables: each that holds a row of theirs, and how
+    many."""
+    found = await census.table_residue(org, "user_id", "u-1", contact_keys=[], spellings=["u-1"])
+    return {table: n for table, n in found.items() if n and table in _CHUNK_TABLES}
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["ready", "staged"])
+async def test_a_user_erasure_leaves_no_row_of_the_user_in_the_chunk_index(staged: bool) -> None:
+    """The user's chunk rows and their copies in the chunk index, ready or still in the
+    staging table: the user steps for the chunks and for the chunk index leave no row of
+    the user in any chunk table, and the chunk build begun again copies the other user's
+    chunks alone."""
+    org, ns = unique_org("mem-chunk-erase"), "mem"
+    width = await index_state.declared_width(MEMORY_CHUNK_INDEX)
+    assert width, "the chunk index table declares no vector index"
+    params = {"org": org, "ns": ns, "model": MODEL, "dim": width, "n": CHUNKS}
+    await get_client().execute(_INSERT_CHUNKS, params)
+    await index_state.request_reset(MEMORY_INDEX, org, [ns], vi.RESET_SET, actor="test")
+    await index_state.write_method(MEMORY_INDEX, org, ns, vi.HNSW, actor="test")
+    if staged:
+        await _vector_index.build_until(
+            org,
+            ns,
+            model=MODEL,
+            plane=MEMORY_CHUNKS,
+            done=lambda state: state.detail.get("phase") == vi.PHASE_MATERIALIZE,
+        )
+        held = MEMORY_CHUNK_INDEX.staging_table
+    else:
+        ready = await _vector_index.build_until_ready(org, ns, model=MODEL, plane=MEMORY_CHUNKS)
+        assert ready.detail["rows"] == CHUNKS, ready.detail
+        held = MEMORY_CHUNK_INDEX.index_table
+    assert held in await _chunk_residue(org)
+
+    await memory_steps.delete_memory_chunks_by_user(org, "u-1")
+    dropped = await saga_steps._step_drop_memory_chunk_vectors_by_user(org, "u-1", sleep=_no_sleep)
+
+    assert dropped > 0 and await _chunk_residue(org) == {}
+    rebuilt = await _vector_index.build_until_ready(org, ns, model=MODEL, plane=MEMORY_CHUNKS)
+    assert rebuilt.detail["rows"] == CHUNKS // 2, rebuilt.detail
+    assert await _chunk_residue(org) == {}

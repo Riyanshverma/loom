@@ -424,6 +424,8 @@ EXEMPT: dict[str, str] = {
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
             "knowledge.source.import_archive",
+            # Every action passes the fleet gate first.
+            "knowledge.suites.decision_label",
             # A draw and a close pass the fleet gate first, which reads the heartbeats; a get
             # reads the task's rows, ClickHouse's alone, then its items' document heads and
             # decision records, Postgres's under its authority.

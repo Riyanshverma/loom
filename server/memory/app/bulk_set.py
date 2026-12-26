@@ -110,6 +110,7 @@ from server.memory.domain.conflicts import (
     kept_versions,
 )
 from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import is_okf_trace
@@ -138,7 +139,7 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.reads import CURRENT_ROWS
-from server.memory.store.rows import Identity, IdentityKey, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow, json_column
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -221,14 +222,14 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     beside = [other_name(k) for k in keys] if state.retry.protected else []
     try:
         # Full rows (a revision carries every column forward), with sequential
-        # consistency: the answer decides skip, pin and version per entry. Under
-        # Postgres a deleted head comes in the same read: a write goes above it too.
+        # consistency: the answer decides skip, pin and version per entry. A deleted head
+        # comes in the same read: a write goes above it too.
         reads: list[Any] = await gather_or_cancel(
             memory_repo.memory_rows_by_identity_keys(
                 [*keys, *beside],
                 ch=ch,
                 sequential=True,
-                include_tombstoned=pg.enabled(),
+                include_tombstoned=True,
             ),
             conflict_candidates.pinned_key_holders(
                 ch,
@@ -258,6 +259,8 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     new_keys = {entry.memory_key for entry in input.entries} - rows.keys()
     await org_quota.refuse(input.org, org_quota.MEMORIES, len(new_keys))
     state.deleted_heads = {key[5]: r for key, r in held.items() if r.tombstoned_at is not None}
+    if any(map(is_sweep_tombstone, state.deleted_heads.values())):
+        blacklist_guard.read_again()
     state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
     # A head the caller's label scope leaves out restates no value: its key holds "",
     # which no entry's hash equals, so its lock and pin refuse every entry they would
@@ -307,10 +310,8 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     rows = []
     for entry in input.entries:
         value = json.dumps(entry.value)
-        value_json = value if isinstance(entry.value, dict) else "{}"
-        rows.append(
-            {**scope, "memory_key": entry.memory_key, "value": value, "value_json": value_json}
-        )
+        column = json_column(entry.value, value)
+        rows.append({**scope, "memory_key": entry.memory_key, "value": value, "value_json": column})
     # A head the caller's label scope leaves out counts as none: an entry that passed for
     # saying what it says would tell the caller its text.
     label = await label_scope.scope(input.org, [input.namespace])
@@ -328,10 +329,10 @@ async def _bulk_identity_dupes(
     """Phase 2: (content hash, scope key) -> the keepers under this identity (any session,
     any key) whose current version has one of `statuses` (live by default), is not past its
     end (`memory_stage.row_ended`) and holds an entry's exact bytes; a row judged alone (a
-    definition, requirement, hypothesis or experiment) is never a keeper, and a keeper holds
-    the bytes under its own scope key (`fact_scope.scope_key`), which an entry must share.
-    Empty when the scope is not `identity` or the read failed, which is noted
-    (`memory: identity_dedup_unchecked`)."""
+    definition, requirement, hypothesis, experiment or proven query) is never a keeper,
+    and a keeper holds the bytes under its own scope key (`fact_scope.scope_key`), which
+    an entry must share. Empty when the scope is not `identity` or the read failed, which
+    is noted (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
@@ -989,14 +990,16 @@ async def _insert_batch(
     in that order. The caller announces acknowledged rows even if an insert raises."""
     import server.memory.store as memory_repo
 
-    timers = {
-        identity_key(row): state.existing_rows.get(str(row["memory_key"]))
+    read_heads = {
+        identity_key(row): state.existing_rows.get(key) or state.deleted_heads.get(key)
         for row in state.memory_rows
+        for key in [str(row["memory_key"])]
     }
     await memory_repo.insert_memory_versions(
         state.memory_rows,
         ch=ch,
-        timer_sources=timers,
+        read_heads=read_heads,
+        starts_over=True,
         on_send=on_send,
         on_inserted=on_inserted,
     )
@@ -1647,8 +1650,9 @@ def _mark_stated_facts(input: MemoryBulkSetInput, state: _BulkWriteState) -> Non
     answers its notes and `_write_types` types its row. That is a row whose triples the
     batch writes (`_projected`; a proposal's, which count once it is accepted), or the
     stored row an entry that sent `entity_types` restated unchanged, as memory.set types the
-    live row it restates. `state.types_resolved` counts their resolved pairs before any insert, so a
-    failed insert keeps the count and is noted instead."""
+    live row it restates. Called once the memory rows are inserted, it counts their
+    resolved pairs in `state.types_resolved` before `_write_types` inserts their type rows,
+    so a failed type insert keeps the count and is noted instead."""
     _, projected = _projected(input, state)
     for result in projected:
         result._states_facts = True
@@ -1920,7 +1924,9 @@ async def _write_batch(
     Under the Postgres authority the batch's verdicts are checked again at its
     commit; a batch whose scope or keys changed meanwhile starts over, reusing its
     vectors and contexts: until LOOM_PG_ADMISSION_DEADLINE_MS for a moved namespace, at
-    most LOOM_PG_ADMISSION_ROUNDS passes for a head or policy that keeps changing. Under
+    most LOOM_PG_ADMISSION_ROUNDS passes for a head or policy that keeps changing. On
+    ClickHouse one with a key a blacklist sweep deleted after the pass read it starts over in
+    the same number of passes, so every entry is checked against the patterns again. Under
     either authority a commit refused for a protected memory starts over without that key,
     in the same number of passes past the first such refusal."""
     if strict_append:
@@ -1934,7 +1940,7 @@ async def _write_batch(
     )
     from server.settings import settings
 
-    embedder = None if strict_append else ReusedVectors(get_embedder())
+    embedder = None if strict_append else ReusedVectors(get_embedder)
     retry = BatchRetry()
     head_moves = 0
     spent = blacklist_guard.regex_work_spent()
@@ -2003,8 +2009,8 @@ async def _bulk_review(
     `state.fact_keys` holds the batch's keys that hold an accepted fact. A failed rule
     read refuses the batch with 503.
 
-    Under Postgres a moved head or admission starts the batch over with a new state, so
-    each pass reads all of this again: nothing that must happen once belongs here."""
+    A moved head or admission starts the batch over with a new state, so each pass reads
+    all of this again: nothing that must happen once belongs here."""
     import server.memory.store as memory_repo
 
     if input._propose and not state.strict_append:

@@ -8,11 +8,13 @@ item left the window (`tombstoned_at` set), so every reader carries FINAL
 and `tombstoned_at IS NULL`, and every writer carries every column (a
 version row that omits one zeros it for all readers under FINAL). A
 derived index, not a mirror: keys, filter facts and vectors — no title, no
-body text; the leg hydrates its hits from the upstream item read. No
-vector index: the nearest read is a brute-force `cosineDistance` over the
-namespace's live rows with a dim guard and a row cap (~40k rows for the
-public ClickHouse record). The column carries the coded layout, so that scan
-reads the one-bit codes and rescores a shortlist instead of every full vector.
+body text; the leg hydrates its hits from the upstream item read. The
+nearest read runs under the tracker class's vector method
+(`class_index.nearest`): a `cosineDistance` scan over the namespace's live
+rows with a dim guard and a row cap, or, on `hnsw`, the same statement over the
+keys the class's graph proposes. The column carries the coded layout, so the
+scan reads the one-bit codes and rescores a shortlist instead of every full
+vector.
 """
 
 from __future__ import annotations
@@ -138,6 +140,9 @@ class TrackerEmbedRepo:
                 raise ValueError(
                     f"qa_item_embeddings: row missing {sorted(missing)} — use build_embed_row()"
                 )
+        from server.core.vectors.index import class_index
+
+        await class_index.write_rows("qa_item_embeddings", rows, ch=self._ch)
         await self._ch.insert(TABLE, rows)
 
     # -- the pass's reads --------------------------------------------------------
@@ -256,16 +261,18 @@ class TrackerEmbedRepo:
         before: datetime | None = None,
         exclude: tuple[str, int] | None = None,
         numbers: list[int] | None = None,
+        model: str = "",
     ) -> list[EmbedHit]:
         """The nearest live items by cosine distance to `vector` among the
         addressed namespace's rows (`org`, `namespace` are always in the
         predicate: a restricted namespace's vectors are read only when it is
         the one addressed — the transport's gate), of the given kinds,
         created before the wall, the query item itself left out. The dim
-        guard keeps a model change from mixing two spaces in one cosine. A
-        full scan: narrowing to open or same-component items is no faster
-        (the vector column is read whole either way; `kind` in the key is
-        the lever)."""
+        guard keeps a model change from mixing two spaces in one cosine.
+        Narrowing to open or same-component items is no faster (the vector
+        column is read whole either way; `kind` in the key is the lever).
+        `model`: the model `vector` is of, which a graph of the namespace must
+        be of to serve the read; '' scans."""
         if not vector or int(dim) <= 0:
             return []
         conds = [
@@ -295,28 +302,50 @@ class TrackerEmbedRepo:
         if exclude is not None and int(exclude[1]) > 0:
             conds.append("NOT (kind = {xk:String} AND number = {xn:UInt64})")
             params["xk"], params["xn"] = str(exclude[0]), int(exclude[1])
+        from server.core.vectors.index import class_index
+        from server.core.vectors.index.classes import BASES
         from server.core.vectors.search_settings import vector_search_settings
         from server.settings import settings
 
-        # The bare `ORDER BY distance ASC LIMIT` shape is what lets the
-        # codes-first scan run once the column carries the codec (a tie-break
-        # column in the ORDER BY turns it back into a full read); the
-        # (kind, number) tie-break moves to the sort below.
-        vec_settings = vector_search_settings(
+        async def item_rows(
+            keys: list[Any] | None, limit: int, *, codes: bool
+        ) -> list[dict[str, Any]]:
+            keyed = [BASES["qa_item_embeddings"].key_restriction] if keys is not None else []
+            # The bare `ORDER BY distance ASC LIMIT` shape is what lets the
+            # codes-first scan run once the column carries the codec (a tie-break
+            # column in the ORDER BY turns it back into a full read); the
+            # (kind, number) tie-break moves to the sort below.
+            vec_settings = vector_search_settings(
+                limit=limit,
+                table=TABLE,
+                fetch_multiplier=float(settings.tracker_embed_fetch_multiplier),
+                quantized=None if codes else False,
+            )
+            bound = {**params, "limit": limit, **({"ck": keys} if keys is not None else {})}
+            rows: list[dict[str, Any]] = await self._ch.query_all(
+                f"""
+                SELECT {_HIT_COLS}, cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+                FROM {TABLE} FINAL
+                WHERE {" AND ".join(conds + keyed)}
+                ORDER BY distance ASC
+                LIMIT {{limit:UInt32}}
+                {vec_settings}
+                """,
+                bound,
+            )
+            return rows
+
+        rows = await class_index.nearest(
+            "qa_item_embeddings",
+            org,
+            namespace,
+            model=model,
+            vector=params["q"],
             limit=params["limit"],
-            table=TABLE,
-            fetch_multiplier=float(settings.tracker_embed_fetch_multiplier),
-        )
-        rows = await self._ch.query_all(
-            f"""
-            SELECT {_HIT_COLS}, cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
-            FROM {TABLE} FINAL
-            WHERE {" AND ".join(conds)}
-            ORDER BY distance ASC
-            LIMIT {{limit:UInt32}}
-            {vec_settings}
-            """,
-            params,
+            run=item_rows,
+            # One kind of the two, a wall or a set of numbers narrows the namespace.
+            filtered=len(ks) == 1 or before is not None or numbers is not None or not model,
+            ch=self._ch,
         )
         rows.sort(
             key=lambda r: (

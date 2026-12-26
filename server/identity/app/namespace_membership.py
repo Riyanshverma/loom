@@ -1107,7 +1107,7 @@ async def handle_namespace_list_mine(
         from server.auth.authz import live_claims
 
         if auth is not None:
-            # A soft-deleted namespace a sign-in names for its take-back is no membership,
+            # A soft-deleted namespace a claim names for its take-back is no membership,
             # as its grant row is none: the picker never offers it.
             skip = seen | await namespace_kinds.deleted(input.org)
             jwt_only = await live_claims(

@@ -204,5 +204,5 @@ def test_a_platform_admin_still_meets_the_restricted_gate() -> None:
     from server.auth import authz
 
     src = inspect.getsource(authz._check_restricted)
-    assert "if auth.org != org:\n        raise refusal" in src
+    assert "if auth.org != org:\n        raise await refused(passes)" in src
     assert asyncio.iscoroutinefunction(authz._check_restricted)

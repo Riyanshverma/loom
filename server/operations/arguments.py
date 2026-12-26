@@ -25,6 +25,7 @@ from typing import Annotated, Any, Final, Literal, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel, Field, GetJsonSchemaHandler, RootModel
+from pydantic.fields import FieldInfo
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import CoreSchema
 
@@ -65,6 +66,12 @@ def known_fields(
         names.update(alias_keys(info.alias))
         names.update(alias_keys(info.validation_alias))
     return frozenset(names)
+
+
+def wire_fields(model: type[BaseModel]) -> dict[str, FieldInfo]:
+    """`model`'s top-level fields by the name a call sends each under: its alias, else
+    its own name."""
+    return {info.alias or name: info for name, info in model.model_fields.items()}
 
 
 def unread_keys(model: type[BaseModel], args: Any) -> Iterator[str]:

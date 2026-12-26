@@ -359,8 +359,8 @@ settings:
   # read; 0 sends nothing, so the engine's default (163,840) applies. [live]
   # vector_scan_concurrent_read_min_rows: 1024
 
-  # Milliseconds of server time at which one statement of a document search's vector leg
-  # names the leg's read cold (`tier: cold` in coverage). [live]
+  # Milliseconds of server time at which one statement of a document search's vector or
+  # literal leg names the leg's read cold (`tier: cold` in coverage). [live]
   # vector_cold_read_ms: 150
 
   # Seconds between re-reads of which vector columns are coded and which coded tables
@@ -537,6 +537,13 @@ settings:
   # family other than the answering model's: a same-family judge measures agreement.
   # [live]
   # answer_judge_model: ""
+
+  # --- outbound screen ---
+
+  # The model that may also block an answer bound for an audience wider than its asker
+  # (outbound_screen_enabled); "" = none: detectors and terms only. It can only block: a
+  # failure or a reply that is not a clear verdict withholds the answer. [live]
+  # outbound_screen_classifier_model: ""
 
   # ===== Embedding and LLM providers =====
 
@@ -1018,6 +1025,13 @@ settings:
   # the process serves only while its cell's rows accept it
   # (docs/architecture/cells.md). [restart]
   # cell: ""
+
+  # This cell's number in the fleet (1 to 32767), unique among the fleet's cells: the
+  # high bits of every content org and namespace id the cell issues under the Postgres
+  # authority, so no two cells issue one id (docs/architecture/content-directory.md). An
+  # org moved to another cell keeps its ids. 0 = no router (LOOM_CELL unset): with
+  # LOOM_CELL set, the cell issues no content id while this is 0. [restart]
+  # cell_number: 0
 
   # The port of the probe listener, which answers the deployment id and the values under
   # `loom cell prepare`'s nonce keys (docs/architecture/cells.md); 0 = off. [restart]
@@ -2629,9 +2643,8 @@ settings:
   # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run; also the queued dependents an entry's drain leg
-  # re-extracts per ingest pass, the rows a retirement scan reads a page and the refused
-  # paths a pass retires, with reconciliation on or off. [restart]
+  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
+  # the refused paths a pass retires, with reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
@@ -2730,6 +2743,10 @@ settings:
   # drain stages at least one path from a cursor even when the queue size is zero.
   # [restart]
   # code_ingest_dependents_pending_max: 5000
+
+  # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
+  # of the pass time; also what a first index slice's drains share. [live]
+  # code_ingest_dependents_drain_per_pass: 2000
 
   # Closure repair: a bare function name the commit added with exactly ONE live
   # definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several
@@ -3103,7 +3120,8 @@ settings:
   # code usually scores lower, but about one in five sent to another repository's index
   # still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send
   # their prompt pointers from it and, for a bug report, below it the first pick of an
-  # answer the pick model words `high` or `medium`. [restart]
+  # answer the pick model words `high` or `medium`; under their
+  # `LOOM_PROMPT_PLAN=compact` no search asks for a pick. [restart]
   # code_search_low_risk_from: 0.7
 
   # The question kinds the hypothetical answer votes on. [restart]
@@ -3475,9 +3493,11 @@ settings:
   # rest. [live]
   # session_brief_max_windows: 4
 
-  # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
-  # scope is cached; the profile as each token is told it for one audience is kept at
-  # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
+  # Seconds an (org, namespace, agent) mentor read serves before the agent is read
+  # again. A read under a plain label scope is made once for the deployment and stored,
+  # and the old one serves meanwhile, up to twice that age; one under another scope is
+  # cached per process. The profile as each token is told it for one audience is kept at
+  # most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
   # section, no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
@@ -3494,6 +3514,10 @@ settings:
   # past it is not delivered, and the pack's meta and namespace.list_ontology count it.
   # [live]
   # vocabulary_entries_max: 5000
+
+  # Live terms a namespace's vocabulary holds, every kind together (a seed relation's
+  # row counts unless hidden); a write that would add one past it is refused. [live]
+  # namespace_ontology_entries_max: 5000
 
   # Bytes of compiled vocabularies each server process keeps, least recently used
   # dropped first; read when the cache is first used, so a change takes effect at the
@@ -3984,25 +4008,29 @@ settings:
   # `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
-  # The default vector search method of a code branch's chunks, summaries and answers:
-  # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
-  # [live]
+  # The default vector search method of a code branch's chunks and file cards: `exact`,
+  # `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a
+  # namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only
+  # for a namespace whose `method` row says `hnsw`. [live]
   # vector_method_default_code: "codes_first"
 
-  # The default vector search method of conversations and session summaries: `exact` or
-  # `codes_first` (exact on a table without a codec). No search reads it. [live]
+  # The default vector search method of conversation turns and session summaries:
+  # `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the
+  # code default is. [live]
   # vector_method_default_conversations: "codes_first"
 
-  # The default vector search method of entities: `exact` or `codes_first` (exact on a
-  # table without a codec). No search reads it. [live]
+  # The default vector search method of entity vectors: `exact`, `codes_first` (exact on
+  # a table without a codec) or `hnsw`, read as the code default is; entity summaries
+  # are always scanned. [live]
   # vector_method_default_entities: "codes_first"
 
-  # The default vector search method of tracker items: `exact` or `codes_first` (exact
-  # on a table without a codec). No search reads it. [live]
+  # The default vector search method of tracker items: `exact`, `codes_first` (exact on
+  # a table without a codec) or `hnsw`, read as the code default is. [live]
   # vector_method_default_tracker: "codes_first"
 
-  # The default vector search method of categories and query nodes: `exact` or
-  # `codes_first` (exact on a table without a codec). No search reads it. [live]
+  # The default vector search method of categories and query nodes: `exact`,
+  # `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default
+  # is; query nodes are always scanned. [live]
   # vector_method_default_other: "codes_first"
 
   # Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's
@@ -4244,6 +4272,28 @@ settings:
   # source sets no secret policy: redact masks it, hold seals it apart and leaves a
   # placeholder that agent reads never serve, refuse stores no such document. [live]
   # knowledge_secret_policy_default: "redact"
+
+  # --- outbound screen (answers bound for an audience wider than the asker) ---
+
+  # Screen assistant answers bound for an audience wider than the asker, with the email,
+  # phone and card detectors and the org's terms, before their first byte leaves. Off:
+  # answers are not screened; content.screen still answers. Turn it on once every
+  # replica runs this release: an older one serves shared answers unscreened. [live]
+  # outbound_screen_enabled: false
+
+  # Most terms one org's outbound screen list may hold; a set that grows the list past
+  # it is refused 422, and a stored list past it (the limit lowered) withholds every
+  # screened answer until removes bring it under. [live]
+  # outbound_screen_terms_max: 10000
+
+  # Most characters one screen reads, what an answer's citations show included; past it
+  # content.screen is refused 422 screen_text_too_long and an answer is withheld.
+  # Nothing is screened in part. [live]
+  # outbound_screen_max_chars: 200000
+
+  # Milliseconds a screen may take, its term read and classifier included; one that has
+  # not finished withholds the answer (content.screen answers 503). [live]
+  # outbound_screen_timeout_ms: 2000
 
   # --- server-side ingestion (knowledge.upload, knowledge.ingest) ---
 
@@ -5858,10 +5908,10 @@ settings:
 
   # --- namespace health, knowledge graph, communities ---
 
-  # Seconds after which a namespace's health summary is re-audited in the background
-  # (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached
-  # summary serves the pack meanwhile, up to twice that age. 0 disables the summary and
-  # its pack section. [restart]
+  # Seconds after which a namespace's health summary, audited once for the deployment
+  # and stored, is re-audited in the background (after a failed lookup, at most
+  # `memory_namespace_health_failure_ttl_s`); the old summary serves the pack meanwhile,
+  # up to twice that age. 0 disables the summary and its pack section. [restart]
   # namespace_health_ttl_seconds: 3600
 
   # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
@@ -6124,6 +6174,11 @@ settings:
   # Closest decision keys a candidate is checked against for a pinned or attested
   # restatement under another key (cosine only); the fetch caps at 500 rows. [live]
   # memory_decision_extract_restatement_top_k: 20
+
+  # Sources a mined decision keeps unfolded: past it, the first and latest by said time
+  # stay and the earliest restating sources in between fold (their quotes emptied in
+  # place). [live]
+  # memory_decision_lineage_max_sources: 50
 
   # --- fact-leg reads of memory_embeddings ---
 
@@ -7656,6 +7711,11 @@ settings:
   # without an override for the pair. '' runs no check, which each source's tier_check
   # reports (docs/architecture/security.md#environment-tiers). [live]
   # environment_tier: ""
+
+  # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
+  # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
+  # said there. [restart]
+  # deployment_time_zone: "UTC"
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility
   # delay of those rows and the loss window on a process crash. [restart]

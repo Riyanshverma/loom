@@ -1665,15 +1665,11 @@ async def test_an_org_admin_row_gives_org_admin_until_it_is_revoked(
     revocations: _Revocations,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _widen(subject: str, org: str, namespaces: list[str]) -> list[str]:
-        return namespaces
-
-    monkeypatch.setattr(login, "widen_with_restricted_grants", _widen)
     await cell_writes.grant("acme", "ann")
-    signed_in = await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
+    signed_in = await login._with_org_admin(("ann", "acme", ["ann"], ["writer"]))
     assert signed_in[3] == ["org_admin"]
     # A platform admin keeps platform_admin.
-    kept = await login._with_restricted_grants(("ann", "acme", ["ann"], ["platform_admin"]))
+    kept = await login._with_org_admin(("ann", "acme", ["ann"], ["platform_admin"]))
     assert kept[3] == ["platform_admin"]
 
     class _CH:
@@ -1683,7 +1679,7 @@ async def test_an_org_admin_row_gives_org_admin_until_it_is_revoked(
     monkeypatch.setattr(login, "get_client", lambda: _CH())
     assert await login.refreshed_roles("ann", "acme", ["org_admin"]) == ["org_admin"]
     assert (await login.roles_at_issue("ann", "acme", ["org_admin"]))[0] == ["org_admin"]
-    first = await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
+    first = await login._with_org_admin(("ann", "acme", ["ann"], ["writer"]))
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
         await handlers.handle_update(OrgUpdateInput(name="acme", version=1, remove_org_admin="ann"))

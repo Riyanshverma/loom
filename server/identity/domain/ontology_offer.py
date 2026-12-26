@@ -19,8 +19,9 @@ Pure. `ontology_layers.derive` builds each snapshot's `Offerable`; `offer` reads
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+import threading
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Final, NamedTuple
 
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     from server.identity.domain.ontology_layers import OntologySnapshot
 
 # The entity types, and the verbs, one input is offered.
-# not a setting: the size of the prompt block, which list_ontology and validate name too
+# not a setting: the size of the prompt block, which answers name as `offered_per_input`
 OFFERED_ONTOLOGY_NAMES: Final = 20
 # The aliases an offered type shows, the first in stored order; every alias matches.
 ALIASES_SHOWN: Final = 3
@@ -54,23 +55,50 @@ class Offerable:
     # every alias of each type, aligned with `types`, and of each verb, with `verbs`
     type_aliases: tuple[tuple[str, ...], ...]
     verb_aliases: tuple[tuple[str, ...], ...]
+    # Held while that matcher is built: offers of one snapshot run in threads at once, and
+    # each would build it again before the first build is kept. One lock per matcher, so
+    # an offer inline on the event loop never waits for the build of a matcher it skips.
+    _type_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+    _verb_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
 
-    def per_input(self, cap: int = OFFERED_ONTOLOGY_NAMES) -> bool:
-        """Whether an input's offer is its own, which reads its text: past `cap` types or
-        verbs, with a type to offer."""
-        return bool(self.types) and (len(self.types) > cap or len(self.verbs) > cap)
+    def per_input(self, cap: int = OFFERED_ONTOLOGY_NAMES, *, verbs: bool = True) -> bool:
+        """Whether an input's offer is its own, which reads its text: past `cap` types or,
+        when verbs are offered, verbs, with a type to offer."""
+        many_verbs = verbs and len(self.verbs) > cap
+        return bool(self.types) and (len(self.types) > cap or many_verbs)
 
     # Each matcher is built on the first offer past the cap, so a namespace whose terms all
     # fit never folds a spelling for it.
-    @cached_property
+    @property
     def type_matcher(self) -> Matcher:
         """The match keys of every type's name and aliases, entry `i` being `types[i]`."""
-        return _matcher((t.name for t in self.types), self.type_aliases)
+        return self._built(
+            "_type_matcher",
+            self._type_lock,
+            lambda: _matcher((t.name for t in self.types), self.type_aliases),
+        )
 
-    @cached_property
+    @property
     def verb_matcher(self) -> Matcher:
         """The match keys of every verb's name and aliases, entry `i` being `verbs[i]`."""
-        return _matcher(self.verbs, self.verb_aliases)
+        return self._built(
+            "_verb_matcher", self._verb_lock, lambda: _matcher(self.verbs, self.verb_aliases)
+        )
+
+    def _built(self, name: str, lock: threading.Lock, build: Callable[[], Matcher]) -> Matcher:
+        """The matcher kept under `name`, built once under `lock` by the first caller; one
+        already built is read without the lock."""
+        kept: Matcher | None = self.__dict__.get(name)
+        if kept is None:
+            with lock:
+                kept = self.__dict__.get(name)
+                if kept is None:
+                    kept = self.__dict__[name] = build()
+        return kept
 
     @cached_property
     def by_name(self) -> Mapping[str, OfferedType]:
@@ -122,22 +150,27 @@ def build(
     )
 
 
-def offer(snap: OntologySnapshot, *texts: str, cap: int = OFFERED_ONTOLOGY_NAMES) -> Offer:
+def offer(
+    snap: OntologySnapshot, *texts: str, cap: int = OFFERED_ONTOLOGY_NAMES, verbs: bool = True
+) -> Offer:
     """What an input of `texts` is offered: every type and verb in name order while both
     fit `cap`, else the input's own offer (the module's docstring), `cap` of each. Nothing
     without an accepted type: the prompt takes no block without one. Past the cap each text
     is read on its own up to `MATCH_TEXT_CHARS`, so a long text never hides the names of
     the texts after it, and the names found keep text order, text after text: O(total
-    length)."""
+    length). With `verbs` false the offer holds types alone, and no verb is matched or
+    counted toward the cap."""
     able = snap.offerable
-    if not able.per_input(cap):
-        return Offer(able.types, able.verbs) if able.types else NO_OFFER
+    offered_verbs = able.verbs if verbs else ()
+    if not able.per_input(cap, verbs=verbs):
+        return Offer(able.types, offered_verbs) if able.types else NO_OFFER
     named_types: list[str] = []
     named_verbs: list[str] = []
     for text in texts:
         ws = words(match_text(text))  # folded once for both matchers; matches in text order
         named_types += (able.types[m.entry].name for m in able.type_matcher.scan_words(ws).found)
-        named_verbs += (able.verbs[m.entry] for m in able.verb_matcher.scan_words(ws).found)
+        if verbs:
+            named_verbs += (able.verbs[m.entry] for m in able.verb_matcher.scan_words(ws).found)
     # A name two texts give keeps its first place.
     named_types, named_verbs = list(dict.fromkeys(named_types)), list(dict.fromkeys(named_verbs))
     # The named types' parent types follow them, each type's nearest first.
@@ -146,7 +179,7 @@ def offer(snap: OntologySnapshot, *texts: str, cap: int = OFFERED_ONTOLOGY_NAMES
     types = _then_by_name(first, (t.name for t in able.types), cap)
     return Offer(
         types=tuple(able.by_name[name] for name in types),
-        verbs=tuple(_then_by_name(named_verbs[:cap], able.verbs, cap)),
+        verbs=tuple(_then_by_name(named_verbs[:cap], offered_verbs, cap)),
         per_input=True,
     )
 

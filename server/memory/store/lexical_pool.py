@@ -5,11 +5,13 @@ rows of the score at the page's cut.
 The word match reads the text indexes on the lowercase, stem and lemma excerpt columns
 (`content_excerpt_text`, `content_excerpt_stem_text`, `content_excerpt_lemma_text`),
 which yield candidates only: the caller's `where` (`search_sql._build_where`) decides
-each row. The ranking reads no vector. The rows above the cut's score are read at their
-keys, so their distances cost no more than the page; every row at the cut's score is
-ranked by distance, codes first where the codes apply, and rows at equal distances by
-key. A word most rows hold puts every ranked row at the cut, and then that read ranks
-every row that holds it.
+each row. A word found inside a run of a script written without spaces is no index
+token, so it matches as a substring of the lowercase excerpt (`search_sql.UNSPACED_HIT`),
+which no index serves. The ranking reads no vector. The rows above the cut's score are
+read at their keys, so their distances cost no more than the page; every row at the
+cut's score is ranked by distance, codes first where the codes apply, and rows at equal
+distances by key. A word most rows hold puts every ranked row at the cut, and then that
+read ranks every row that holds it.
 
 Under FINAL the skip indexes are read in exact mode, which keeps every granule that
 holds a newer version of a kept row, so an older version that held a word never shows
@@ -22,6 +24,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
+from server.memory.domain.search_sql import UNSPACED_HIT
 from server.memory.domain.search_types import _CHClient
 from server.memory.store.rows import KeyInNamespace
 
@@ -36,6 +39,14 @@ TOKEN_MATCH = (
     "OR hasAnyTokens(e.content_excerpt_stem, {stem_tokens:Array(String)}) "
     "OR hasAnyTokens(e.content_excerpt_lemma, {lemma_tokens:Array(String)}))"
 )
+
+
+def token_match(params: dict[str, Any]) -> str:
+    """The pool's word match: `TOKEN_MATCH`, or with `UNSPACED_HIT` when `params` binds
+    the query's words of scripts written without spaces (`search_sql.bind_unspaced`)."""
+    return f"({TOKEN_MATCH} OR {UNSPACED_HIT})" if "unspaced_tokens" in params else TOKEN_MATCH
+
+
 # How many of the query's words the lowercase excerpt holds, stop words included
 # (`words`); the match leaves them out (`tokens`).
 LEX_SCORE = (
@@ -90,7 +101,7 @@ async def ranked(
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                e.memory_key AS memory_key, {LEX_SCORE} AS lex_score
         FROM loom.memory_embeddings AS e FINAL
-        WHERE {" AND ".join([*where, TOKEN_MATCH])}
+        WHERE {" AND ".join([*where, token_match(params)])}
         ORDER BY lex_score DESC, {_KEY_ORDER}
         LIMIT {{limit:UInt32}}
         SETTINGS {POOL_SETTINGS}
@@ -109,7 +120,7 @@ async def rows_at(
         f"""
         SELECT {_ROW_COLUMNS}
         FROM loom.memory_embeddings AS e FINAL
-        WHERE {" AND ".join([*where, TOKEN_MATCH, _KEY_IN])}
+        WHERE {" AND ".join([*where, token_match(params), _KEY_IN])}
         LIMIT {{limit:UInt32}}
         SETTINGS {POOL_SETTINGS}
         """,
@@ -136,7 +147,7 @@ async def level_nearest(
         f"""
         SELECT {_ROW_COLUMNS}
         FROM loom.memory_embeddings AS e FINAL
-        WHERE {" AND ".join([*where, TOKEN_MATCH, f"{LEX_SCORE} = {{level:Float64}}"])}
+        WHERE {" AND ".join([*where, token_match(params), f"{LEX_SCORE} = {{level:Float64}}"])}
         ORDER BY {order}
         LIMIT {{limit:UInt32}}
         {settings_head} {POOL_SETTINGS}

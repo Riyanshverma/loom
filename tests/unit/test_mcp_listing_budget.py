@@ -779,7 +779,7 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
 # compact tokens count inside them, and so do the 12 that memory.set's `pinned` field
 # description adds net on coding: the text that tells a client how to keep a standing fact,
-# the 118 of the sentence on unconfirmed meeting and chat decisions, the 44 of the
+# the 116 of the sentence on unconfirmed conversation decisions, the 44 of the
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
 # its `contains` description, the 28 of its sentence on reading a document hit without
@@ -1538,7 +1538,7 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `loom_decision_record` with its coding text (458 tokens): on coding, it took the
     # place of the duplicate check, which this union lists from `tracker`; its
     # `supersedes` field 18 more.
-    # The sentence on unconfirmed meeting and chat decisions (118 tokens).
+    # The sentence on unconfirmed conversation decisions (116 tokens).
     # memory.set's `proposed` and `namespace` field descriptions (44 tokens).
     # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens)
     # and on reading a document hit without `next` whole (28 tokens). The clause that

@@ -1340,7 +1340,8 @@ def test_the_help_says_how_retire_works_and_who_may_run_it(
         cli.main(["suites", "retire", "--help"])
     assert done.value.code == 0
     said = " ".join(capsys.readouterr().out.split())
-    assert "Every action needs the admin role on the namespace." in said
+    roles = "`decisions label` needs the writer role on the namespace, and every other action "
+    assert roles + "the admin role." in said
     assert (
         "`retire` has no operation of its own: it reads the suite and publishes its cases "
         "with nothing covered."

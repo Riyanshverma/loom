@@ -132,9 +132,10 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "knowledge.bulk_add": {"entries": [{"content": "c", "source_uri": "https://example.com/a"}]},
     # A declassification names the rows it selects and the namespaces it drops.
     "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
-    # A link check names a link; an answer's label names the run it labels.
+    # A link check names a link; an answer's label, and its close, name the run.
     "knowledge.source.locate": {"entries": ["https://example.com/a"]},
     "assistant.feedback.submit": {"run_id": "assistant-" + "0" * 32},
+    "assistant.feedback.close": {"run_id": "assistant-" + "0" * 32},
 }
 
 

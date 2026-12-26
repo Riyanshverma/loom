@@ -330,6 +330,16 @@ def test_an_object_is_read_as_far_as_a_string(before: str) -> None:
         assert named(note_text(json.dumps(value), "setup/env"), redis) == "Redis"
 
 
+def test_a_value_nested_deeper_than_the_parser_reads_keeps_its_names() -> None:
+    """Fails when the parser's depth limit reaches the read, which then says its names could
+    not be looked up. The nesting is past the limit of every interpreter Loom runs on."""
+    deep = '["Export `REDIS_URL` first.",' + "[" * 200_000 + "]" * 200_000 + "]"
+    with pytest.raises(RecursionError):
+        json.loads(deep)
+    assert searched_text(deep) == deep
+    assert [name.shown for name in names(note_text(deep, "setup"))] == ["REDIS_URL"]
+
+
 def test_the_two_sentences_word_for_word() -> None:
     mark = {
         "name": "REDIS_URL",

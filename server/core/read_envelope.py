@@ -90,6 +90,7 @@ WithheldReason = Literal[
     "changed_since_page",
     "unplaceable",
     "recheck_unavailable",
+    "screen",
 ]
 TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
 HeldBackReason = Literal[
@@ -171,6 +172,7 @@ REASON_WORDS: Final = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    "namespace_unavailable": "namespaces being restored or erased left out",
     # A part of a composite read.
     "input_unavailable": "a part it reads from did not return",
     "input_empty": "a part it reads from found nothing",
@@ -204,6 +206,7 @@ _WITHHELD_WORDS: Final = {
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
     "recheck_unavailable": "whose access could not be rechecked live",
+    "screen": "held back by the outbound screen",
 }
 _TRIMMED_WORDS: Final = {
     "answer_first": "held back by a leading answer",
@@ -1089,7 +1092,7 @@ class ReplyBudget:
     # full output; None for an answer sent with every null (HTTP, `explain`).
     sent_form: Callable[[Any], Any] | None = None
     # What the transport adds to an answer from the request before it sends it (`as_sent`):
-    # MCP's notes beside the answer; None over HTTP, whose page margin holds them.
+    # MCP's notes or HTTP's when the handler counts them outside a page margin.
     sent_adds: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def as_sent(self, answer: Any) -> Any:

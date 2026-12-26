@@ -871,9 +871,10 @@ def test_list_marked_wrong_next_page_replays_the_first_pages_filters(
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
-        ((), "No meeting or Slack decisions wait for review."),
+        ((), "No decisions of meetings or threads wait for review."),
         (("--origin", "meeting"), "No meeting decisions wait for review."),
         (("--origin", "chat"), "No Slack decisions wait for review."),
+        (("--origin", "issue"), "No issue decisions wait for review."),
         (("--marked-wrong",), "No decision is marked wrong."),
     ],
 )
@@ -891,6 +892,7 @@ def test_list_says_why_a_page_is_empty(
         ((), "Nothing from conversations you were in."),
         (("--origin", "meeting"), "Nothing from meetings you attended."),
         (("--origin", "chat"), "Nothing from Slack conversations you were in."),
+        (("--origin", "email"), "Nothing from email threads you were in."),
     ],
 )
 def test_list_mine_counts_the_others_that_wait(

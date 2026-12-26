@@ -555,7 +555,8 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
     step that keeps the claim past RETIRE_WAIT_S refuses the remove, which may be sent
     again, as does a card write or retirement still owed to ClickHouse (`_owed`): the
     retirement's page of the stored cards would miss that card, which would outlive the
-    tombstone."""
+    tombstone. The remove enters before it retires or writes anything, so both refusals
+    are resendable on an op that is not idempotent too (`retryable`)."""
     async with (
         # A second remove of the name finds the mark held, which marks it all the same.
         leases.holding(
@@ -569,11 +570,13 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
             raise OverloadedError(
                 "the live source's cards are being written; remove it again shortly",
                 retry_after_s=int(CARDS_LEASE_WAIT_S),
+                retryable=True,
             )
         if await _owed(org, ns, name):
             raise OverloadedError(
                 f"a schema card of {name} is still being published; remove it again shortly",
                 retry_after_s=int(OWED_WAIT_S),
+                retryable=True,
             )
         yield
 

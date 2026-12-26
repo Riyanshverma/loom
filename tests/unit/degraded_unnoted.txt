@@ -39,6 +39,7 @@ server/code/app/common.py::record_code_shunt::1                                 
 server/code/app/common.py::record_hook_events::1                                       telemetry
 server/code/app/common.py::schedule_code_trace._write::1                               telemetry
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
+server/code/app/file_links.py::attach::1                                               answer  # links are leads (docs/guides/code-tools.md): left out, no row gets a links list; a note would drop the listing's declarations (keepable) and make the SDK catalog refuse the reply
 server/code/app/grep.py::_cover_batch_chunks::timeout::1                               deadline  # cut at what the caller's deadline_ms left; partial_reason names the scan
 server/code/app/grep.py::_extra_related_source::timeout::1                             deadline  # cut at what the caller's deadline_ms left; partial_reason names the stage
 server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so
@@ -128,6 +129,7 @@ server/code/app/risk.py::RiskPrefetch.start::1                                  
 server/code/app/search/connectivity.py::_bounded_ranking::timeout::1                   deadline  # cut at the walk's time bound; the search keeps its baseline ranking and connectivity_gap names the deadline
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
+server/code/app/search/preview_index.py::prepare::1                                    cache_fallback  # the embedded engine's kept postings of a repeated preview: a preparation that fails serves the request from the regular reads
 server/code/app/search/rerank.py::_cause_stage::timeout::1                             deadline  # cut at what the search's deadline left; partial_reason names the cause
 server/code/app/search/rerank.py::_rerank_stage::timeout::1                            deadline  # cut at what the search's deadline left; partial_reason names the rerank
 server/code/app/search_cursor.py::get_pool::1                                          cache_fallback
@@ -152,6 +154,7 @@ server/core/vectors/index/build.py::_count_build::1                             
 server/core/vectors/index/build.py::_warm::1                                           logged_only_nonanswer  # the index build worker's warm-up of one namespace's graphs: logged, and the index keeps its stamp; a read past its time limit or one a retry may pass changes no entry but those of the replicas the pass found missing the cache, any other failure marks every replica cold so searches take the scan, and the next pass warms the graphs again
 server/core/vectors/index/build.py::read_pass::1                                       logged_only_nonanswer  # the index build worker's pass: an unread memory budget is noted on the pass, and no build begins or is called ready
 server/core/vectors/index/build.py::run_once::1                                        logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
+server/core/vectors/index/class_index.py::nearest::1                                   full_answer_fallback  # a failed graph or keyed read of a class's index: the class's scan answers in full in the same request, and this process scans the scope for `INDEX_SKIP_SECONDS`
 server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
 server/core/vectors/index/state.py::request_purge_within::1                            write  # a delete's purge window: an unread state writes a `purge` row instead, which the next audit answers
 server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
@@ -250,6 +253,9 @@ server/knowledge/app/ingest_lane.py::_unfurled::2                               
 server/knowledge/app/ingest_lane.py::_with_pages::1                                    answer  # one entry's unfurl failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_lane.py::_write::1                                         answer  # the write is whole or absent: its first entry answers the error and the rest not_attempted
 server/knowledge/app/ingest_lane.py::_write_planned::1                                 fail_closed  # an unreadable keep-out list writes nothing: the first planned entry answers its error and the rest not_attempted
+server/knowledge/app/ingest_run.py::_delete_unsent::1                                  logged_only_nonanswer  # the ingest worker's delete of the chunk version a run whose job row is gone saved as its own clock stamp: the run ends as a deleted job's and the failure is logged with the job's id
+server/knowledge/app/ingest_run.py::_delete_unsent::2                                  logged_only_nonanswer  # the same run's delete of that version's dataset rows: logged with the job's id, and the run ends the same way
+server/knowledge/app/ingest_run.py::_gone::1                                           logged_only_nonanswer  # the ingest or transcribe worker's one read of its job after a lost lease: unread, the run deletes nothing and ends as a lost lease
 server/knowledge/app/ingest_run.py::_map_published::1                                  logged_only_nonanswer  # the ingest worker's turn-map step for a published transcript: the job ends ready and its document reads its 5-minute sections
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::_transcribe_once::1                                logged_only_nonanswer  # the transcribe worker's job run; the job ends in a state (_after_failure)
@@ -287,6 +293,8 @@ server/knowledge/app/mode_advice.py::run_pass::1                                
 server/knowledge/app/move.py::_forget_tables::1                                        write  # the moved document's tables left behind; a later delete of the source settles them
 server/knowledge/app/move.py::handle_knowledge_move.one::1                             write  # knowledge.move raises the first failure once every source has answered
 server/knowledge/app/org_identity.py::retire_orphaned::1                               logged_only_nonanswer  # the source-retirement worker's retirement of a removed org identity source's evidence; one org's failure is logged and counted, and the other orgs go on
+server/knowledge/app/outbound_screen.py::screen::1                                     fail_closed  # a screen that fails withholds the text as withheld.screen, or content.screen refuses it; no text passes unscreened
+server/knowledge/app/outbound_screen.py::screen::timeout::1                            fail_closed  # a screen past outbound_screen_timeout_ms withholds the text as withheld.screen, or content.screen refuses it
 server/knowledge/app/person_directory.py::member_names::1                              noted_by_caller  # an unanswered users.info: the person preview sets no_display_name on none of the member ids the pass left unnamed, and answers the workspace's chat sources as directory_unreadable
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
@@ -344,7 +352,7 @@ server/knowledge/app/source_governance.py::rule_verdicts::1                     
 server/knowledge/app/source_governance.py::run_once::1                                 logged_only_nonanswer  # the governance worker's pass; one namespace's failure is noted on the pass
 server/knowledge/app/source_governance.py::run_once::2                                 logged_only_nonanswer  # the governance worker's pass; one orphan row's failure is noted on the pass and the row settled at a later one
 server/knowledge/app/source_governance.py::store_deleted_verdicts::1                   logged_only_nonanswer  # the release leg's store-deleted evaluator: unread controls, changes or heads keep the records deferred for the next pass
-server/knowledge/app/source_health.py::_budgets::1                                     noted_by_caller  # returns the error: _synced_rows notes knowledge.source.list_org: rate_unread if a row of the page would have shown its rate
+server/knowledge/app/source_health.py::_budgets::1                                     noted_by_caller  # returns the error: _judged notes knowledge.source.list_org: rate_unread if a row of the page would have shown its rate
 server/knowledge/app/source_health.py::_standing::1                                    noted_by_caller  # returns the error: _live_page notes knowledge.source.list_org: live_unread and serves the live table empty
 server/knowledge/app/source_listing.py::_Selection.flush::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::_Selection.stage::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -461,6 +469,7 @@ server/knowledge/app/vector_index_upgrade.py::run_once::2                       
 server/knowledge/app/vector_ivf_build.py::run_once::1                                  logged_only_nonanswer  # the index worker's ivf builds: one namespace's failure is noted on the pass and counted, and its build stays as it is
 server/knowledge/app/vector_ivf_maintenance.py::_count::1                              telemetry
 server/knowledge/app/vector_ivf_maintenance.py::run_once::1                            logged_only_nonanswer  # the index worker's ivf maintenance: one namespace's failure is noted on the pass and counted, and its clusters stay as they are
+server/knowledge/app/vector_method_move.py::run_once::1                                logged_only_nonanswer  # the index worker's move check: one namespace's failure is noted on the pass and counted, and its move stays as it is
 server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write `refused` with MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
@@ -598,6 +607,7 @@ server/memory/app/curator_requests.py::_unmet::1                                
 server/memory/app/decision.py::_link_causes::1                                         write  # a caused or influenced edge of decision.record: the record stands and edges_written counts the edges written
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
+server/memory/app/decision_backfill.py::maker_leg::1                                   logged_only_nonanswer  # the lineage worker's maker backfill: a failure is noted on the pass and ends the backfill's share, and the next pass goes on from the cursor
 server/memory/app/decision_cascade.py::_fingerprints::1                                logged_only_nonanswer  # the lineage worker's pass: an unread fingerprint sweeps every namespace of the org
 server/memory/app/decision_cascade.py::_namespaces::1                                  logged_only_nonanswer  # the lineage worker's discovery: the namespaces found before stand
 server/memory/app/decision_cascade.py::_review_leg::1                                  logged_only_nonanswer  # the lineage worker's review leg: unread review orgs leave the ring's orgs alone, noted on the pass
@@ -615,6 +625,7 @@ server/memory/app/decision_extract.py::_may::1                                  
 server/memory/app/decision_extract.py::_put_back::1                                    write  # the extract run's edge put-back: the race is reported as refused and the run goes on
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
 server/memory/app/decision_extract.py::_record_edges::1                                write
+server/memory/app/decision_extract.py::_supersede_proposals::1                         write  # the extract run's proposal supersede after a delete: reported as refused; a proposal left pending reads stale
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
 server/memory/app/decision_purge.py::_downgrade_and_announce::1                        write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
 server/memory/app/decision_purge.py::_focus_resting::1                                 write  # queuing the settle of the pages resting on a confirmed purge's keys: the purge stands, and the daily decision-link sweep plans the pages whose live edges name them
@@ -849,6 +860,8 @@ server/memory/app/set_commit.py::count_attribute_tags::1                        
 server/memory/app/set_commit.py::count_write::1                                        telemetry
 server/memory/app/standing.py::as_successor::1                                         write
 server/memory/app/standing.py::behind.one::1                                           write
+server/memory/app/stored_advice.py::_compute_and_store::1                              write
+server/memory/app/stored_advice.py::get::1                                             full_answer_fallback  # a compute under the lease that raised: the stored advice, whole and younger than twice its TTL, serves
 server/memory/app/trajectory_notes.py::distill_events::1                               logged_only_nonanswer
 server/memory/app/trajectory_notes.py::distill_events::2                               logged_only_nonanswer
 server/memory/app/trajectory_notes.py::distill_notes::1                                logged_only_nonanswer

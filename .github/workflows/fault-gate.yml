@@ -73,13 +73,15 @@ jobs:
             timeout: 200
           - profile: clickhouse # 157 minutes
             timeout: 185
+          - profile: content # 87 minutes
+            timeout: 105
     timeout-minutes: ${{ matrix.timeout }}
-    env: &replicated_env
+    env:
       PYTHONDONTWRITEBYTECODE: "1"
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       # The Postgres and content profiles' primary and standby; ClickHouse-only starts none.
       LOOM_PG_IMAGE: postgres:16
-    steps: &replicated_steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -112,24 +114,6 @@ jobs:
           name: fault-gate-${{ matrix.profile }}
           path: ${{ runner.temp }}/fault-gate
           if-no-files-found: ignore
-
-  # The content profile's self-check alone, on a pull request: until a content case or the
-  # content workload lands (cases.py), its timeline has nothing else to judge, so a nightly
-  # or dispatched run skips it. The change that registers the first case moves it into the
-  # matrix above.
-  content:
-    name: the fault timeline on content
-    if: github.event_name == 'pull_request'
-    needs: clickhouse
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - profile: content # 79 minutes
-            timeout: 105
-    timeout-minutes: ${{ matrix.timeout }}
-    env: *replicated_env
-    steps: *replicated_steps
 
   lite:
     name: the fault timeline on Loom Lite

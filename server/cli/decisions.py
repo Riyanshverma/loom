@@ -68,6 +68,11 @@ _ACTIONS: dict[Action, tuple[str, str]] = {
     ),
     "rejected": ("not revised, marked wrong", "would not revise, marked wrong"),
     "reviewer_corrected": ("unchanged, corrected in review", "unchanged, corrected in review"),
+    "restated": ("added as a source of", "would add as a source of"),
+    "version": ("recorded a new version of", "would record a new version of"),
+    "history": ("recorded an earlier version of", "would record an earlier version of"),
+    "proposal": ("proposed a change to", "would propose a change to"),
+    "deferred": ("left for the next run", "would leave for the next run"),
 }
 
 
@@ -335,6 +340,9 @@ def print_report(report: ExtractReport) -> None:
         print(f"- {retire} {key}: the source no longer states it")
     for pair in report.replaced:
         print(f"- {retire} {pair}: no longer stated, recorded under the new key")
+    dropped = "would drop" if report.dry_run else "dropped"
+    for key in report.retired_sources:
+        print(f"- {dropped} this source of {key}: it no longer states it; other sources still do")
     tag = "would tag" if report.dry_run else "tagged"
     for key in report.linked:
         print(f"- {tag} {key} with the repository")

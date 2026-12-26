@@ -55,6 +55,9 @@ assistant_feedback_submit = Operation(
     row_scoped=True,
     # A viewer stores a label row.
     writes=True,
+    # No stored answer: the asker and audience paths admit the caller on no namespace, so
+    # a repeat runs and is decided again, where a stored answer would be served unchecked.
+    replays=False,
 )
 
 assistant_feedback_list = Operation(

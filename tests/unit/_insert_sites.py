@@ -19,6 +19,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 
 from server.core.governance_fields import TABLE_KEYS
+from server.core.vectors.index.classes import CLASS_INDEXES
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -107,6 +108,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
     ("server/core/sealed_keys.py", "insert"): (
         frozenset({"loom.entity_hash_key", "loom.knowledge_hold_key"}),
         "a sealed key's one row, in the key's own table",
+    ),
+    ("server/core/vectors/index/class_index.py", "write_rows"): (
+        frozenset(index.index_table for index in CLASS_INDEXES.values()),
+        "a class's index rows, copied from a batch of one of its base tables",
     ),
     ("server/identity/app/policy_witness.py", "_write"): (
         frozenset({"loom.agent_events", "loom.memory_exposures"}),

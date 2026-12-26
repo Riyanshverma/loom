@@ -27,6 +27,7 @@ from server.core.ch_writes import async_insert_settings, committed_insert_settin
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import sha256_value
 from server.core.repo_base import query_all_sliced
+from server.core.vectors.index import class_index
 from server.embedding.documents import fit_inputs
 from server.identity.app.namespace_ontology import relation_map_or_identity
 from server.identity.domain.ontology_notes import named_set
@@ -1819,8 +1820,8 @@ def retirement_victims(
     memory retires when it carried a CLOSED value (subject, relation,
     old_object) and did not also carry the surviving value, was not written by
     this batch (`new_keys`), is not pinned and is not judged alone (`memories` carry
-    `memory_type`): the key of a definition, requirement, hypothesis or experiment is its
-    identity. `superseded_by` is the memory
+    `memory_type`): the key of a definition, requirement, hypothesis, experiment or proven
+    query is its identity. `superseded_by` is the memory
     that carried the new object, when one is known, else empty. A closed value and the
     value closing it may be stored under two forms of one verb (an alias's, written
     before the alias was registered): the values compare by `same_verb` of their
@@ -2103,6 +2104,7 @@ async def write_entity_vectors(
         }
         for ent, memory_key in entity_pairs
     ]
+    await class_index.write_rows("entity_vectors", rows, ch=ch)
     # Committed, not batched: a mis-sized vector fails the shared part of a
     # batched flush, and with it every other insert in that flush.
     await ch.insert(

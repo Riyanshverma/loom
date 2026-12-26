@@ -8,7 +8,7 @@ import contextlib
 import functools
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -22,6 +22,7 @@ from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
+from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
@@ -156,6 +157,23 @@ def _reinstate_row(
     )
 
 
+async def _refuse_swept(
+    batch: Sequence[_Planned], policy: Mapping[tuple[str, str], int], *, spent: int
+) -> None:
+    """Check again the rows a rollback writes over a head a blacklist sweep deleted: the
+    sweep's pattern can be newer than the check before the first write, or than the patterns
+    this process holds. `spent` is the request's regex work before the first check, which
+    charged these rows already."""
+    from server.memory.app import blacklist_guard
+
+    if swept := [p.row for p in batch if is_sweep_tombstone(p.head)]:
+        blacklist_guard.read_again()
+        blacklist_guard.rewind_regex_work(spent)
+        refused = blacklist_guard.Blacklisted()
+        await blacklist_guard.enforce_rows(swept, policy=policy, refused=refused)
+        refused.refuse()
+
+
 async def _refuse_before_writes(
     org: str,
     namespace: str,
@@ -206,12 +224,15 @@ async def apply_rollback(
     worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
     stub: its excerpt would carry the value into search. Counts in `applied` what landed,
     batch by batch: a key erased since the plan is not reinstated, one deleted since is not
-    removed again, and one protected since stays (`protection_gate.rejudged`)."""
+    removed again but is reinstated, unless the deletion refuses the text, and one protected
+    since stays (`protection_gate.rejudged`)."""
     from server.embedding import get_embedder
+    from server.memory.app import blacklist_guard
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
     from server.memory.domain.trust import attests
 
+    spent = blacklist_guard.regex_work_spent()
     policy = await _refuse_before_writes(org, namespace, plan, applied_at=applied_at, ch=ch)
     embedder = get_embedder()
     # Empty: the insert gives it the width its coded column takes.
@@ -272,11 +293,8 @@ async def apply_rollback(
         served in place of a protected memory its key holds under the other name (`apart`)."""
         leaves = await protection_gate.skipper(org, namespace, "text", ch=ch)
         batch: list[_Planned] = []
-        found = [
-            (h, head)
-            for h, head in await _reinstated(org, namespace, part, ch=ch)
-            if head is not None  # erased since the plan: a rollback never brings it back
-        ]
+        # Without the keys erased since the plan: a rollback never brings one back.
+        found = await _reinstated_in_plan_order(org, namespace, part, ch=ch)
         reinstated = [
             (h, head)
             for h, head in found
@@ -308,6 +326,7 @@ async def apply_rollback(
             )
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
+        await _refuse_swept(batch, policy, spent=spent)
         await _write(batch, ch=ch, landed=applied.add_reinstated, policy=policy)
         applied.reinstate_protected += len(found) - len(reinstated)
 
@@ -481,10 +500,10 @@ async def _reinstated(
 async def _reinstated_in_plan_order(
     org: str, namespace: str, actions: list[svc.RollbackAction], *, ch: Any
 ) -> list[tuple[store.MemoryRow, store.MemoryRow]]:
-    """`_reinstated` for an answer that lists rows: the historical rows whose key has a
-    head now, each with that head, in the order of `actions`. The version read answers
-    in its own order. A key erased since the plan has no head, and the apply leaves it
-    too."""
+    """`_reinstated` as the checks and the apply read it: the historical rows whose key has
+    a head now, each with that head, in the order of `actions`, which a refusal lists its
+    rows in. The version read answers in its own order. A key erased since the plan has no
+    head."""
     place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(actions)}
     found = [
         (h, head)

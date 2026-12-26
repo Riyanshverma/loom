@@ -34,6 +34,13 @@
       "boolean"
      ]
     },
+    "citation_retry": {
+     "default": true,
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "effort": {
      "default": "",
      "enum": [
@@ -176,6 +183,13 @@
       "string"
      ]
     },
+    "require_quotes": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "turn_key": {
      "default": null,
      "maxLength": 128,
@@ -312,7 +326,8 @@
       "too_many_points",
       "too_many_series",
       "too_many_charts",
-      "rows_cut"
+      "rows_cut",
+      "screened"
      ],
      "required": true,
      "type": [
@@ -718,6 +733,12 @@
      "type": []
     },
     "citations[].parameter_digest": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].quote": {
      "required": false,
      "type": [
       "string"
@@ -1728,6 +1749,17 @@
      ]
     },
     "run_id": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "screen_withheld": {
+     "enum": [
+      "",
+      "block",
+      "unavailable"
+     ],
      "required": false,
      "type": [
       "string"
@@ -37659,7 +37691,8 @@
       "too_many_points",
       "too_many_series",
       "too_many_charts",
-      "rows_cut"
+      "rows_cut",
+      "screened"
      ],
      "required": true,
      "type": [
@@ -38076,6 +38109,12 @@
      "type": []
     },
     "citations[].parameter_digest": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].quote": {
      "required": false,
      "type": [
       "string"
@@ -39216,6 +39255,17 @@
      "type": [
       "string"
      ]
+    },
+    "screen_withheld": {
+     "enum": [
+      "",
+      "block",
+      "unavailable"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
     }
    },
    "event:loom.step": {
@@ -39347,6 +39397,38 @@
      ]
     }
    },
+   "event:loom.text_retry": {
+    "$": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "choices": {
+     "maxItems": 0,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "choices[]": {
+     "required": true,
+     "type": []
+    },
+    "id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "object": {
+     "const": "loom.text_retry",
+     "required": true,
+     "type": [
+      "string"
+     ]
+    }
+   },
    "event:mirrored": {
     "$": {
      "required": true,
@@ -39403,6 +39485,13 @@
       "boolean"
      ]
     },
+    "loom.citation_retry": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "loom.effort": {
      "default": "",
      "enum": [
@@ -39449,6 +39538,13 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "loom.require_quotes": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "loom.turn_key": {
@@ -39680,7 +39776,8 @@
       "too_many_points",
       "too_many_series",
       "too_many_charts",
-      "rows_cut"
+      "rows_cut",
+      "screened"
      ],
      "required": true,
      "type": [
@@ -40131,6 +40228,12 @@
      "type": []
     },
     "citations[].parameter_digest": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].quote": {
      "required": false,
      "type": [
       "string"
@@ -41158,6 +41261,17 @@
     "object": {
      "const": "chat.completion",
      "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "screen_withheld": {
+     "enum": [
+      "",
+      "block",
+      "unavailable"
+     ],
+     "required": false,
      "type": [
       "string"
      ]

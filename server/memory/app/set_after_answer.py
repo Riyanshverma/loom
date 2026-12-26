@@ -109,7 +109,7 @@ def answers_before_verdict(w: _SetWrite) -> bool:
     input = w.input
     return not (
         pg.enabled()
-        or w.head is not None
+        or (w.head is not None and w.head.tombstoned_at is None)
         or w.stored_apart
         or input.relations
         or input.pinned
@@ -473,7 +473,7 @@ async def _write_search_document(
             written = await memory_repo.insert_embedding_rows([document], ch=ch) or written
         head = await _document_head(w, ch)
         if head is None:
-            await memory_repo.retire_copies_under_unembedded_heads(written, ch=ch)
+            await memory_repo.retire_copies_under_unembedded_heads(written, ch=ch, sequential=True)
             return None, False, False
         if head["version"] == document["version"]:
             break

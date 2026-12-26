@@ -178,6 +178,31 @@ async def test_a_cut_of_a_listing_parks_its_dropped_hits_beside_the_cursor(
     assert (blob["kept"], blob["kept_chars"]) == (1, 900)
 
 
+async def test_a_cut_of_a_listing_names_its_page_with_the_first_calls_expand(
+    blobs: list[dict[str, Any]],
+) -> None:
+    """Fails when the page a reply budget parks from a listing's dropped hits is named
+    without the `expand` the listing's first call sent (`_listing_next`): that page expands
+    the documents it lists past the cursor under the stored `expand`, and its own reply
+    budget builds the fetch of a hit's shed linked items from the call's arguments."""
+    expand = {"links": {"relations": ["fixes"], "authority": "all"}}
+    answer = _listing_answer()
+    answer._recent = _note()._replace(args={**_note().args, "expand": expand})
+    call = _call(reply_chars=900, expand=expand)
+    with parked.ref_book(), bind_budget(ReplyBudget(900, "call")):
+        parked.note("knowledge", "r2", parked.chunk_ref(NS, "doc://b", 0, 4, 6, None))
+        park = parked.parker("search.query")(answer, _auth(), call)
+        next_call = await park([{"ref": "r2"}], 1)
+    assert next_call is not None and next_call.op == "search.query"
+    [row] = blobs
+    assert row["blob"]["v"] == parked.PAGE_VERSION_RECENT
+    assert next_call.arguments["expand"] == expand
+    handle = next_call.arguments["page"]
+    assert search_pages.parse_handle(handle) == (search_pages.page_blob_key(row["content"]), 0)
+    # The call it names is one any build validates.
+    SearchInput.model_validate(next_call.arguments)
+
+
 async def test_a_cut_of_a_listing_that_cannot_be_stored_keeps_the_listing_page(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

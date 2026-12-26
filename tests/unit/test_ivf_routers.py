@@ -134,12 +134,14 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace set to another method keeps its `generation` row: its reads route by
-    no cluster, so its writers load and assign none."""
+    no cluster, so its writers load and assign none, but while a move from `ivf` to it
+    is still checked; a move to `ivf` routes by none until its check passed."""
     values = {(NS, methods.GENERATION_SLOT): "2:a1"}
+    moves: dict[tuple[str, str], vi.Move] = {}
     loads: list[str] = []
 
     async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
-        return index_state.SlotValues(values)
+        return index_state.SlotValues(values, moves=moves)
 
     async def load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids:
         loads.append(value)
@@ -155,9 +157,20 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
         assert await ivf_routers.centroids(ORG, NS, MODEL) is None
     assert loads == []
 
-    values[(NS, vi.METHOD)] = vi.IVF
+    # A move to `ivf` whose check has not passed: what it moves from serves.
+    values[(NS, vi.METHOD)], values[(NS, vi.BUILD)] = vi.IVF, vi.QUEUED
+    moves[(NS, vi.BUILD)] = vi.Move(vi.IVF, vi.HNSW)
+    assert await ivf_routers.centroids(ORG, NS, MODEL) is None and loads == []
+
+    moves.clear()
     assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
     assert loads == ["2:a1"]
+
+    # A move from `ivf` whose check has not passed keeps its reads and writers routed.
+    ivf_routers.reset_cache()
+    values[(NS, vi.METHOD)] = "exact"
+    moves[(NS, vi.BUILD)] = vi.Move("exact", vi.IVF)
+    assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
     ivf_routers.reset_cache()
 
 
@@ -196,8 +209,8 @@ async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
 async def test_a_generation_the_row_moved_on_from_keeps_the_namespace_band(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a caller whose cached state names generation 2 loads it after the row
-    moved on to 3 with band 0: its writes would file clustered rows in the shared buckets
+    """Fails when a caller whose cached state names generation 2 loads it, after the row
+    moved on to 3, with band 0: its writes would file clustered rows in the shared buckets
     instead of the namespace's band partitions, and nothing moves them back."""
     rows = {
         methods.GENERATION_SLOT: {"value": "3:b2", "detail": {"band": 72, "probes": 96}},

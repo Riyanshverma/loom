@@ -246,8 +246,8 @@ async def _rmw_procedure(
     beside the text `mutate` read from that row. The write declares that class where
     a request may (`_write_back_class`), so the version it writes is read by it too.
     A write that loses every attempt raises the retryable 503 `ADMISSION_CONTENDED`.
-    Under the Postgres memory authority a write that gives up before its commit raises
-    the same, at once; a contention raised after the commit is raised as it came.
+    A write that gives up before its commit raises the same, at once; a contention raised
+    after the commit is raised as it came.
     The write goes to the row the read found, under the agent, user and session that
     hold it: the read reaches the same user's row under another agent or session, and
     the precondition is checked where the write lands.

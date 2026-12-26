@@ -8,8 +8,8 @@ their defaults (which a server a release behind ignores), a method outside the c
 set sent to the server, a `--json` that prints two documents or words the answer, a
 status that prints a class with no scope, drops a class default, a scope's warning or
 the org's budget line, a progress or cluster count printed where the answer holds none,
-an older server's status read as a namespace with no vectors, and a dry run that drops
-a figure or a warning's setting.
+a phase printed for a scope no build waits for, an older server's status read as a
+namespace with no vectors, and a dry run that drops a figure or a warning's setting.
 """
 
 from __future__ import annotations
@@ -473,6 +473,27 @@ def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
     ] == ("    A sentence on this scope.")
     assert "    2,939,445 rows; 1,790,210 indexed" in lines
     assert not any(line.startswith("Organization budget use") for line in lines)
+
+
+def test_a_scope_that_follows_an_unbuilt_default_names_no_phase(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No build begins for it, so `queued` would promise one: the server's sentence
+    below the line says what serves."""
+    unbuilt = _scope(
+        configured="hnsw",
+        serving="brute_force",
+        phase="queued",
+        reason="default_not_built",
+        detail="No build begins for a scope that follows the class default.",
+    )
+    status = _status()
+    status["classes"][1]["scopes"] = [unbuilt]
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index("  whole namespace: configured hnsw; serving brute_force")
+    assert lines[at + 1] == "    No build begins for a scope that follows the class default."
 
 
 def test_a_namespace_with_no_vectors_says_so(

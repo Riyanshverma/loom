@@ -10,6 +10,9 @@ object of its text, as a restore can store one, reads as the text's object.
 
 A refusal record and a refusal check read both the served value and the column's object:
 a build that reads the column alone records and checks by the column.
+
+Under Postgres a read serves the stored text whatever the column beside it holds, so a row
+hashes as its text there; a refusal record and check read the ClickHouse readings too.
 """
 
 from __future__ import annotations
@@ -20,10 +23,12 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.errors import ValidationError
 from server.core.hashing import served_row_value, sha256_value
+from server.memory.domain import refusals as refusal_patterns
 from server.memory.domain.proposal_review import served_sha256
-from server.memory.store import refusals, shared, sql
+from server.memory.store import pg_memory, refusals, shared, sql
 from server.memory.store.rows import _hydrate, build_memory_version_row
 from server.memory.store.sql import SERVED_VALUE
 from tests.unit.test_memory_refusals import _Policy
@@ -390,3 +395,103 @@ def test_the_python_reading_serves_what_the_statement_serves() -> None:
         head = _hydrate(heads[key])
         assert _canonical(head.value) == served, key
         assert _canonical(served_row_value(build_memory_version_row(head))) == served, key
+
+
+# -- under the Postgres authority ------------------------------------------------------
+
+
+@pytest.fixture
+def postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+
+# (the stored text, the column a snapshot made on ClickHouse carries beside it)
+RESTORED: dict[str, tuple[str, str]] = {
+    **{shape: (text, column) for shape, (text, _served, column) in SHAPES.items()},
+    "a dotted key": ('{"a.b": "x"}', '{"a":{"b":"x"}}'),
+    # A ClickHouse read serves a third object: the column's number, the text's string.
+    "a date and a whole float": (
+        '{"day": "2024-1-1", "score": 1.0}',
+        '{"day":"2024-01-01","score":1}',
+    ),
+    "an integer past 64 bits": (
+        '{"n": 12345678901234567890123}',
+        '{"n":"12345678901234567890123"}',
+    ),
+    "only a null member": ('{"note": null}', "{}"),
+    "a string beside an object": ('"a claim"', '{"text":"a claim","reasoning":"why"}'),
+    "unparsed text beside an object": ("{not json", '{"a":1}'),
+}
+
+
+def _stored_head(text: str, column: str) -> dict[str, Any]:
+    """The head Postgres holds of a row restored with `text` and `column`, decoded as the
+    commit decodes it."""
+    row = build_memory_version_row(_head(text, text, column))
+    return pg_memory.decode_row(pg_memory.sparse_row(pg_memory.encode_row(row)))
+
+
+@pytest.mark.parametrize("shape", RESTORED)
+def test_under_postgres_a_restored_row_hashes_as_the_text_it_serves(
+    postgres: None, shape: str
+) -> None:
+    """Fails when a stored head is hashed from the column beside its text: a handler hashes
+    the value the head serves, its text, and the commit hashes the stored head, so the two
+    disagree about whether a write changes the text."""
+    text, column = RESTORED[shape]
+    head = _stored_head(text, column)
+    assert head["value_json"] == column
+    assert _canonical(served_row_value(head)) == _canonical(_parsed(text))
+    assert served_sha256(head) == served_sha256(_hydrate(head)) == sha256_value(_parsed(text))
+    # A version carried over the head, and a write of the same text, keep the hash.
+    carried = build_memory_version_row(_hydrate(head), pinned=1)
+    assert served_sha256(carried) == served_sha256(head)
+
+
+@pytest.mark.parametrize("shape", RESTORED)
+def test_under_postgres_a_deletion_records_every_reading_of_a_restored_row(
+    postgres: None, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """The record of a deleted row holds the digest of the text it served and of each
+    reading a deletion under ClickHouse records. `1` and `1.0` are two readings: they are
+    equal in Python and hash differently."""
+    monkeypatch.setattr(refusals, "_writer", lambda: "process:test")
+    text, column = RESTORED[shape]
+    row = {**_SCOPE, "value": text, "value_json": column}
+    recorded = {r["digest"] for r in refusals._policy([row])}
+    assert sha256_value(_parsed(text)) in recorded
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert {r["digest"] for r in refusals._policy([row])} <= recorded
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_under_postgres_a_vector_of_either_hash_is_of_the_head(postgres: None, shape: str) -> None:
+    """Fails when a head is taken to hold its text alone: a head whose stored hash is the
+    one a verification under ClickHouse gave it carries that hash on its vector, which the
+    insert would then refuse."""
+    text, served, column = SHAPES[shape]
+    head = _stored_head(text, column)
+    assert refusals.holds(head, sha256_value(_parsed(text)))
+    assert refusals.holds(head, sha256_value(_parsed(served)))
+    assert not refusals.holds(head, sha256_value({"other": 1}))
+
+
+async def test_under_postgres_each_reading_of_a_retired_vectors_head_has_its_own_budget(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one work budget covers every reading of the head a retired vector is of: a
+    large restored object, which the restore checked by each reading apart, would be too
+    large for the check of its vector's tombstone."""
+    written = {"items": list(range(6)), "note": None}
+    row = {**_SCOPE, "value": json.dumps(written), "value_json": json.dumps({"items": [*range(6)]})}
+    monkeypatch.setattr(refusal_patterns, "_WORK_LIMIT", 15)
+    readings = refusals._readings(row)
+    assert len(readings) == 2
+    with pytest.raises(ValidationError, match="too large"):
+        refusal_patterns.inspect(readings)
+    tombstone = {**_SCOPE, "version": 8, "tombstoned_at": datetime(2030, 1, 1)}
+    store = _Policy({"other": 1})
+    kept = await refusals._embedding_retirements(
+        store, [tombstone], [row], lambda _: None, None, conn=store
+    )
+    assert kept == [tombstone]

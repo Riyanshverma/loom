@@ -363,6 +363,23 @@ async def _digest(ch: _LocalCH, user: str) -> tuple[str, int]:
     )
 
 
+async def _profile_reads(monkeypatch: pytest.MonkeyPatch, *setup: str) -> str:
+    """The status `profile.structured` answers for `u1` over `setup`."""
+    from server.memory.api.models_profile import ProfileStructuredInput
+    from server.memory.app import profile_schema as app
+    from server.memory.store import profile_sources as src
+
+    async def schema(org: str, namespace: str) -> dict[str, Any]:
+        return {"schema_json": json.dumps(_schema(tz=_TZ)), "schema_sha256": _SHA}
+
+    monkeypatch.setattr(app.repo, "get", schema)
+    monkeypatch.setattr(src, "_default_client", lambda: _LocalCH(*setup))
+    out = await app.handle_profile_structured(
+        ProfileStructuredInput(org="o", namespace="n", agent="a", user_id="u1")
+    )
+    return out.status
+
+
 async def _profiles_for(setup: list[str], users: list[str], **cols: str) -> list[str]:
     """Each of `users`' profile, built from `setup` and current."""
     from server.memory.store.profile_sources import profile_tags
@@ -378,6 +395,32 @@ async def _built(*facts: str, user: str = "u1", **cols: str) -> list[str]:
     """The setup with `user`'s profile built from `facts`, current."""
     setup = [ddl("memory"), *facts]
     return [*setup, *await _profiles_for(setup, [user], **cols)]
+
+
+@_needs_ch
+@pytest.mark.asyncio
+async def test_a_labelled_fact_its_reader_may_read_leaves_the_profile_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read counts the labelled rows its caller may read, which the worker
+    never builds from: the profile then reads stale after every build, and pending for a
+    user with no other fact. An edit of a plain fact still puts it behind."""
+    from server.core import label_scope, naming
+
+    shadow = naming.shadow_of("n")
+    labelled = _fact(_B, "u1", "home", "b", label_set_id="5").replace(
+        "('o', 'n'", f"('o', '{shadow}'"
+    )
+
+    async def may_read(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (5,)})
+
+    built = await _built(_fact(_A, "u1", "tz", "a"), labelled)
+    monkeypatch.setattr(label_scope, "_loader", may_read)
+    assert await _profile_reads(monkeypatch, *built) == "ready"
+    edited = _fact(_A, "u1", "tz", "c", version=2)
+    assert await _profile_reads(monkeypatch, *built, edited) == "stale"
+    assert await _profile_reads(monkeypatch, ddl("memory"), labelled) == "ready"
 
 
 @_needs_ch

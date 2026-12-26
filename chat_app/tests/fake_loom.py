@@ -19,14 +19,15 @@ The stream's `loom.citations` event echoes what the answer read, as Loom does: t
 namespace and the namespaces the request's `loom` object named, and the audience it sent,
 lower-cased, and `history_used` reporting every history message the request sent as read,
 with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
-replacing the fixture's coverage. `/v1/identity.members_in` answers whether every person
-is in `members[group]`, with `members_answer`, when set, sent as the answer instead and
-`members_error` refusing instead. `/v1/stewardship.get` answers `stewards[target_kind]`,
-or not found, after `stewardship_delay_s`, with `stewardship_error` refusing instead,
-recording each body and its headers in `stewardship_asked`. `/v1/knowledge.catalog`
-answers `catalogs[person]`, by the person the request acts for ('' for the app itself), or
-no source, with the sources of the namespaces the request names, and `catalog_error`
-refusing instead, recording each body and its headers in `catalog_asked`.
+replacing the fixture's coverage; `loom.done` takes the fields of `done` besides its
+own. `/v1/identity.members_in` answers whether every person is in `members[group]`, with
+`members_answer`, when set, sent as the answer instead and `members_error` refusing
+instead. `/v1/stewardship.get` answers `stewards[target_kind]`, or not found, after
+`stewardship_delay_s`, with `stewardship_error` refusing instead, recording each body and
+its headers in `stewardship_asked`. `/v1/knowledge.catalog` answers `catalogs[person]`, by
+the person the request acts for ('' for the app itself), or no source, with the sources of
+the namespaces the request names, and `catalog_error` refusing instead, recording each
+body and its headers in `catalog_asked`.
 
 `charts` are sent as `loom.chart` events before the citations event, and `completion`
 replaces fields of the stream's completion (`ABSENT` drops one).
@@ -128,6 +129,7 @@ class FakeLoom:
         self.options: list[dict[str, Any]] = []  # the body's `loom` object of each request
         self.echo: dict[str, Any] = {}  # fields replacing the citations event's echo
         self.coverage: dict[str, Any] | None = None  # replaces the fixture's coverage
+        self.done: dict[str, Any] = {}  # fields added to the loom.done event
         self.members: dict[str, set[str]] = {}  # `group:<id>` -> its members' emails
         self.members_answer: dict[str, Any] | None = None  # sent instead of the computed one
         self.members_error: tuple[int, dict[str, Any]] | None = None
@@ -393,6 +395,7 @@ class FakeLoom:
                 if event.get("object") == "loom.done":
                     done = event["completion"] | {"request_id": request_id} | self.completion
                     event["completion"] = {k: v for k, v in done.items() if v is not ABSENT}
+                    event |= self.done
                 if answer is not None:
                     for choice in event.get("choices") or []:
                         if (choice.get("delta") or {}).get("content"):

@@ -92,20 +92,6 @@ def slo_class(name: str, *, writes: bool, admin: bool) -> str:
     return "write" if writes else "read"
 
 
-def _coded_statuses() -> dict[str, int]:
-    """Every LoomServerError code and its HTTP status. Walked on each failure,
-    not cached: a subclass imported later must not read as the server's."""
-    from server.core.errors import LoomServerError
-
-    out: dict[str, int] = {}
-    stack: list[type[LoomServerError]] = [LoomServerError]
-    while stack:
-        cls = stack.pop()
-        out[cls.code] = int(cls.status_code)
-        stack.extend(cls.__subclasses__())
-    return out
-
-
 def row_status(
     success: bool, error_code: str, error: BaseException | str | None, *, server_fault: bool
 ) -> str:
@@ -136,7 +122,9 @@ def status_class(success: bool, error_code: str, error: BaseException | str | No
         cause = cause.__cause__ or (None if cause.__suppress_context__ else cause.__context__)
     status = getattr(error, "status_code", None) if isinstance(error, BaseException) else None
     if not isinstance(status, int):
-        status = _coded_statuses().get(error_code)
+        from server.core.errors import coded_statuses
+
+        status = coded_statuses().get(error_code)
     if status is None and (error_code in CLIENT_CODES or error_code.startswith("HTTP_4")):
         status = 400
     return "client" if status is not None and 400 <= status < 500 else "server"

@@ -62,7 +62,8 @@ OTHER = Principal("ben")
 
 
 def _assign(base: str, administrator: str, org: str, profile: Profile, **access: Any) -> None:
-    if access.get("access") == "mirrored":
+    mirrored = access.get("access") == "mirrored"
+    if mirrored:
         require_mirrored_sources(base, administrator)
     made = _post(
         base,
@@ -78,7 +79,8 @@ def _assign(base: str, administrator: str, org: str, profile: Profile, **access:
             "generation": 1,
             "profile_digest": profile.digest,
             "selection": "listed",
-            "changed_since": True,
+            # A mirrored source lists every document on each pass, to read each list again.
+            "changed_since": not mirrored,
             "items": [{"id": REPOSITORY}],
             **access,
         },
@@ -478,6 +480,11 @@ async def test_the_links_and_facets_a_row_declares_reach_its_copy_under_the_prof
             {**at, "name": NAME, "profile": {"facets": [_PRIORITY]}},
         )
         assert stated.status_code == 200, stated.text[:300]
+        # A link is served to a reader of the item it names; one that names nothing is not.
+        for target in (_LINKED, _UNKNOWN):
+            page = {**at, "source_uri": target, "content": "Prime the pump.", "labels": []}
+            held = _post(base, administrator, "knowledge.upsert", page)
+            assert held.status_code == 200, held.text[:300]
         loom = _service(base, mint_test_token, org, tmp_path)
         reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
 

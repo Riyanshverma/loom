@@ -43,6 +43,7 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc
 from server.core.vectors.index.domain import (
     BUILD,
+    DROPPED_AT,
     FILL_STARTED_AT,
     GRAPH,
     GRAPH_BYTES,
@@ -193,13 +194,17 @@ _BY_UPGRADE = (
     f"AND b.detail ->> '{SOURCE}' = '{UPGRADE}', false)"
 )
 # The value of every slot of the org's namespaces, the reason, model and total its detail
-# holds, whether it serves a graph beside a build and whether the upgrade wrote it: what
-# the cached state holds. A `failed` build row of the release before this one, which
-# gave the reason `cache_too_small`, reads as held (`domain.slot_value`).
+# holds, whether it serves a graph beside a build, whether the upgrade wrote it, and the
+# method a move moves to, the one serving meanwhile and whether its partitions were
+# dropped (`domain.row_move`, `domain.move_dropped`): what the cached state holds. A
+# `failed` build row of the release before this one, which gave the reason
+# `cache_too_small`, reads as held (`domain.slot_value`).
 STATE = (
     "SELECT namespace, slot, value, detail ->> 'reason' AS reason, "
     "detail ->> 'model' AS model, (detail ->> 'total')::bigint AS total, "
-    f"{_KEEPS_OLD_GRAPH} AS keeps_old_graph, {_BY_UPGRADE} AS by_upgrade "
+    f"{_KEEPS_OLD_GRAPH} AS keeps_old_graph, {_BY_UPGRADE} AS by_upgrade, "
+    f"detail ->> 'method' AS target, detail ->> '{SERVING}' AS serving, "
+    f"detail ? '{DROPPED_AT}' AS dropped "
     "FROM loom.chunk_vector_state b WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
@@ -237,9 +242,10 @@ _RECORDED = (
     f"AND ({_FACTS} ->> '{GRAPH_BYTES}') ~ '^[0-9]+$' "
     f"THEN ({_FACTS} ->> '{GRAPH_BYTES}')::numeric ELSE 0 END"
 )
-# The graph bytes of every build row that is ready, or has been and is catching up, or
-# serves a graph beside a build, of a namespace whose method is `hnsw`, summed over the
-# deployment, the org $1 and its namespace $2.
+# The graph bytes of every build row that is ready, or has been and is catching up, of a
+# namespace whose method is `hnsw`, and of every build row that serves a graph beside a
+# build or a move to another method, summed over the deployment, the org $1 and its
+# namespace $2.
 GRAPH_BYTES_HELD = (
     f"SELECT COALESCE(SUM({_RECORDED}), 0) AS deployment, "
     f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1), 0) AS org_bytes, "
@@ -247,8 +253,9 @@ GRAPH_BYTES_HELD = (
     "AS namespace_bytes FROM loom.chunk_vector_state b "
     f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}' "
     f"OR {_KEEPS_OLD_GRAPH}) "
-    "AND EXISTS (SELECT 1 FROM loom.chunk_vector_state m WHERE m.org = b.org "
-    f"AND m.namespace = b.namespace AND m.slot = '{METHOD}' AND m.value = '{HNSW}')"
+    f"AND ({_KEEPS_OLD_GRAPH} OR EXISTS (SELECT 1 FROM loom.chunk_vector_state m "
+    "WHERE m.org = b.org AND m.namespace = b.namespace "
+    f"AND m.slot = '{METHOD}' AND m.value = '{HNSW}'))"
 )
 # A namespace's `build` row alone: a `method` or a `reset` row written meanwhile stays.
 DELETE_BUILD = (
@@ -324,9 +331,9 @@ def _raw(records: Sequence[Any]) -> tuple[list[dict[str, Any]], int]:
 
 async def read_state(org: str) -> list[dict[str, Any]]:
     """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`,
-    the `reason`, `model` and `total` of its detail, and the `keeps_old_graph` and
-    `by_upgrade` flags): what a write and a search plan read of an org, with no other
-    detail."""
+    the `reason`, `model` and `total` of its detail, whether it keeps a graph serving,
+    the `by_upgrade` flag, and a move's `target` and `serving`): what a write and a
+    search plan read of an org, with no other detail."""
     if pg.unstorable(org):
         return []
     return [dict(r) for r in await pg.fetch(STATE, org)]

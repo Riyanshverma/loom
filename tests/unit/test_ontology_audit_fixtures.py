@@ -12,10 +12,12 @@ from typing import Any
 
 from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
 from server.identity.api.models_ontology_confirm import NamespaceConfirmOntologyInput
+from server.identity.api.models_ontology_files import NamespaceApplyOntologyInput
 from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
 from server.identity.app.namespace_ontology import register_audit_subject
 from server.identity.app.namespace_ontology_confirm import confirm_audit_subject
 from server.identity.app.ontology_inherited import set_inherited_audit_subject
+from server.identity.app.ontology_plan_apply import apply_audit_subject, term_audit_subject
 from server.insights.store.audit import ONTOLOGY_EVENTS
 
 # The keys a build before them did not write.
@@ -92,6 +94,25 @@ def test_confirm_rows_carry_the_writers_keys() -> None:
     written = confirm_audit_subject(inp, {})
     rows = [r for r in ROWS if r["event_type"] == "namespace.confirm_ontology"]
     assert rows and all(set(r["subject"]) == set(written) for r in rows)
+
+
+def test_apply_rows_carry_the_writers_keys() -> None:
+    """A written term's row and the apply's summary row, which names no term."""
+    inp = NamespaceApplyOntologyInput(org="acme", namespace="billing", document="")
+    term = term_audit_subject(
+        inp,
+        kind="entity_type",
+        name="x",
+        action="add",
+        before="",
+        after="accepted",
+    )
+    summary = apply_audit_subject(inp, {"applied": {"written": 0}, "rows": [], "totals": {}})
+    rows = [r for r in ROWS if r["event_type"] == "namespace.apply_ontology"]
+    assert {r["subject"]["kind"] == "-" for r in rows} == {True, False}
+    for row in rows:
+        written = summary if row["subject"]["kind"] == "-" else term
+        assert set(row["subject"]) == set(written), row["case"]
 
 
 def test_every_term_event_has_a_fixture_row() -> None:

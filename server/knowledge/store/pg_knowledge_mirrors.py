@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import namespace_creation, pg
 from server.core.errors import ValidationError
 
 TABLE = "loom.knowledge_mirrors"
@@ -53,22 +53,26 @@ async def any_live() -> bool:
 
 
 async def write(org: str, mirrors: Mapping[str, str], *, deleted: bool) -> None:
-    """Each mirror ({mirror: namespace}) live, or `deleted`."""
+    """Each mirror ({mirror: namespace}) live, or `deleted`. A live mirror is a namespace of
+    its own, which the creation hooks (`namespace_creation`) see in the same transaction."""
     if pg.unstorable([org, dict(mirrors)]):
         raise ValidationError(
             "a mirror's org or namespace holds a NUL character or a lone surrogate, which "
             "Postgres cannot store"
         )
-    await pg.execute_in_transaction(
-        f"INSERT INTO {TABLE} (org, namespace, mirror, deleted) "
-        "SELECT $1, ns, mirror, $4 FROM unnest($2::text[], $3::text[]) AS m(ns, mirror) "
-        "ON CONFLICT (org, namespace, mirror) DO UPDATE SET deleted = EXCLUDED.deleted, "
-        "written_at = now()",
-        org,
-        list(mirrors.values()),
-        list(mirrors),
-        deleted,
-    )
+    async with pg.transaction() as conn:
+        await conn.execute(
+            f"INSERT INTO {TABLE} (org, namespace, mirror, deleted) "
+            "SELECT $1, ns, mirror, $4 FROM unnest($2::text[], $3::text[]) AS m(ns, mirror) "
+            "ON CONFLICT (org, namespace, mirror) DO UPDATE SET deleted = EXCLUDED.deleted, "
+            "written_at = now()",
+            org,
+            list(mirrors.values()),
+            list(mirrors),
+            deleted,
+        )
+        after = [] if deleted else await namespace_creation.created(conn, org, list(mirrors))
+    await namespace_creation.committed(after)
 
 
 async def copy(conn: Any, found: Sequence[tuple[str, str, str, bool, datetime]]) -> int:

@@ -540,7 +540,7 @@ async def test_a_chat_serves_no_value_of_a_bot_turn_under_exclude(
     found = [first, bot, _said("SEV-2")]
 
     async def discussion(
-        _input: Any, _row: Any, _start: int, *, persons: bool
+        _input: Any, _row: Any, _start: int, *, persons: bool, cuts: Any
     ) -> tuple[None, TurnMap]:
         return None, CHAT_MAP
 

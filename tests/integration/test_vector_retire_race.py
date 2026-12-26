@@ -406,6 +406,64 @@ async def test_a_metadata_reemit_paused_across_a_retire_does_not_restore_the_vec
                 )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deletion", ["memory.delete", "blacklist.add"])
+async def test_a_deletion_retires_a_vector_copied_above_its_version(
+    ch: Any, control_plane_url: str, deletion: str
+) -> None:
+    """A copy of the memory's vector, as a verdict or a metadata change writes one, holds a
+    version above the deletion's. Fails when the deleted memory keeps it as a search
+    candidate."""
+    import httpx
+
+    from server.auth.jwt import mint_token
+    from server.memory import store as M
+
+    ns, key = f"itest-{uuid.uuid4().hex[:12]}", f"above_{uuid.uuid4().hex[:6]}"
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    token = mint_token(
+        subject="retire-above", org=ORG, namespaces=[ns], roles=["admin"], ttl_seconds=600
+    )
+    ident = {"org": ORG, "namespace": ns, "agent": AGENT}
+
+    async def live() -> list[int]:
+        rows = await ch.query_all(
+            "SELECT version FROM loom.memory_embeddings FINAL WHERE org = {o:String}"
+            " AND namespace = {n:String} AND memory_key = {k:String} AND tombstoned_at IS NULL"
+            " AND embedding_dim > 0 SETTINGS select_sequential_consistency = 1",
+            params={"o": ORG, "n": ns, "k": key},
+        )
+        return [int(r["version"]) for r in rows]
+
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=30
+    ) as http:
+
+        async def call(op: str, **body: Any) -> dict[str, Any]:
+            r = await http.post(f"/v1/{op}", json={**ident, **body})
+            assert r.status_code == 200, (op, r.text)
+            return dict(r.json())
+
+        value = f"the {word} vault rotates on fridays"
+        await call("memory.set", memory_key=key, value=value, wait_for_verdict=True, labels=[])
+        # Under Postgres the write answers at its commit; a publication lane sends the vector.
+        await eventually(live, max_wait=30.0, description="the memory's vector")
+        above = M.next_version() + 60_000_000_000
+        copied = await M.reemit_embedding_rows_for_key(
+            ORG, ns, AGENT, "-", "-", key, ch=ch, version=above, verified=1
+        )
+        assert copied == 1 and await live() == [above]
+        if deletion == "memory.delete":
+            assert (await call("memory.delete", memory_key=key))["tombstoned"]
+        else:
+            body = {k: v for k, v in ident.items() if k != "agent"}
+            r = await http.post(
+                "/v1/blacklist.add", json={**body, "pattern": word, "sweep": True, "reason": "no"}
+            )
+            assert r.status_code == 200 and r.json()["swept"] == 1, r.text
+        assert await live() == []
+
+
 async def _memory_only_row(ch: Any, ns: str, key: str, value: str) -> dict[str, Any]:
     """A live memory row with no vector of the served model."""
     from server.memory import store as M

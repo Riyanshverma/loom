@@ -80,6 +80,12 @@ Ask for a link a person opens to approve this bot reading as them.
 | `code_challenge` | `str` | required | The PKCE S256 challenge; the code's redemption presents the verifier. |
 | `audiences` | `list[str]` | *(computed)* | The audiences (group:&lt;id>, everyone, public) each token of the consent is bound to one of; default none, an unbound token. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `all` | `loom_delegation_consent_link` | `org` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `url` | `str` | The authorization page for the person to open. |
@@ -121,6 +127,12 @@ List the live consents that let bots read as people, each cut to the caller's vi
 | `person` | `str` | `''` | With scope `org`: one person's only, by any address or handle of theirs. |
 | `limit` | `int` | `50` | Consents per page; 50 by default, at most 200. |
 | `cursor` | `str` | `''` | The `next_cursor` of the previous page. |
+
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `all` | `loom_delegation_list` | `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

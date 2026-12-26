@@ -852,10 +852,16 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The keyed reads of a key's live vectors before an unembedded row retires them: the
-    whole rows a copy needs, or only the sort key a bare tombstone keeps."""
-    from server.memory.store.embeddings import retire_vectors_for_keys
+    whole rows a copy needs, or only the sort key a bare tombstone keeps. And the read of a
+    copy that retires nothing, which need not be sequentially consistent."""
+    from server.memory.store.embeddings import (
+        reemit_embedding_rows_for_keys,
+        retire_vectors_for_keys,
+    )
 
-    await retire_vectors_for_keys([((ORG, NS, "a", "-", "-", "k1"), 7)], ch=ch, bare=c["bare"])
+    key = (ORG, NS, "a", "-", "-", "k1")
+    await retire_vectors_for_keys([(key, 7)], ch=ch, bare=c["bare"])
+    await reemit_embedding_rows_for_keys([(key, {"expires_at": None})], ch=ch)
 
 
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:

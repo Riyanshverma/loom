@@ -13,9 +13,8 @@ weekly graph-stats pass writes it; this module is every read of it:
   the id it was indexed with.
 - `top_under` answers "which symbols under this prefix does the rest of the
   repo call most" for code.map and for code.search `sort_by='fan_in'`.
-- `prior_factor` is the optional, capped rank prior for code.search; the top
-  fan-in decile is mostly LOG_* macro expansions and exception constructors,
-  so it defaults to cap 0.
+- `prior_factor` caps the caller boost for code.search. A plain file preview
+  applies it only to the best match per file when both searches agree.
 """
 
 from __future__ import annotations

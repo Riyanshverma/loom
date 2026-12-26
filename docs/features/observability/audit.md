@@ -739,18 +739,18 @@ Who reads which receipts:
 - A namespace's admin reads that namespace's receipts. Naming a namespace the caller reads
   but does not administer is refused with 403; naming one it cannot read returns the empty
   page, as a namespace that does not exist does.
-- With no `namespace`, the caller reads every namespace of the org it administers. A platform
-  admin reads every namespace `audit.list` shows it. An org admin reads the org's namespaces
-  less the restricted namespaces, repositories and collections it does not administer: a
-  restricted namespace needs its direct admin grant and a token that names it, and a
-  collection an admin grant in its tree. A token of the org with the admin role and a claim
-  of `*` reads the same view: the claim makes it admin of every namespace it reaches. So does
-  an org admin's token with a claim of `*` that its principal does not use itself, such as a
-  session of another application or a call acting for another subject. Such a token also
-  leaves out each namespace it names where the person's grant is below admin, as that grant
-  caps the claim there. Any other caller, a token scoped to namespaces or made from another
-  token included, reads the namespaces its grants or token make it admin of. A caller who
-  administers no namespace of the org is refused with 403.
+- With no `namespace`, the caller reads every namespace of the org it administers. A
+  platform admin reads every namespace `audit.list` shows it. An org admin reads the org's
+  namespaces less the restricted namespaces, repositories and collections it does not
+  administer: a restricted namespace needs its direct admin grant and a token that names it
+  or a sign-in, and a collection an admin grant in its tree. A token of the org with the
+  admin role and a claim of `*` reads the same view: the claim makes it admin of every
+  namespace it reaches. So does an org admin's token with a claim of `*` that its principal
+  does not use itself, such as a session of another application or a call acting for another
+  subject. Such a token also leaves out each namespace it names where the person's grant is
+  below admin, as that grant caps the claim there. Any other caller, a token scoped to
+  namespaces or made from another token included, reads the namespaces its grants or token
+  make it admin of. A caller who administers no namespace of the org is refused with 403.
 - A write claim (`ns_write`) that names namespaces keeps a token's admin authority to them,
   a platform or org admin's too: with no `namespace`, the token reads those of them it can
   read and the namespaces its grants make it admin of, and no private receipts.

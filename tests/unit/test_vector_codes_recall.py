@@ -968,16 +968,25 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
             for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
             if isinstance(t, ast.Name)
         }
+        # A closure reads the names its enclosing function binds; `ast.walk` visits the
+        # enclosing function first.
+        enclosing: dict[int, dict[str, ast.expr]] = {}
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
             locals_ = {
-                t.id: n.value
-                for n in ast.walk(fn)
-                if isinstance(n, ast.Assign)
-                for t in n.targets
-                if isinstance(t, ast.Name)
+                **enclosing.get(id(fn), {}),
+                **{
+                    t.id: n.value
+                    for n in ast.walk(fn)
+                    if isinstance(n, ast.Assign)
+                    for t in n.targets
+                    if isinstance(t, ast.Name)
+                },
             }
+            for inner in ast.walk(fn):
+                if inner is not fn and isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef):
+                    enclosing[id(inner)] = locals_
             for call in _own_nodes(fn):
                 if not isinstance(call, ast.Call):
                     continue
@@ -1049,7 +1058,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     shapes = {
         "fetch_current_state_observation": "OVER (",
         "fetch_entity_summaries": "LIMIT 1 BY",
-        "_one_entity": "AND entity_text IN (SELECT entity_text FROM top_ents)",
+        "edge_rows": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):

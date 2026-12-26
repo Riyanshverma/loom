@@ -391,8 +391,10 @@ class _OneByteLimit:
 
     limit = {"max_partition_size_to_drop": 1}
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        return await get_client().query_all(sql, params)
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None
+    ) -> list[dict[str, Any]]:
+        return await get_client().query_all(sql, params, settings=settings)
 
     async def execute(self, sql: str, params: Any = None) -> None:
         await get_client().execute(sql, params, settings=self.limit)

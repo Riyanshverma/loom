@@ -480,8 +480,10 @@ class FactsPathOutput(OmitsEmptyIdentity, AudienceEcho):
 
 
 class FactsExpireByAdapterInput(BaseModel):
-    """Tombstone graph-level triples emitted by a specific extractor
-    (e.g. a buggy adapter) without touching the parent memories.
+    """Delete for good one extractor adapter's triples, leaving the memories they came from.
+
+    Their links to those memories go too. The rows are removed (`ALTER TABLE ... DELETE`),
+    not tombstoned: this clears the output of a faulty adapter.
     """
 
     org: str

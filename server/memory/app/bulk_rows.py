@@ -61,7 +61,7 @@ from server.memory.domain.temporal_sql import past_end
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.pg_memory import policy_part
-from server.memory.store.rows import MemoryRow, next_version, version_over
+from server.memory.store.rows import MemoryRow, json_column, next_version, version_over
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -214,7 +214,7 @@ class _BulkWriteState:
     people_only: bool = False
     # Who a new pin of the batch records as its maker (`provenance.hold_mark`).
     hold_mark: str = ""
-    # Under Postgres, each other key's deleted head: a write goes above it too.
+    # Each other key's deleted head: a write goes above it too.
     deleted_heads: dict[str, Any] = field(default_factory=dict)
     # Under the Postgres authority: the scope generations the verdicts are reached at.
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -1263,7 +1263,7 @@ async def _bulk_build_rows(
             "memory_key": entry.memory_key,
             "memory_type": entry.memory_type,
             "value": serialized_value,
-            "value_json": (serialized_value if isinstance(entry.value, dict) else "{}"),
+            "value_json": json_column(entry.value, serialized_value),
             "confidence": entry.confidence,
             "source_trace": entry.source_trace,
             # Provenance: writer from the token, class from the source_trace convention

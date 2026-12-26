@@ -284,6 +284,10 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         "writes a worker source's users as entity records and its groups' members, which "
         "an access list's group entry reads, and no document"
     ),
+    "knowledge.suites.decision_label": (
+        "claims, labels, adjudicates or gives back the items of a measurement sample, which "
+        "it names by reference, and writes no document"
+    ),
     "knowledge.suites.decision_sample": (
         "draws, reads or closes a measurement sample of the namespace's mined decisions and "
         "documents, which names its items by reference and writes no document"

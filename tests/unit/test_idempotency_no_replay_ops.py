@@ -56,6 +56,7 @@ NO_REPLAY_WRITES = {
     "delegation.revoke": "a read under the caller's access now",
     "org.scim.issue": "a token, kept out of every store",
     "assistant.ask": "a read under the caller's access now",
+    "assistant.feedback.submit": "a read under the caller's access now",
     "instance.export": "other orgs' rows",
     "instance.import": "other orgs' rows",
     "instance.absorb": "other orgs' rows",

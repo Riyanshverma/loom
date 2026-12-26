@@ -76,9 +76,34 @@ class HeadMoved(PreconditionFailedError):
     """409 — the source's head is no longer the version this write read: another write
     of the source committed first. The write starts over from a fresh read."""
 
-    def __init__(self, source_uri: str) -> None:
-        super().__init__(f"{source_uri!r} was written by another request after this one read it")
+    def __init__(self, source_uri: str, message: str = "", **extra: Any) -> None:
+        super().__init__(
+            message or f"{source_uri!r} was written by another request after this one read it",
+            **extra,
+        )
         self.source_uri = source_uri
+
+
+class HeadUnpublished(HeadMoved):
+    """409 `reason: "head_unpublished"` — the source's head is a version ClickHouse does
+    not hold, which a read of the document does not serve: a write or a delete of the
+    source is refused while it stays so, and neither a fresh read nor a repeat changes
+    that. The reconcile after a ClickHouse restore publishes the head, or moves or drops
+    one past the restore horizon; the reconcile after a Postgres restore deletes one the
+    first leaves."""
+
+    def __init__(self, source_uri: str) -> None:
+        super().__init__(
+            source_uri,
+            f"{source_uri!r} has a newest version that ClickHouse does not hold: a read of "
+            "the document does not serve it, and a write or a delete of the address is "
+            "refused while it stays so. `loom reconcile --restored clickhouse --point "
+            "<time> --apply` publishes it, or moves or drops one whose text is past the "
+            "restore horizon; where that command leaves it, `loom reconcile --restored "
+            "postgres --point <time> --apply` deletes it. A fresh read or the same request "
+            "sent again changes nothing.",
+            reason="head_unpublished",
+        )
 
 
 class DocumentErased(NotFoundError):

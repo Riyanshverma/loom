@@ -230,7 +230,7 @@ async def _entity_out(org: str, served: Served) -> EntityOut:
         live=item_links_read.entity_live(view.live),
     )
     hidden = (await field_masking.masking_for(org, [view.namespace])).names(view.namespace)
-    if hidden:
+    if hidden:  # a namespace that hides no name reads no catalogue columns
         field_masking.mask_entity(out, hidden, await _columns(org, view))
     return out
 

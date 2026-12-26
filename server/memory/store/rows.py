@@ -24,7 +24,7 @@ from server.core import audit_label, label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.label_scope import HEAD_COLUMNS
-from server.core.nesting import nests_past
+from server.core.nesting import nests_past, repeats_a_path
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.expire_reasons import carried_reason
@@ -535,6 +535,14 @@ def _carried_json(row: Any, rendered: str) -> str:
         return rendered
     text = stored_value_text(row)
     return text if deep and text.lstrip().startswith("{") else rendered
+
+
+def json_column(value: Any, text: str) -> str:
+    """The `value_json` of a row that stores `value`, whose stored text is `text`: the text
+    of an object, and `{}` for any other value and for an object the column refuses or
+    renders with a value missing (`repeats_a_path`). Reads serve a row whose column is `{}`
+    from its text."""
+    return text if isinstance(value, dict) and not repeats_a_path(value) else "{}"
 
 
 def written_now() -> datetime:

@@ -24,6 +24,7 @@ from server.cli._client import (
     address_refusal,
     count_notes,
     error_line,
+    refusal_detail,
     renewed,
     server_shown,
     shed_wait_s,
@@ -61,11 +62,7 @@ def http_error_line(e: urllib.error.HTTPError) -> str:
 
 def _detail_reason(raw: bytes) -> str:
     """The `detail.reason` of Loom's error envelope; "" for none."""
-    try:
-        detail = json.loads(raw or b"{}").get("detail")
-    except (ValueError, AttributeError):
-        return ""
-    return str(detail.get("reason") or "") if isinstance(detail, dict) else ""
+    return str(refusal_detail(raw).get("reason") or "")
 
 
 @dataclass(frozen=True)

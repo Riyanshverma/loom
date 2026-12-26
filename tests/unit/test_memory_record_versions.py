@@ -7,6 +7,9 @@ only the superseded row, so a history read of the live table loses the version
 that was active. The fake below applies that merge to the live table and keeps
 every inserted row in the mirror, the way memory_record_versions_mv does.
 
+Every version of a decision whose maker is the extractor is served with an empty maker,
+as every decision read serves it, at a record time as in the history.
+
 The schema half pins the mirror to the table column for column (read from
 schemas/schema.sql, the canonical dump), like the loom.memory_versions test.
 """
@@ -14,12 +17,16 @@ schemas/schema.sql, the canonical dump), like the loom.memory_versions test.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from datetime import datetime
 from typing import Any
 
 import server.memory.app.records as h
 from server.memory.api.models_records import MemoryRecordHistoryInput
+from server.memory.app import past_time_records
+from server.memory.domain.decision_people import MINING_PROCESS
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from tests.unit.schema_ddl import column_names, columns, ddl, ttl, view_select
 
 RID = "11111111-1111-4111-8111-111111111111"
@@ -27,15 +34,22 @@ T0 = datetime(2026, 1, 1, 12, 0, 0)
 T1 = datetime(2026, 1, 1, 12, 5, 0)
 
 
-def _row(status: str, version: int, updated_at: datetime, valid_to: datetime | None) -> dict:
+def _row(
+    status: str,
+    version: int,
+    updated_at: datetime,
+    valid_to: datetime | None,
+    schema_name: str = "s",
+    record_json: str = '{"state": "open"}',
+) -> dict:
     return {
         "record_id": RID,
         "org": "o",
         "namespace": "n",
-        "schema_name": "s",
+        "schema_name": schema_name,
         "memory_key": "k",
         "memory_id": None,
-        "record_json": '{"state": "open"}',
+        "record_json": record_json,
         "status": status,
         "valid_at": None,
         "valid_to": valid_to,
@@ -85,6 +99,7 @@ class _MergingCH:
         return [
             {
                 "rid": r["record_id"],
+                "schema_name": r["schema_name"],
                 "memory_key": r["memory_key"],
                 "mid": "",
                 "record_json": r["record_json"],
@@ -148,6 +163,32 @@ def test_each_version_names_the_class_its_row_stores(monkeypatch) -> None:
     (current,) = asyncio.run(h._records_by_ids("o", "n", [RID]))
     assert current.source_class == "external"
     assert "source_class" in ch.sql[0]
+
+
+def test_every_version_serves_the_extractor_as_maker_empty(monkeypatch) -> None:
+    """Fails when a record read serves the extractor as a decision's maker: a version an
+    older build stored, read before the maker backfill rewrote it or from the history
+    after, at a record time as in the history."""
+    mined = json.dumps({"outcome": "Weekly releases", "decision_maker": MINING_PROCESS})
+    emptied = json.dumps({"outcome": "Weekly releases", "decision_maker": ""})
+    ch = _MergingCH(
+        [
+            _row("active", 100, T0, None, SCHEMA_NAME, mined),
+            _row("active", 200, T1, None, SCHEMA_NAME, emptied),
+        ]
+    )
+    rows = _history(ch, monkeypatch)
+    assert [r.record for r in rows] == [{"outcome": "Weekly releases", "decision_maker": ""}] * 2
+    other = _MergingCH([_row("active", 100, T0, None, "incident", mined)])
+    (row,) = _history(other, monkeypatch)
+    assert row.record["decision_maker"] == MINING_PROCESS
+
+    then = {"rid": RID, "record_json": mined, "next_version": 200, "status": "active"}
+    then |= {"version": 100, "since": "changed"}
+    states = {RID: {"outcome": "value", "decision_maker": "value"}}
+    item = past_time_records._item(then, states, SCHEMA_NAME)
+    assert item.record == {"outcome": "Weekly releases", "decision_maker": ""}
+    assert item.field_states == {"outcome": "value", "decision_maker": "absent"}
 
 
 def test_current_reads_stay_on_the_live_table(monkeypatch) -> None:

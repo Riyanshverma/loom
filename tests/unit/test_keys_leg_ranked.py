@@ -287,7 +287,7 @@ async def test_the_group_statement_sizes_its_short_list_from_the_leg_s_page(
     """Fails when the short list of the compact-code read shrinks with the places the
     group fills, or grows with the spare rows a ranking of the copy reads past them:
     three places of a page of twenty are cut from the 200 rows that twenty places are,
-    and one place of a page of 300 from 1,000, ClickHouse's largest multiplier."""
+    and one place of a page of 300 from 1,000, the cap of 1,000 rows a place."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     monkeypatch.setattr(codes_state, "codes_apply", lambda table, column: True)
     sent: list[tuple[str, int]] = []
@@ -309,6 +309,30 @@ async def test_the_group_statement_sizes_its_short_list_from_the_leg_s_page(
     ]
     assert rescored == [200, 200, 1000, 90]
     assert all(sql.endswith("vector_search_use_quantized_codes = 1") for sql, _ in sent)
+
+
+async def test_the_group_statement_rescores_no_fewer_rows_than_its_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the multiplier falls below 1: one place of a page of one asks a short
+    list of 10 rows, and the statement's LIMIT is that place and its 10 spare rows, so
+    with no floor of the deployment's own the read still rescores all 11."""
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    monkeypatch.setattr(settings, "vector_search_quantized_min_shortlist", 0)
+    monkeypatch.setattr(codes_state, "codes_apply", lambda table, column: True)
+    sent: list[tuple[str, int]] = []
+
+    class Recorder:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append((" ".join(sql.split()), params["places"]))
+            return []
+
+    await lexical.keys_tie_group(
+        Recorder(), ["org = {org:String}"], {}, matched_n=1, places=1, page_rows=1
+    )
+    ((sql, limit),) = sent
+    multiplier = float(re.findall(r"vector_search_index_fetch_multiplier = ([0-9.]+),", sql)[0])
+    assert (limit, int(limit * multiplier)) == (11, 11)
 
 
 class _NoRows:

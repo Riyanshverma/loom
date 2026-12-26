@@ -2076,8 +2076,9 @@ tombstoned one included.
   removing a document the caller is not served is logged and leaves it, so the answer is
   unchanged. A served document under the other name that stays fails the call, since it
   would be served next: a hold placed since the check keeps it (423), as do holds that
-  cannot be read (503), a head that moved since its read (409) and a failure removing it.
-  A document
+  cannot be read (503), a head that moved since its read or one ClickHouse does not hold
+  (409, [storage authority](storage-authority.md#knowledge-documents)) and a failure
+  removing it. A document
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the

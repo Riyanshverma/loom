@@ -44,6 +44,8 @@ parity! {
     "audit.reads" => audit_reads(AuditReadsInput),
     "code.repos" => code_repos(CodeReposInput),
     "compliance.export" => compliance_export(ComplianceExportInput),
+    "content.screen" => content_screen(ContentScreenInput),
+    "content.screen_terms.list" => content_screen_terms_list(ContentScreenTermsListInput),
     "context.pack" => context_pack(ContextPackInput),
     "cost.budget_status" => cost_budget_status(BudgetStatusInput),
     "cost.summary" => cost_summary(CostSummaryInput),

@@ -244,6 +244,35 @@ async def test_a_memory_version_that_is_the_live_head_again_is_reported_left(
     assert await sd.scrub_versions("acme", KEY, {R1: (2, 3)}, redacted_by="erasure") == 1
 
 
+@pytest.mark.parametrize("left", [0, 1])
+async def test_a_proposal_goes_once_the_edges_naming_it_are_stamped(
+    monkeypatch: pytest.MonkeyPatch, left: int
+) -> None:
+    """A mined change stored as a proposal leaves its source's edge naming it: the edge's
+    quotes are emptied under the erasure cause before the proposal is deleted, and an
+    edge the stamp left keeps the proposal for the next run, which finds it again."""
+    calls: list[tuple[Any, ...]] = []
+
+    async def stamp(org: str, key: Any, ids: Any, *, active_id: str | None, cause: str) -> int:
+        calls.append(("stamp", list(ids), active_id, cause))
+        return 1 - left
+
+    async def unstamped(org: str, key: Any, ids: Any, *, active_id: str | None) -> int:
+        return left
+
+    async def delete(org: str, key: Any, ids: Any) -> None:
+        calls.append(("delete", list(ids)))
+
+    monkeypatch.setattr(sd.store, "stamp_versions", stamp)
+    monkeypatch.setattr(sd.store, "unstamped", unstamped)
+    monkeypatch.setattr(sd.purge_store, "delete_proposals", delete)
+    assert await sd.delete_proposals("acme", KEY, ["prop-1"]) == left
+    stamped = ("stamp", ["prop-1"], None, sd.ERASURE_CAUSE)
+    assert calls == ([stamped] if left else [stamped, ("delete", ["prop-1"])])
+    calls.clear()
+    assert await sd.delete_proposals("acme", KEY, []) == 0 and calls == []
+
+
 KEY2 = ("eng", "planner", "-", "-", "decision.review")
 
 

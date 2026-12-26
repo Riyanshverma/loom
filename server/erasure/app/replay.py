@@ -61,29 +61,32 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   the row's `detail`, which Postgres's ledger row keeps as its saga registered it.
   A step that fails is reported, and the reconcile is run again; the next run selects the
   erasure again from the other store.
-- An erasure with no terminal state is left to the recovery worker (`requeue`): after a
-  ClickHouse restore its checkpoint is written again with every step to run but the
-  Postgres ones the ledger records as committed (when the restored row shows it ended,
-  completed or abandoned, the ledger row is marked so instead); after a Postgres
-  restore its ledger row, and its checkpoint with the Postgres steps the restore undid
-  and both refusal captures reopened. After a ClickHouse restore the open erasures
-  include those the Postgres ledger records as abandoned since the point and requested
-  within the days the recovery worker resumes (`pg_ledger.still_open`). The ledger row
-  of a requeued erasure reads open: `requeue` clears an abandonment of it after the
+- An open erasure is left to the recovery worker (`requeue`): after a ClickHouse
+  restore its checkpoint is written again with every step to run but the Postgres ones
+  the ledger records as committed (when the restored row shows it ended, completed or
+  abandoned, the ledger row is marked so instead); after a Postgres restore its ledger
+  row, and its checkpoint with the Postgres steps the restore undid and both refusal
+  captures reopened. After a Postgres restore the open erasures are those ClickHouse
+  records with no terminal state. After a ClickHouse restore they are those the
+  Postgres ledger records with no terminal state, or as abandoned since the point, that
+  were requested within the days the recovery worker resumes (`pg_ledger.still_open`);
+  one of either kind requested before those days is named by the reconcile for a new
+  request (`left_to_the_operator`), and nothing is written for it. The ledger row of a
+  requeued erasure reads open: `requeue` clears an abandonment of it after the
   checkpoint.
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's
   `loom.memory_refusals`, where each capture page also writes them (`copy_refusals`): a
   capture run again reads only what ClickHouse still holds, and a replay runs none.
-- An abandoned erasure (out of attempts) is not run by a replay: the operator's `loom
-  erasure-re-verify` owns it, but for one abandoned since the point of a ClickHouse
-  restore: one requested within the days the recovery worker resumes is requeued with
-  the open ones, and an older one is named by the reconcile for a new request
-  (`abandoned_since`), since a day later neither the worker nor that command reads a
-  request that old. After a Postgres restore the reconcile lists those abandoned since
-  the point (`abandoned_since`), and a run again reads the steps the ledger row records
-  and runs the Postgres steps it does not (`saga._run_steps`).
+- An abandoned erasure (out of attempts) is not run by a replay: the operator's
+  `loom erasure-re-verify` owns it, but for one abandoned since the point of a
+  ClickHouse restore: one requested within the days the recovery worker resumes is
+  requeued with the open ones, and an older one is named by the reconcile for a new
+  request (`left_to_the_operator`), since a day later neither the worker nor that
+  command reads a request that old. After a Postgres restore the reconcile lists those
+  abandoned since the point (`left_to_the_operator`), and a run again reads the steps
+  the ledger row records and runs the Postgres steps it does not (`saga._run_steps`).
 - On a deployment with no Postgres authority the governance journal is the other store
   (`entry_from_journal`): an erasure whose completion record (`erasure.receipt`) the
   journal holds runs again under the receipt's requester and times, and one with none is
@@ -237,24 +240,26 @@ async def completed_since(restored: Restored, point: datetime) -> list[dict[str,
 
 
 async def still_open(restored: Restored, point: datetime) -> list[dict[str, Any]]:
-    """The erasures the other store records with no terminal state, and after a
-    ClickHouse restore also those the Postgres ledger records as abandoned since
-    `point` and requested within the days the recovery worker resumes."""
+    """The erasures the reconcile leaves to the recovery worker. After a Postgres
+    restore, those ClickHouse records with no terminal state. After a ClickHouse
+    restore, those the Postgres ledger records with no terminal state, or as abandoned
+    since `point`, that were requested within the days the recovery worker resumes."""
     if restored == "clickhouse":
         return await pg_ledger.still_open(point)
     return await erasure_ledger.still_open()
 
 
-async def abandoned_since(restored: Restored, point: datetime) -> list[dict[str, Any]]:
-    """The erasures ClickHouse records as abandoned (out of attempts) since `point`,
-    oldest first, which the reconcile lists after a Postgres restore and its erasure
-    steps do not run; the replay of a governance journal makes again the record of one
-    it selects. After a ClickHouse restore, those the Postgres ledger records as
-    abandoned since `point` that the open list leaves out (`still_open`): requested
-    before the days the recovery worker resumes, each listed for a new request, and the
-    replay of a governance journal skips the record of one."""
+async def left_to_the_operator(restored: Restored, point: datetime) -> list[dict[str, Any]]:
+    """The erasures the reconcile lists for the operator and runs no step of, oldest
+    first. After a Postgres restore, those ClickHouse records as abandoned (out of
+    attempts) since `point`, which the operator runs again; the replay of a governance
+    journal makes again the record of one it selects. After a ClickHouse restore, those
+    the Postgres ledger records with no terminal state, or as abandoned since `point`,
+    that the open list leaves out (`still_open`): requested before the days the recovery
+    worker resumes, which the operator requests again, and the replay of a governance
+    journal skips the record of one."""
     if restored == "clickhouse":
-        return await pg_ledger.abandoned_past_recovery(point)
+        return await pg_ledger.past_recovery(point)
     return await erasure_ledger.abandoned_since(point)
 
 

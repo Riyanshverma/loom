@@ -22,7 +22,7 @@ from pathlib import Path
 
 from server.core.schema import pg_migrate
 from server.core.schema.migrate_lease import LOCK_DDL, RUNNER_TABLES
-from server.erasure.store import census
+from server.erasure.store import census, steps_proven
 from tests.unit._table_mentions import names_table
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -272,6 +272,8 @@ def _erasure_cell(table: str) -> set[str]:
             parts.add(f"step `{step}`")
     if qualified in census.PRINCIPAL_RESIDUE.values():
         parts.add(f"principal census, `{census._PRINCIPAL_OWNER}`")
+    if qualified in steps_proven.PROVEN_TABLES:
+        parts.add(f"proven-query census, `{steps_proven.PROVEN_STEP}`")
     if qualified in census.CANONICAL_OWNER_TABLES:
         parts.add(f"canonical-owner census, `{census.CANONICAL_OWNER_TABLES[qualified]}`")
     if qualified in census.NO_MEMORY_CONTENT:

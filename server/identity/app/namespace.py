@@ -87,6 +87,7 @@ from server.identity.app import (
     answer_defaults,
     attribution_settings,
     capture_switches,
+    decision_categories,
     facet_grouping,
     label_settings,
     namespace_classification,
@@ -434,6 +435,9 @@ def registry_row(
         answer_defaults.FIELD: _set_or_stored(
             answer_defaults.sent(input), existing, answer_defaults.FIELD, []
         ),
+        # An omitted list keeps the stored one (`decision_categories.patch_of`).
+        **decision_categories.stored(existing),
+        **decision_categories.patch_of(input),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
@@ -608,9 +612,10 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     """Refuse turning `existing` restricted unless it is a registered namespace whose
     classification this op writes (not a repository's or a tracker's), a person on a server that
     requires sign-in sends it, and that person would pass the restricted gate at admin
-    once it is restricted: a token that names the namespace and a live direct admin grant
-    of their own. Answers the person's actor, which the change's audit row names. The
-    caller has passed `require_admin_of_existing`. Nothing is written on a refusal."""
+    once it is restricted: a live direct admin grant of their own, and a token that names
+    the namespace or their own sign-in. Answers the person's actor, which the change's
+    audit row names. The caller has passed `require_admin_of_existing`. Nothing is written
+    on a refusal."""
     from server.auth.authz import (
         UnwieldedRefusal,
         note_admitted,
@@ -649,8 +654,9 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     refused = await restricted_refusal(person, Role.ADMIN, input.org, input.namespace)
     if refused is not None:
         refusal = (
-            f"restricting {quoted_name(input.namespace)} needs a token that names it and a "
-            "direct admin grant of your own there; with this token you would lose access"
+            f"restricting {quoted_name(input.namespace)} needs a direct admin grant of your "
+            "own there, and your sign-in or a token that names it; with this token you would "
+            "lose access"
         )
         # Where wielding a held platform_admin would pass, the gate says so.
         noted = isinstance(refused, UnwieldedRefusal)
@@ -767,7 +773,7 @@ async def require_admin_of_existing(
     `owner_may_complete=False` refuses the auto-registered owner who holds no admin. A
     restore passes it, since it writes grants (completing the registration grants
     nothing); so does a change of the attribution opt-out list, which only an admin
-    reads."""
+    reads, of a label setting or of the decision categories."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -1219,8 +1225,8 @@ async def _admit_registration_update(
 ) -> None:
     """Check access and ownership before planning a change to an existing namespace."""
     # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-    # an admin changes it, label settings or the rule for writer proposals.
-    # An owner completing registration may have no grant.
+    # an admin changes it, label settings, the rule for writer proposals or the decision
+    # categories. An owner completing registration may have no grant.
     await require_admin_of_existing(
         existing,
         input.org,
@@ -1229,7 +1235,8 @@ async def _admit_registration_update(
         visibility=input.visibility,
         owner_may_complete=not attribution_settings.changes(input)
         and not label_settings.sent(input)
-        and input.writer_proposals is None,
+        and input.writer_proposals is None
+        and not decision_categories.patch_of(input),
     )
     # The check admitted the caller on this namespace: its history rules judge the
     # update before a row is written, and the call's ledger row is filed there. A
@@ -1307,6 +1314,7 @@ async def handle_namespace_register(
         refuse_curator_mode(row)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
+        await decision_categories.admit(decision_categories.patch_of(input), ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
@@ -1738,6 +1746,7 @@ _GET_COLUMNS = (
     "attribution_opt_out",
     "facet_person_grouping",
     "assistant_default_namespaces",
+    "decision_categories",
     "created_at",
     "updated_at",
 )
@@ -1783,6 +1792,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                attribution_opt_out,
                facet_person_grouping,
                assistant_default_namespaces,
+               decision_categories,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1903,6 +1913,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         archived_on=row.get("archived_on"),
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
+        decision_categories=list(row.get("decision_categories") or []),
         assistant_default_namespaces=defaults,
         # A deployment bound every reader of the namespace may see; it names no member.
         assistant_max_namespaces=int(settings.assistant_max_namespaces),
@@ -2328,8 +2339,8 @@ def _guide_shown(row: dict[str, Any], role: str, hidden: set[str] | None) -> boo
     """Whether a directory row shows its guide's summary: a public row's to the
     org, a private code row's (listed to everyone) to a caller listed with a role
     there (`my_role`, a delegated token's as its gate admits it), and never a
-    restricted row's, whose reads take a token naming it. Unknown restrictions
-    (`hidden` None) show none."""
+    restricted row's, whose reads take a live grant and a token naming it or the
+    person's own sign-in. Unknown restrictions (`hidden` None) show none."""
     if hidden is None or str(row["namespace"]) in hidden:
         return False
     return row.get("visibility") == "public" or bool(role)

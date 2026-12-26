@@ -1,5 +1,5 @@
-"""Read-only reports: `export-actions` (the action schema), `entity-export`,
-`audit-namespace`, `deploy-delta` and `mentor`.
+"""Reports: `export-actions` (the action schema), `entity-export`, `audit-namespace` and
+`deploy-delta`, which only read, and `mentor`, which also stores the agent's read.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-from server.cli._ch import reads, run_connected
+from server.cli._ch import reads, run_connected, writes
 
 
 def _cmd_export_actions(args: argparse.Namespace) -> int:
@@ -236,7 +236,12 @@ def _cmd_mentor(args: argparse.Namespace) -> int:
             print(render_table(out))
         return 0 if out.healthy else 1
 
-    return run_connected(_go, org_free=reads("reads"))
+    return run_connected(
+        _go,
+        org_free=writes(
+            "the agent's stored read: a log-table row (`cell_ch.LOG_TABLES`) that places no org"
+        ),
+    )
 
 
 def _add_mentor_parser(sub: Any) -> None:
@@ -245,8 +250,10 @@ def _add_mentor_parser(sub: Any) -> None:
         "mentor",
         help="The store's advice to one agent (mentor.brief): what it "
         "called, the planes its namespace offers, the hints with their evidence, and "
-        "how often past hints were followed. Read-only; prints a table or --json. "
-        "Exit 1 when a warning-level hint fires.",
+        "how often past hints were followed. Serves the agent's stored read until it is "
+        "LOOM_MENTOR_TTL_SECONDS old (up to twice that while another process reads the agent "
+        "again), or reads the agent and stores the read for every server; prints a table "
+        "headed by when the read was made, or --json. Exit 1 when a warning-level hint fires.",
     )
     p_m.add_argument("--org", required=True, help="Org the report reads")
     p_m.add_argument("--namespace", required=True, help="Namespace the report reads")

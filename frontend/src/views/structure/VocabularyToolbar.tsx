@@ -82,17 +82,30 @@ export function DraftFromCode() {
   );
 }
 
-/** More: the vocabulary's file actions, Export vocabulary for any reader. A dialog opened
- *  from it gives the focus back to its button when it closes (`Modal`). */
-function MoreMenu({ onExport }: { onExport: () => void }) {
+/** More: Add starter vocabulary, Apply file and Export vocabulary, for any reader (a viewer
+ *  previews a starter or a file). A dialog opened from it gives the focus back to its
+ *  button when it closes (`Modal`). */
+function MoreMenu({
+  more,
+  onStarter,
+  onExport,
+  onApply,
+}: {
+  more: RefObject<HTMLButtonElement>;
+  onStarter: () => void;
+  onExport: () => void;
+  onApply: () => void;
+}) {
   return (
     <Dropdown modal={false}>
-      <MenuTrigger>
+      <MenuTrigger ref={more}>
         <Button type="secondary" htmlType="button" iconRight="chevron-down">
           {docsText("ui.structure.more")}
         </Button>
       </MenuTrigger>
       <Dropdown.Content align="end" aria-label={docsText("ui.structure.more")} aria-labelledby={undefined}>
+        <Dropdown.Item onSelect={onStarter}>{docsText("ui.structure.starter.open")}</Dropdown.Item>
+        <Dropdown.Item onSelect={onApply}>{docsText("ui.structure.review.open")}</Dropdown.Item>
         <Dropdown.Item onSelect={onExport}>{docsText("ui.structure.export.open")}</Dropdown.Item>
       </Dropdown.Content>
     </Dropdown>
@@ -101,7 +114,8 @@ function MoreMenu({ onExport }: { onExport: () => void }) {
 
 /** The team vocabulary's toolbar, on one row: Find, Show, Origin, Add term, Draft from code
  *  and More. The page owns every value; `filterBox` holds Show, whose checked choice takes
- *  the focus when the last possibly stale row leaves. */
+ *  the focus when the last possibly stale row leaves, and `more` holds More's button, which
+ *  takes it after an apply. */
 export function VocabularyToolbar({
   namespace,
   find,
@@ -112,9 +126,12 @@ export function VocabularyToolbar({
   origin,
   onOrigin,
   filterBox,
+  more,
   registerReason,
   onAdd,
+  onStarter,
   onExport,
+  onApply,
 }: {
   namespace: string;
   find: string;
@@ -125,9 +142,12 @@ export function VocabularyToolbar({
   origin: Origin;
   onOrigin: (next: Origin) => void;
   filterBox: RefObject<HTMLDivElement>;
+  more: RefObject<HTMLButtonElement>;
   registerReason: string | null;
   onAdd: () => void;
+  onStarter: () => void;
   onExport: () => void;
+  onApply: () => void;
 }) {
   return (
     <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -154,7 +174,7 @@ export function VocabularyToolbar({
       </div>
       <AddTermButton reason={registerReason} onAdd={onAdd} />
       <DraftFromCode />
-      <MoreMenu onExport={onExport} />
+      <MoreMenu more={more} onStarter={onStarter} onExport={onExport} onApply={onApply} />
     </div>
   );
 }

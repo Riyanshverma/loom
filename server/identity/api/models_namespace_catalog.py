@@ -549,6 +549,10 @@ class _OntologyEntry(BaseModel):
     # Digest of this namespace's own entry for the term, or 'absent' when it sets nothing;
     # send it as if_match_sha256 to save only over what you read.
     sha256: str = "absent"
+    # file:<label>[@<commit>] when a file last set the term; file: for a file applied
+    # with no label; starter:<name>@<version> when a starter vocabulary added it; ''
+    # otherwise.
+    source: str = ""
     # True: a relation reserved for decision lineage, which only Loom's lineage writer may
     # assert. A namespace cannot give it relation fields, and no source profile,
     # extractor, block, push or agent finding asserts it.
@@ -592,6 +596,12 @@ class NamespaceRegisterOntologyOutput(AudienceEcho):
     layer_effect: Literal["follows", "copies"] | None = None
 
 
+# The most characters of an ontology file's source label, such as acme/shop:ontology.yaml.
+# not a setting: the wire bound of a plan's and an apply's `source` and a list's
+# `files_source`, stated in their input schemas
+SOURCE_LABEL_MAX = 200
+
+
 class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
@@ -607,6 +617,21 @@ class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     )
     # Also count the entities of each accepted entity type.
     counts: bool = False
+    # Only the applied version of this file, by the source label its apply recorded.
+    files_source: str | None = Field(default=None, min_length=1, max_length=SOURCE_LABEL_MAX)
+
+
+class AppliedFile(BaseModel):
+    # The source label the apply sent, such as acme/shop:ontology.yaml.
+    source: str
+    # The commit of the file the apply sent; '' when none was sent.
+    commit: str
+    # When it was applied.
+    at: datetime
+    # Who applied it.
+    by: str
+    # Term rows the apply stored; 0 when every term already matched.
+    terms_written: int
 
 
 class VocabularyDelivery(BaseModel):
@@ -642,6 +667,10 @@ class NamespaceListOntologyOutput(AudienceEcho):
     # under the type most of its rows give it by their latest typing); null without
     # `counts` or when the count failed.
     type_counts: dict[str, int] | None = None
+    # The last applied version of each ontology file, latest first, at most 100.
+    files: list[AppliedFile] = Field(default_factory=list)
+    # True when more files were applied than listed; send files_source to read one.
+    files_truncated: bool = False
 
 
 _ValidateSeverity = Literal["error", "warning", "info"]

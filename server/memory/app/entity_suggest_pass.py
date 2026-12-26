@@ -232,9 +232,11 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
         return out
     with pipeline_actor(ACTOR):
         actor = writer_actor()
-        w = await entity_pairs.read_watermark(org, namespace, ch=ch)
         upto = time.time_ns() - SETTLE_SECONDS * 1_000_000_000
+        # The window before may have moved the watermark a moment ago on another replica:
+        # a plain read could hand back the old one and plan that window again.
         with sequential_reads():
+            w = await entity_pairs.read_watermark(org, namespace, ch=ch)
             forms = await entity_link_reads.mention_forms_since(
                 org, namespace, w.links, upto=upto, limit=PAIRS_PER_PASS_MAX, ch=ch
             )

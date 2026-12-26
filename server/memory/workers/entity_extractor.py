@@ -591,7 +591,7 @@ async def _offered(
         return ()
     if len(snap.offerable.types) <= OFFERED_ONTOLOGY_NAMES:
         return snap.offerable.types
-    return (await extraction_offer(snap, *(_sent(r["value"]) for r in rows))).types
+    return (await extraction_offer(snap, *(_sent(r["value"]) for r in rows), verbs=False)).types
 
 
 async def _type_rows(

@@ -1,5 +1,5 @@
-// The Review queue's Meetings and chat tab reads: the meeting and chat decisions that wait for a
-// person, and those marked wrong. Mirrors DecisionReviewQueueInput and
+// The Review queue's Meetings and chat tab reads: the decisions of meetings and threads that wait
+// for a person, and those marked wrong. Mirrors DecisionReviewQueueInput and
 // DecisionReviewQueueOutput in server/memory/api/models_decision.py; imported by path, so it
 // rides in the Review queue's chunk.
 import {
@@ -11,7 +11,7 @@ import {
 } from "../api";
 import type { LowConfidenceSpan } from "../lib/discussion";
 
-/** The meeting or Slack conversation a queued decision was mined from. Its title, topic and
+/** The meeting or thread a queued decision was mined from. Its title, topic and
  *  link are '' when the caller may not read the document's namespace. */
 export interface QueueItem {
   title: string;
@@ -93,8 +93,8 @@ export interface ReviewQueueFilters {
   cursor?: string;
 }
 
-/** The meeting and Slack decisions of the namespace that wait for a person, newest meeting or
- *  conversation first; with `markedWrong`, the decisions whose mark stands, newest mark first.
+/** The decisions of meetings and threads of the namespace that wait for a person, newest
+ *  meeting or conversation first; with `markedWrong`, the decisions whose mark stands, newest mark first.
  *  A cursor is replayed with the filters it was made with. */
 export async function listReviewQueue(
   id: { org: string; namespace: string },

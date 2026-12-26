@@ -23,6 +23,12 @@ List the tables `insights.query` can read: each column with its type and meaning
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all` | `loom_insights_catalog` | `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
@@ -53,6 +59,12 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists,
 | `limit` | `int` | `100` | Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. |
 | `doc_sets` | `dict[str, DocSetSpec] \| None` | `None` | Named document sets, each the documents the caller may read that its filters keep, which the statement reads as tables `docs_<name>` holding no text; at most `insights_doc_sets_max` sets (8 by default). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all` | `loom_insights_query` | `audience`, `include_per_item`, `org`, `reply_chars` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

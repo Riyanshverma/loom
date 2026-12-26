@@ -356,9 +356,11 @@ operation.
   while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
-  Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
-  through `loom_op`. It sets a collection's archive ([archived sources](#archived-sources))
-  and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
+  Governance (attribution opt-out, decision categories) tabs;
+  `loom call collection.settings_set`; over MCP, through `loom_op`. It sets a collection's
+  archive ([archived sources](#archived-sources)), its
+  [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out) and its
+  [decision categories](#a-conversations-decisions).
 - `person.alias_add` ([reference](../reference/operations/person.md#personalias_add)):
   in the dashboard, Users → a person → Aliases, where an org admin enters an alias;
   `loom call person.alias_add` ([a person's email aliases](#a-persons-email-aliases)).
@@ -1587,9 +1589,12 @@ data sets with their declared words and their capability ceiling, and when it ra
 null when no source here holds one. Its ceiling is judged for the source as the
 assignment would store it, its access included. `knowledge.source.worker_profiles`
 answers a `spec` for each profile from the same report, its ceiling judged for the
-source that stored it. The preview holds nothing between the two calls, so the
-assignment checks again. Against a server that does not know the operation the command
-prints "This server cannot preview; nothing was written." and exits 2.
+source that stored it. When the reports cannot be read, the preview fails, and
+`knowledge.source.worker_profiles` still lists every profile, each with a null `spec`,
+and the answer's `degraded` names `spec_unread`, so a failed read never hides an
+approval to revoke. The preview holds nothing between the two calls, so the assignment
+checks again. Against a server that does not know the operation the command prints
+"This server cannot preview; nothing was written." and exits 2.
 
 - An agent's source lives only in that agent's own namespace, and a source of any
   other worker subject only in a shared namespace; every reader of the namespace reads
@@ -3520,7 +3525,10 @@ and the admin labels each correct or incorrect. The labels' Wilson lower bound a
 Loom ships serves strong links until its labels put it below the floor; a rule of your
 own serves leads until its labels pass. A new version starts with no labels
 ([extractor audits](../architecture/links.md#extractor-audits),
-[auditing extractors](../guides/source-profiles.md#auditing-extractors)).
+[auditing extractors](../guides/source-profiles.md#auditing-extractors)). `sample` is
+refused with 403 `field_class_not_granted` to a request a
+[field class](../architecture/sharing.md#field-classes) of the namespace is hidden
+from.
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with
@@ -4887,7 +4895,7 @@ never from the model. A document read without its hidden passages stores its quo
 without a turn or character range, since the text read no longer lines up with the
 revision's. The decision is written with `valid_at` set to when its outcome quote was
 said, else to the conversation's time. Every read serves where a decision came
-from in `origin` (`meeting`, `chat`, `document` or `recorded`), and the single-row reads
+from in `origin` (`meeting`, `chat`, `email`, `issue`, `document` or `recorded`), and the single-row reads
 and the decision reads its outcome quote in `quote`
 ([where a decision came from](tasks-and-decisions.md#where-a-decision-came-from)).
 A meeting decision's edge also holds its check flags: the numbers, names and glossary
@@ -4895,6 +4903,110 @@ terms of its text and quotes, and the words close in spelling to a glossary term
 person to check against the recording. The pass reads the namespace's glossary and entity
 types once per document for them, and calls no model
 ([check flags](tasks-and-decisions.md#check-flags)).
+
+#### A conversation's decisions
+
+A meeting transcript, a Slack thread or channel day, an issue thread and an email thread
+are mined as a conversation; a pull request's description is mined as its own kind, and
+any other document as a design document. Each decision mined from a conversation takes
+one of the namespace's decision categories: the list its `decision_categories` holds,
+else the defaults `product`, `engineering`, `operations`, `commercial`, `people` and
+`policy`. A category the model names that is not on the list reads `other`, unless the
+decision restates one already recorded from the conversation, which keeps its category
+and so its key. A change to the list applies to decisions mined from then on; those
+already mined keep theirs.
+
+An admin sets the list on a namespace with `namespace.register` and on a collection with
+`collection.settings_set`: at most 24 categories, each up to 40 lower-case letters,
+digits, spaces, `_` and `-`, stored each once with runs of spaces collapsed. An empty
+list stores none, so the defaults apply again. `namespace.get` and `collection.list` read
+it back, and the settings dialog's Governance tab edits it as **Decision categories**
+([dashboard](dashboard.md)). A write that sets it is refused with 503
+`rollout_incomplete` until every live server runs the build that keeps it.
+
+```bash
+loom call collection.settings_set org=acme namespace=col-plans decision_categories:='["billing", "data platform", "hiring"]'
+```
+
+A decision mined from a conversation names a person only where a quote says so. The
+model proposes a decision maker, an owner and a due date, each with the quote that states
+it; Loom stores one only when that quote is found in the conversation's text within one
+turn, that turn names a speaker and a person wrote it (a bot's, an integration's or an
+agent's turn states no one), and a verb the quote holds says it of the person the model
+proposed, `I` reading as the speaker. Each verb is read in the whole sentence that
+holds it, so a condition or a question the quote leaves out still counts: quoting "I'll
+ship it Friday" from "If the load test passes, I'll ship it Friday." commits no one. A
+sentence ends at a closing mark, a blank line, a list item's line or the dot after a
+lettered option ("plan B."); one line break continues it, as a wrapped line does, and the
+dot of an initial or a common abbreviation ("J. Smith", "etc.", "Dr.") ends none. A list
+item is also read with the sentence that introduces its list, the last one before its
+first item unless that one asks a question: under "If staging is green:" or "If staging
+is green, here is the plan.", the item "- I'll run the migration" commits no one. People
+joined as a group ("Dana and Sam decided", "Dana and I will", "assigned to Dana, Sam and
+Lee") name no one person:
+
+- **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
+  agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
+  proposed the decision is not its maker. A questioned sentence names no one, nor does
+  one hedged, conditional or negated before its verb ("Maybe P decided", "I think P
+  approved it", "we did not agree with P's call", "Nobody agreed with P's call", "I
+  don't think P approved it"), while a "nobody" of another clause does not ("Nobody
+  objected, so we went with P's call" names P). What was decided may itself be hedged or
+  negated: "P decided we should not ship" names P.
+- **Owner**: "I will" or "I'll" said by P, "P will", "P owns" or "assigned to P". A
+  hedged, negated, conditional or questioned sentence ("maybe", "should", "I'd", "I
+  guess", "someone", "assuming", "as long as", "in case", "I will not", "is not assigned
+  to P", "P will no longer own it", "Will Dana take it?") commits no one, nor does a
+  group ("we", "the team"). The whole sentence counts, each of its clauses: "If the load
+  test passes, I'll ship it" commits no one.
+- **Due date**: the date the owner committed to, so only beside an owner a quote states,
+  only from a quote said in the same turn as the owner's (a date another speaker asks for
+  is no one's commitment), and only in a sentence that ties it to the owner's commitment:
+  the commitment nearest before the date in its sentence, else the first after it, must
+  be the owner's. Said by Quinn, "Sam will review it and I'll ship it Friday" gives Sam
+  no due date, and "I'll update the form. Legal needs it by Friday." gives Quinn none.
+  That sentence must state the commitment plainly ("If the load test passes, I'll ship it
+  Friday" and "I'll ship it by Friday?" set none), and the whole date wording the turn
+  holds around its words, less a leading "by" or "on" and "the" or "this", must be one
+  of: an ISO date, a day name (the next such day after the day the quote was said),
+  `today`, `tomorrow`, `end of week` (its Friday), `next week` (its Monday) or
+  `end of month`, read on the day the quote was said in `LOOM_DEPLOYMENT_TIME_ZONE`
+  (default UTC). A turn that keeps no time of its own, as on a meeting page, is read on
+  the day the meeting was held, never the day the page was last edited, and with neither
+  a relative date sets none. Other wording ("by the end of next week", "Friday after
+  next", "next Friday", "on Fridays", "Friday the 13th", "Friday, March 20") sets no due
+  date, even where the quote holds only its "next week" or "Friday", while words after
+  the date that place it against no other day leave it as it is ("by Friday, before the
+  freeze" is Friday); the turn's words for the date are kept in `due_text`.
+
+Each is stored with basis `stated`, the person by the name the quote gives, less any
+capitalised words before the name the model proposed ("Ultimately Dana decided" stores
+Dana) ([who decided, who owns it](tasks-and-decisions.md#who-decided-who-owns-it)), and
+with the person keys of the conversation's participant the quote names, which the
+conversation's writer identified: the speaker for `I` or the speaker's own name, else
+the one participant of that name, else the one whose name holds it ("Dana" of "Dana
+Smith"). A name no participant answers to, or several do, is stored with no keys, and a
+name is never looked up anywhere else. A keyed person gets the decision's
+`decision:maker:` or `decision:owner:` tags, which the owner and maker filters and person
+erasure read. An issue thread whose head names one assignee (`Assignee: <name>`, which
+a Linear issue's document holds) and no quoted owner gives that person as its decisions'
+owner with basis `field`: a lead, unconfirmed until a person confirms or corrects it,
+keyed as the thread's participant with that display name, or by name alone when the
+assignee never wrote in the thread. A line that lists people ("Dana, Sam", "Dana and
+Sam") or holds a placeholder for no one ("Unassigned", "none") gives no lead; a writer
+leaves the line out, or empty, for an issue no one is assigned. A mined decision with no
+attribution stores no decision maker: the mining agent is only its writer. Until every
+live server keeps the people fields, a mined decision stores none of them.
+
+Each run of a conversation sets the people of the decisions it restates as well as the
+new ones: a decision mined before every server kept people, or restated in a thread that
+has since named its owner, gains them, while the rest of its row stays as it is. A stated
+decision maker, or a stated owner and the due date it committed to, that a later run's
+reply leaves out is kept while that run restates the decision as stored; a run that
+finds the decision changed records only the people its own quotes state of it. An
+assignee lead is read from the issue's head as it is on each run. A decision whose
+outcome is recorded keeps the people it has, since recording it again would lose the
+outcome.
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the
@@ -5716,8 +5828,11 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   check's result, a quota the window passes as a warning.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
-recording files, and with `include_turns: true` a page of 200 turns and a
-`next_turns_cursor` to read the next. In the Python SDK it is
+recording files, and with `include_turns: true` a page of at most 200 turns and a
+`next_turns_cursor` to read the next. Each turn's `char_start` and `char_end` count the
+whole text the read serves (the answer's `content` when the reply budget does not cut
+it), so the slice between them is the turn's text as served, without the
+[hidden passages](#hidden-text) the read leaves out. In the Python SDK it is
 `agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
 prints each turn's speaker, offset, UTC time and text; the Documents page's preview lists the
 turns above the extracted text.
@@ -6594,6 +6709,12 @@ for the whole of the BM25 leg's list
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The page
 and every field of its hits are the same either way.
 
+The BM25 leg finds a word written inside a sentence of Chinese, Japanese, Thai, Lao,
+Khmer or Myanmar, which put no spaces between words: the stored text and the query are
+split into words with ICU's dictionaries, so `研究` finds `这项研究将在明年发表。`. Korean is
+split at its spaces, so a word matches with the particle written joined to it
+([the word split](../architecture/clickhouse.md#the-word-split)).
+
 ### Fusion, preferences and rewriting
 
 A fused search scores each hit, for every leg that ranked it, `w / (k + rank)`, its rank
@@ -6676,8 +6797,10 @@ Drive) or the time of the chat's last message, and it is the date the date filte
 
 `knowledge.synthesize`'s `cited_chunks` and `knowledge.citations.check`'s `found`
 answers carry the same field (with `include_turns` on both); their ranges count the
-document's text. `context.pack` lists it per line in `discussion`, and agent text prints
-it in each line's bracket after `date=`:
+document's stored text, the `content` of a `knowledge.get` that leaves no hidden passage
+out before them, and a quote check places no quote in a document with one left out.
+`context.pack` lists it per line in `discussion`, and agent text prints it in each
+line's bracket after `date=`:
 
 ```text
 - [knowledge:team/https://api.zoom.us/v2/meetings/abc/recordings#00:00–05:12 source=knowledge date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34 link=https://zoom.us/rec/share/xyz] Ben: Drop the Redis session cache…
@@ -6852,9 +6975,11 @@ and a search at a record time, and they only narrow the namespaces the request r
 - `match: "all"` keeps a chunk when its text or its context (title, description,
   breadcrumb) holds every word of the query. The default, `any`, leaves the lexical leg
   to match on one word. A word is what the lexical leg matches: a run of letters or
-  digits of three bytes or more, in any case. A query that holds no word is not
-  narrowed. A query of more than 32 words is refused with 422 `TOO_MANY_TOKENS`:
-  shorten it, or send `contains`.
+  digits of three bytes or more, in any case, where a run of Chinese, Japanese, Thai,
+  Lao, Khmer or Myanmar text is split into the words ICU's dictionaries find
+  ([the word split](../architecture/clickhouse.md#the-word-split)). A query that holds
+  no word is not narrowed. A query of more than 32 words is refused with 422
+  `TOO_MANY_TOKENS`: shorten it, or send `contains`.
 - `contains` keeps a chunk when its text holds the string as written, in any case: 1 to
   200 characters. It finds what words split: an error code, a UUID, a hyphenated setting
   name, a quoted log line. It reads the chunk's text and not its context. A string that
@@ -7467,8 +7592,9 @@ write time ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `order: "recent"` on `knowledge.search` answers "the latest documents that mention this
 word": the documents with a chunk whose text or context holds at least one word of the
-query, newest first, one hit per document. A word is a run of letters or digits, and the
-search matches those of three bytes or more, as the lexical leg does. A query whose words
+query, newest first, one hit per document. A word is a run of letters or digits, or a
+word of a run of Chinese, Japanese, Thai, Lao, Khmer or Myanmar text, and the search
+matches those of three bytes or more, as the lexical leg does. A query whose words
 are all shorter matches them instead, so `UI` matches `ui`. Ranking by relevance and
 sorting that page by date returns the newest of the most relevant documents, which is
 another answer.
@@ -8557,7 +8683,9 @@ they say. Agents never read a marked passage:
 - `knowledge.get` serves the text without it, as if the paragraphs around it were
   written next to each other, and says so: `hidden_omitted` counts the passages left out
   and `hidden_note` is the sentence to show. A whole-text write built on that read
-  removes them. `lines` and `knowledge.grep` number the lines of that text.
+  removes them. `lines` and `knowledge.grep` number the lines of that text, and a
+  meeting's or chat's turn ranges (`include_turns`) count it: a turn the passage holds
+  whole is not listed.
 - `knowledge.outline` and `knowledge.synthesize` leave its chunks out and count them in
   `hidden_omitted`; a quote check compares against the text without it, and a list
   preview stops before it.
@@ -11693,7 +11821,8 @@ a decision's **More** menu.
   namespaces a search reads. The lexical leg reads the stored counts of the query's
   words in a namespace whose postings are complete, one row for each chunk that holds
   one of them, so a word most chunks hold costs the most; in any other namespace it
-  splits the context and text of every live chunk into words. Neither ranking reads a
+  reads the words of every live chunk, stored at insert for a chunk of Chinese, Japanese
+  or Thai text and split from the context and text of any other. Neither ranking reads a
   vector or a stored text: both are read at the keys of the page's rows
   ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
   A search inside the sources named by `uri_prefix` scans only their chunks in the
@@ -11704,6 +11833,18 @@ a decision's **More** menu.
   vector of every chunk a query word matched, which the ranking does not read. Under
   load its searches were refused by the session-protection check each one runs, not by
   the vector statement.
+- **A Latin word written against Chinese or Japanese text with no space**
+  (`使用ClickHouse`) is found by the lexical leg in a namespace whose postings are
+  complete, with `match: "any"`. A query that holds the word alone misses it where a
+  statement looks the word up in the text indexes, which hold the whole run: the lexical
+  leg of a namespace ranked from chunk text, `match: "all"` in every mode, and
+  `order: "recent"`. So with `match: "all"`, `query: "ClickHouse"` keeps no chunk
+  `使用ClickHouse存储数据` and `query: "使用ClickHouse存储"` keeps it, since each word of
+  that run is looked up among the chunk's words. A Korean noun is found with its
+  particle (`서울에서`), not without it. Chunks stored before migration 460 hold each run
+  of such text as one word in their postings and document frequencies until the steps of
+  [upgrades](../operations/upgrades.md#keyword-search-in-chinese-japanese-and-thai)
+  rebuild them.
 - **A write at a `source_uri` replaces the document there.** An `add`, an `upsert` and
   each `bulk_add` entry retire the earlier version's text under both storage
   authorities. `replace: true` on `bulk_add` also skips an entry its live document

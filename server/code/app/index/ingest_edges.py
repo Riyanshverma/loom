@@ -612,13 +612,12 @@ async def _go_lane_context(
     name_table: dict[str, list[tuple[str, str, str]]],
 ) -> dict[str, Any] | None:
     """Which repository directory each import alias of a Go file names (through the module index),
-    and one keyed read of the rows the file's derivation may consult: the concrete methods an
-    interface declared here could be satisfied by, and the struct fields its receiver chains walk.
+    and one keyed read of the rows the file's derivation may consult (`candidate_method_keys`).
     None for any other language."""
     if pf.lang != "go":
         return None
     from server.code.domain.extract.go_implementors import (
-        candidate_method_ids,
+        candidate_method_keys,
         go_clauses_of,
         implementor_type_names,
         struct_embeds,
@@ -644,9 +643,10 @@ async def _go_lane_context(
             await repo.name_candidates(org, ns, type_names[:400]),
             "go",
         )
-    wanted_ids = candidate_method_ids(pf, name_table)
-    if wanted_ids:
-        rows = await repo.symbols_by_ids(org, ns, wanted_ids[:2000])
+    wanted = candidate_method_keys(pf, name_table)
+    if wanted:
+        # At most 500 keys a file, so one file's read stays bounded
+        rows = await repo.symbols_by_keys(org, ns, wanted[:500])
         lane_context["go_method_sigs"] = {
             str(r["symbol_id"]): str(r.get("signature") or "") for r in rows
         }

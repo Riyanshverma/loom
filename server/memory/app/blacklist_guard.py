@@ -203,6 +203,10 @@ _cached_version: tuple[int, int] = (-1, -1)  # ClickHouse-only: the watermark of
 # Monotonic; throttles the version-watermark query, or under Postgres the pool read of the
 # generations in a process without a fresh listener.
 _last_version_check: float = 0.0
+# Monotonic: ClickHouse-only, when a write last asked for a watermark read that began after
+# it (`read_again`). A time of its own: a check already reading writes `_last_version_check`
+# when it ends, and would take back a request made by setting that one to 0.
+_read_again_at: float = 0.0
 _loaded_at: float = 0.0  # monotonic; when every org's rows were last read (the TTL backstop)
 _lock = threading.Lock()
 # A refresh takes its ticket after it reads the generations (or the watermark), and never
@@ -296,13 +300,22 @@ def invalidate_cache(org: str) -> None:
         _dirty = True
 
 
+def read_again() -> None:
+    """Have the next check read the watermark whatever the interval: the caller read a head a
+    blacklist sweep deleted, so a pattern this process may not have read is in force. Under
+    the Postgres authority the generations already say so."""
+    global _read_again_at
+    _read_again_at = time.monotonic()
+
+
 async def _is_stale() -> bool:
     # Cheap path first: in-process dirty flag, then a hard TTL backstop, then under
-    # ClickHouse-only a version watermark read at most once per check interval. The throttle
-    # bounds the CH read rate under busy memory.set traffic: an unchanged version restarts
-    # the interval, so a write does not pay for the read. Under the Postgres authority the
-    # generations say which orgs moved (`_ensure_loaded`), and the TTL still bounds a change
-    # none shows: one whose bump failed after its row was written.
+    # ClickHouse-only a version watermark read at most once per check interval, or at once
+    # when a write asked for it (`read_again`). The throttle bounds the CH read rate under
+    # busy memory.set traffic: an unchanged version restarts the interval, so a write does
+    # not pay for the read. Under the Postgres authority the generations say which orgs moved
+    # (`_ensure_loaded`), and the TTL still bounds a change none shows: one whose bump failed
+    # after its row was written.
     global _last_version_check
     if _dirty:
         return True
@@ -313,7 +326,10 @@ async def _is_stale() -> bool:
 
     if pg.enabled():
         return False
-    if (now - _last_version_check) >= settings.blacklist_version_check_interval_seconds:
+    if (
+        now - _last_version_check >= settings.blacklist_version_check_interval_seconds
+        or _last_version_check <= _read_again_at
+    ):
         current = await _current_version()
         if current != _cached_version:
             return True
@@ -388,6 +404,7 @@ async def _refresh_cache() -> None:
     # below sees, and so was one a refresh that took an earlier ticket saw. Both read with
     # sequential consistency: on a lagging replica the rows could otherwise predate the
     # watermark they follow.
+    began = time.monotonic()
     with sequential_reads():
         if pg.enabled():
             seeds, new_version = await _generations(), None
@@ -410,7 +427,7 @@ async def _refresh_cache() -> None:
             _cached_version = new_version
         else:
             _pool_generations = seeds
-        _last_version_check = _loaded_at = time.monotonic()
+        _last_version_check, _loaded_at = began, time.monotonic()
 
 
 async def _refresh_orgs(seeds: Mapping[str, int]) -> None:

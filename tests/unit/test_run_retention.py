@@ -17,6 +17,7 @@ from server.memory.app import run_retention as rr
 from server.memory.app.expiry import FailedMirrors
 from server.memory.domain import protection
 from server.memory.store import protection_gate
+from server.memory.store.pg_memory import SourceDeletedError
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.memory_rows import memory_head
 
@@ -591,6 +592,33 @@ def test_a_row_verified_since_the_run_was_read_is_retained_and_the_rest_are_revi
     assert tries == [2, 1]
     assert (list(store.written), list(store.reemitted)) == (["k2"], [_identity("k2")])
     assert (counts.retained, getattr(counts, counted)) == (1, 1)
+
+
+@pytest.mark.parametrize(("mode", "counted"), [("demote", "demoted"), ("expire", "expiring")])
+def test_a_row_deleted_since_the_run_was_read_leaves_the_rest_revised(
+    monkeypatch: pytest.MonkeyPatch, mode: str, counted: str
+) -> None:
+    """Fails when one row deleted while the retention runs leaves every other fact of the run
+    as it was: the insert refuses the batch whole."""
+    store = _Store([_head(1, confidence=0.8), _head(2, confidence=0.8)])
+    write, tries = store.write_versions_by_ids, 0
+
+    async def deleted_meanwhile(org: str, ids: list[str], update: Any, **kw: Any) -> int:
+        nonlocal tries
+        tries += 1
+        live = [mid for mid in ids if mid in store.heads]
+        if tries == 1:
+            for mid in live:
+                update(store.heads[mid])
+            del store.heads[ids[0]]
+            raise SourceDeletedError("the memory was deleted while it was read")
+        return await write(org, live, update, **kw)
+
+    monkeypatch.setattr(store, "write_versions_by_ids", deleted_meanwhile)
+    counts = _retain(monkeypatch, store, mode)
+    assert tries == 2
+    assert (list(store.written), list(store.reemitted)) == (["k2"], [_identity("k2")])
+    assert getattr(counts, counted) == 1
 
 
 def test_run_complete_threads_retain_and_the_server_default(monkeypatch) -> None:

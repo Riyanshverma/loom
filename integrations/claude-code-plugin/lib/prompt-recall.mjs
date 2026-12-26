@@ -530,9 +530,9 @@ const EXPLAINED = {
   // `(refuted by <key>, <day>)` and `(set aside: <reason>, <day>)`, the same kind of label.
   refuted: /\(refuted by\b/,
   "set aside": /\(set aside:/,
-  // A meeting or chat decision no person confirmed: words in the same label,
-  // `(unconfirmed meeting)` or `(undecided, unconfirmed chat)`.
-  unconfirmed: /\((?:[^()]*, )?unconfirmed (?:meeting|chat)\b/,
+  // A meeting, chat, email or issue decision no person confirmed: words in the same
+  // label, `(unconfirmed meeting)` or `(undecided, unconfirmed issue)`.
+  unconfirmed: /\((?:[^()]*, )?unconfirmed (?:meeting|chat|email|issue)\b/,
   // An undecided row read from a PR description by an author the forge does not show as
   // trusted: words in the same label, `(undecided, from an unverified PR author)`.
   "unverified PR author": /\((?:[^()]*, )?from an unverified PR author\b/,

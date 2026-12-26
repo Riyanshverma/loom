@@ -348,6 +348,73 @@ async def test_a_row_whose_text_holds_the_other_spelling_is_served_so_until_it_i
     assert "Date" not in types and json.loads(rendered) == WRITTEN, (types, rendered)
 
 
+# Objects whose keys, read as paths, give one path two values, which the JSON column refuses,
+# or a value and members, of which the text it renders loses the value.
+REPEATED: dict[str, dict[str, Any]] = {
+    "two-values": {"plain": "a tide", "tide.high": 1.0, "tide": {"high": 2, "low": None}, "n": 2},
+    "value-and-members": {"plain": "a tide", "tide": "spring", "tide.high": 2, "n": 2},
+}
+
+
+@pytest.mark.parametrize("shape", list(REPEATED))
+async def test_an_object_that_gives_one_path_two_values_is_stored_as_written(
+    client: httpx.AsyncClient, me: dict[str, str], shape: str
+) -> None:
+    """Fails when such an object reaches the JSON column: the insert is refused, the call
+    answers 500, and the key's fences hold its next write until they expire; or the read
+    serves the column's text, a value short."""
+    value = REPEATED[shape]
+    first = await _ok(
+        client, me, "memory.set", memory_key="tide", value=value, wait_for_verdict=True
+    )
+    served = await _served(client, me, "tide", first["memory_id"])
+    assert served == {op: [value] for op in served}
+    text = json.dumps(value)
+    for op, body in (("memory.search", {"query": "a tide"}), ("namespace.snapshot", {})):
+        answer = await _ok(client, me, op, **body)
+        assert any(text in t for t in _texts(answer)), f"{op}: {json.dumps(answer)[:600]}"
+
+    # The other writers of a value, and a version written without a new one.
+    revised = {**value, "plain": "a neap tide"}
+    updated = await _ok(client, me, "memory.update", memory_key="tide", value=revised)
+    await _ok(client, me, "memory.lock", memory_key="tide", reason="kept")
+    got = await _ok(client, me, "memory.get", memory_key="tide")
+    assert (got["value"], got["content_sha256"]) == (revised, updated["content_sha256"])
+    entry = {"memory_key": "bulk-tide", "value": {**value, "plain": "a spring tide"}}
+    await _ok(client, me, "memory.bulk_set", entries=[entry])
+    got = await _ok(client, me, "memory.get", memory_key="bulk-tide")
+    assert got["value"] == entry["value"]
+
+    # A number of such a row is read from its text too.
+    counted = await _ok(client, me, "memory.aggregate", agg_func="count", group_by=["n"])
+    assert [(r["group"], r["metric"]) for r in counted["rows"]] == [({"n": "2"}, 2.0)]
+    summed = await _ok(
+        client, me, "memory.aggregate", agg_func="sum", agg_field="n", filter={"n": "2"}
+    )
+    assert [r["metric"] for r in summed["rows"]] == [4.0]
+
+    # A period's correction, and a restore of the namespace's snapshot.
+    now = datetime.now(UTC)
+    period = {"valid_from": now - timedelta(days=3), "valid_to": now - timedelta(days=2)}
+    amended = {**value, "plain": "a low tide"}
+    await _ok(
+        client,
+        me,
+        "memory.amend",
+        memory_key="bulk-tide",
+        value=amended,
+        **{at: when.isoformat() for at, when in period.items()},
+    )
+    history = await _ok(client, me, "memory.history", memory_key="bulk-tide")
+    assert amended in _objects(history)
+    snapshot = await _ok(client, me, "namespace.snapshot")
+    target = f"{me['namespace']}-back"
+    restored = await _ok(client, me, "namespace.restore", target_namespace=target, payload=snapshot)
+    assert restored["restored"]
+    got = await _ok(client, {**me, "namespace": target}, "memory.get", memory_key="tide")
+    assert got["value"] == revised
+
+
 async def test_what_the_json_column_drops_is_served_as_before(
     client: httpx.AsyncClient, me: dict[str, str], ch_client: Any, control_plane_url: str
 ) -> None:

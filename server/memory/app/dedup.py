@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any, Literal
 
 from server.core import label_scope, pg
@@ -478,7 +479,7 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
 
         def _leave(head: MemoryRow) -> bool:
             if still is not None and not still(head):
-                return True  # no longer the pair: a 404, whatever its lock
+                return True  # no longer the row the decision names, whatever its lock
             _lock.assert_unlocked(head, "delete", op="memory.dedup_resolve")
             return False
 
@@ -490,6 +491,9 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
 
     def _this_pair(head: MemoryRow) -> bool:
         return head.status == "duplicate" and head.duplicate_of == canon_row.memory_id
+
+    def _same_text(head: MemoryRow) -> bool:
+        return head.content_sha256 == canon_row.content_sha256
 
     async def _clear_flag() -> None:
         if not await memory_repo.clear_duplicate_tag(
@@ -511,7 +515,10 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
         _lock.assert_unlocked(canon_row, "delete", op="memory.dedup_resolve")
         await protection_gate.refuse_early([canon_row], "delete")
         await _clear_flag()
-        canonical_tombstoned = await _tombstone(canon_row)  # False: deleted since
+        # False for a canonical deleted or rewritten since, and for one that kept changing:
+        # with the flag cleared, the request sent again would find no pair.
+        with suppress(pg_memory.AdmissionContendedError):
+            canonical_tombstoned = await _tombstone(canon_row, still=_same_text)
     elif input.decision == "keep_both":
         await _clear_flag()
 

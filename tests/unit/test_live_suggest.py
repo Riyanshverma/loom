@@ -1,20 +1,25 @@
 """A refused ad hoc statement offers the live source's operations, those reading the
-tables it names first, and an excerpt of the schema of the tables it most likely meant,
-within fixed bounds; an operation the caller's audience excludes is never offered."""
+tables it names first, the proven queries over those tables, and an excerpt of the schema
+of the tables it most likely meant, within fixed bounds, and only the proven queries the
+bound leaves listed are served; an operation the caller's audience excludes is never
+offered."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.live.api.models import ProvenQueryOut
 from server.live.app import query, registrations
 from server.live.domain import outcomes, schema_text, sqltext, suggest
 from server.live.domain.guard import GuardRefusal
 from server.live.domain.model import Operation, Spec
+from server.live.domain.proven import ProvenParam
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration, source_row
 from tests.fixtures.live.registrations import reach
 
@@ -149,6 +154,35 @@ def test_a_rewrite_stays_within_its_bound_cutting_columns_then_a_table_then_oper
     assert (len(least["operations"]), least["excerpt"]) == (2, [])
 
 
+def test_proven_queries_are_cut_after_the_excerpt_and_before_operations() -> None:
+    wide = [_object("db.events", 200, "c" * 80), _object("db.daily", 200, "c" * 80)]
+    ops = [{"op": f"team/events/op{i}", "title": "t"} for i in range(3)]
+    proven = [{"statement": f"SELECT {i} FROM db.events", "memory_key": f"k{i}"} for i in range(3)]
+    base = {"text": "x", "rule": "syntax"}
+    whole = suggest.bounded_rewrite(base, ops, wide, proven=proven)
+    assert len(json.dumps(whole, ensure_ascii=False, separators=(",", ":"))) <= 4000
+    assert (len(whole["operations"]), whole["proven_queries"]) == (3, proven)
+    assert whole["excerpt"]
+    # The excerpt is cut before a proven query goes, then they go from the last, the
+    # operations kept; one too long alone never shows.
+    long = [{"statement": "x" * 1200, "memory_key": f"k{i}"} for i in range(3)]
+    cut = suggest.bounded_rewrite(base, ops, wide, proven=long)
+    assert len(cut["proven_queries"]) == 3 and len(cut["excerpt"]) == 1
+    longer = [{"statement": "x" * 1300, "memory_key": f"k{i}"} for i in range(3)]
+    too_long = {"statement": "x" * 4000, "memory_key": "k9"}
+    fewer = suggest.bounded_rewrite(base, ops, wide, proven=[*longer, too_long])
+    assert len(fewer["operations"]) == 3
+    assert [q["memory_key"] for q in fewer["proven_queries"]] == ["k0", "k1"]
+    # A first query under the bound alone, but not beside the rewrite's other keys, is
+    # left out alone: the shorter ones after it still show.
+    crowded = {"statement": "x" * 3960, "memory_key": "k8"}
+    after = suggest.bounded_rewrite(base, [], [], proven=[crowded, *proven])
+    assert [q["memory_key"] for q in after["proven_queries"]] == ["k0", "k1", "k2"]
+    # None lists no key; an empty list says none ran over the tables.
+    assert "proven_queries" not in suggest.bounded_rewrite(base, ops, wide)
+    assert suggest.bounded_rewrite(base, ops, wide, proven=[])["proven_queries"] == []
+
+
 @pytest.fixture
 def spec(monkeypatch: pytest.MonkeyPatch) -> list[Operation]:
     """The operations of the active spec `suggestion_rewrite` reads."""
@@ -183,6 +217,77 @@ async def test_an_operation_the_audience_excludes_is_never_offered(
     assert rewrite["rule"] == "required_filter"
     assert rewrite["text"].startswith("Reads of db.events must filter on day")
     assert rewrite["excerpt"][0].startswith("Table db.events")
+
+
+def _proven(
+    key: str, statement: str = "SELECT count() FROM db.events WHERE day = {p1:String}"
+) -> tuple[Any, ProvenQueryOut]:
+    """A proven query over db.events, offered with a record at `key`."""
+    query_out = ProvenQueryOut(
+        statement=statement,
+        params=[ProvenParam(name="p1", type="String")],
+        example={"p1": "2026-11-02"},
+        tables=["db.events"],
+        memory_key=key,
+    )
+    return SimpleNamespace(memory_key=key), query_out
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The keys of the records each refusal served, as `note_shared_served` notes them."""
+    noted: list[list[str]] = []
+    monkeypatch.setattr(
+        query.proven,
+        "note_shared_served",
+        lambda op, org, ns, rows: noted.append([r.memory_key for r in rows]),
+    )
+    return noted
+
+
+async def test_a_refused_statement_offers_the_proven_queries_over_the_tables_it_names(
+    spec: list[Operation], served: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a refusal of a ClickHouse statement leaves out the proven queries over
+    the source's tables it names, or when a statement the switches refuse lists them."""
+    asked: list[list[str]] = []
+    offered = _proven("proven_query:events:0a1b2c3d4e5f:6a7b8c9d0e1f")
+
+    async def examples(row: Any, tables: list[str]) -> list[Any]:
+        asked.append(tables)
+        return [offered]
+
+    monkeypatch.setattr(query.proven, "examples", examples)
+    row = source_row(clickhouse_registration())
+    refusal = GuardRefusal("required_filter", "db.events", "day")
+    named = _asked("SELECT * FROM db.events JOIN db.other USING (id)")
+    rewrite = await query.suggestion_rewrite(row, named, reach(), refusal)
+    assert rewrite["proven_queries"] == [offered[1].model_dump(mode="json")]
+    assert asked == [["db.events"]] and served == [[offered[0].memory_key]]
+    disabled = await query.suggestion_rewrite(row, named, reach(), None)
+    assert "proven_queries" not in disabled and len(asked) == 1 and len(served) == 1
+
+
+async def test_a_proven_query_the_rewrite_s_bound_leaves_out_is_never_served(
+    spec: list[Operation], served: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a record whose proven query the rewrite's bound cut is noted as served:
+    the request's read receipts and exposure ledger would name a record the caller never
+    read."""
+    long = "SELECT count() FROM db.events WHERE day = {p1:String} AND note = '" + "x" * 1500
+    offered = [_proven(f"k{i}", f"{long}{i}'") for i in range(3)]
+
+    async def examples(row: Any, tables: list[str]) -> list[Any]:
+        return offered
+
+    monkeypatch.setattr(query.proven, "examples", examples)
+    refusal = GuardRefusal("required_filter", "db.events", "day")
+    named = _asked("SELECT * FROM db.events")
+    rewrite = await query.suggestion_rewrite(
+        source_row(clickhouse_registration()), named, reach(), refusal
+    )
+    listed = [q["memory_key"] for q in rewrite["proven_queries"]]
+    assert listed == ["k0", "k1"] and served == [listed]
 
 
 async def test_a_spec_s_statements_are_read_once_per_digest(

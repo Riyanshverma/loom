@@ -32,9 +32,9 @@ SDK_COMMANDS = {
     "proposals": "List a namespace's pending proposals, read one whole, accept or reject by "
     "the hash of the text that was read, and read or set the namespace's review rule "
     "(`loom proposals --help`).",
-    "review": "List the meeting and Slack decisions that wait for review, read one with the "
-    "quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the "
-    "text you read (`loom review --help`).",
+    "review": "List the decisions of meetings and chat, email and issue threads that wait "
+    "for review, read one with the quote it was mined from, and confirm, edit, mark wrong or "
+    "withdraw by the hash of the text you read (`loom review --help`).",
     "history": "Read what a memory key or a namespace held at another time, or what a run "
     "was served, with what the answer covers (`loom history --help`).",
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
@@ -88,8 +88,8 @@ SDK_COMMANDS = {
     "lookup": "Print where a name is defined, what calls it, or what a file declares, from the "
     "code index of this checkout's repository, one place a line (`loom lookup --help`).",
     "suites": "List and read a namespace's regression suites, publish one from a file, retire "
-    "one, dismiss draft cases, and read or record the results of its cases "
-    "(`loom suites --help`).",
+    "one, dismiss drafts, read or record case results, and draw, label and report on a "
+    "decision sample (`loom suites --help`).",
     "definitions": "List the names whose definitions in a namespace differ, and record by hash "
     "that two both apply or that they disagree, or withdraw that record "
     "(`loom definitions --help`).",
@@ -113,9 +113,9 @@ SDK_COMMANDS = {
     "runs": "List your active runs and a PR's runs, read one run whole, grade a closed run "
     "and retract a run's credit (`loom runs --help`; `loom history run` prints the text a "
     "run was served).",
-    "guardrails": "Show, set and clear the extraction rules of an org or a namespace, and "
-    "list, add, remove and sweep the patterns a namespace never saves "
-    "(`loom guardrails --help`).",
+    "guardrails": "Show, set and clear the extraction rules of an org or a namespace, "
+    "list, add, remove and sweep the patterns a namespace never saves, and keep outbound "
+    "screen terms (`loom guardrails --help`).",
     "why": "Print why lines of a file exist: the merged pull requests that last changed them, "
     "the runs behind each and the decisions linked to the file (`loom why --help`).",
     "pr": "Preview and apply the Loom decisions block of a pull request's description "

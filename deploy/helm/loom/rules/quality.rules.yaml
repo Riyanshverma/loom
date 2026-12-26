@@ -1,0 +1,19 @@
+# The quality of mined decisions as a deployment decision stratum measures it. The lease
+# holder's census counts, per origin, the namespaces whose open task's latest report has a
+# figure below the decision quality gate; it names no namespace, and the runbook's first
+# query does. A report changes no setting or source, and neither does the alert.
+groups:
+  - name: loom-quality
+    rules:
+      # The count is read from the store, so every process that reports it reports the
+      # same value, and the max collapses them.
+      - alert: LoomDecisionQualityBelowGate
+        expr: max by (origin) (loom_decision_stratum_below_gate{job="__JOB__"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A deployment decision stratum is below the quality gate for {{ $labels.origin }} decisions"
+          description: "The latest report of an open decision stratum task has a figure below the gate for this origin. No default or setting changed: an admin decides whether to keep mining on. The runbook's first query lists the namespaces and tasks below the gate."
+          runbook_url: __RUNBOOK_URL__#loomdecisionqualitybelowgate

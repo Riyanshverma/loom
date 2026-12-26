@@ -184,7 +184,7 @@
       "title": "Code-plane LLM spend (USD) by stage",
       "chart": "line",
       "source": "traces",
-      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 1 HOUR) AS t, SpanName AS stage, round(sum(toFloat64OrZero(SpanAttributes['gen_ai.usage.cost'])), 4) AS usd FROM default.otel_traces WHERE SpanName IN ('llm.code_answer', 'llm.code_describe', 'llm.code_summary', 'llm.code_query_expand', 'llm.inline_rerank') AND Timestamp > now() - INTERVAL 7 DAY GROUP BY t, stage ORDER BY t"
+      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 1 HOUR) AS t, SpanAttributes['loom.llm.stage'] AS stage, round(sum(toFloat64OrZero(SpanAttributes['gen_ai.usage.cost'])), 4) AS usd FROM default.otel_traces WHERE SpanAttributes['gen_ai.operation.name'] = 'chat' AND SpanAttributes['loom.llm.stage'] IN ('code_answer', 'code_describe', 'code_summary', 'code_query_expand', 'inline_rerank') AND Timestamp > now() - INTERVAL 7 DAY GROUP BY t, stage ORDER BY t"
     }
   ]
 }

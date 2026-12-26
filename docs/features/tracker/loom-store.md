@@ -233,9 +233,11 @@ write the run makes afterwards is labelled from them.
 - **The tracker's own similarity legs.** No worker embeds a binding on Loom's store, and a
   search of item text by the tracker's own legs would scan every item's body: no lexical,
   frame, mention or vector leg reads it, and `tracker.similar` answers from Loom's search.
-  A duplicate check's lexical and frames legs and its error names find nothing on it, a
-  bisect reads no vocabulary and no cause statements from it, and a review brief and a
-  symbol history list no open issue that names a function.
+  A duplicate check's lexical and frames legs and its error names find nothing on it, and
+  its vector leg admits the binding as a read does and answers `not_computed`: it embeds
+  no draft and no item, and reads no vector. A bisect reads no vocabulary and no cause
+  statements from it, and a review brief and a symbol history list no open issue that
+  names a function.
 - **Credential and mapping operations.** `tracker.source.inspect` and a
   `tracker.source.set_mapping` with neither `store` nor `store_spec` refuse a binding on
   Loom's store with `NOT_EXTERNAL`. Its mapping changes once it is
@@ -271,9 +273,12 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   switch back then signs in with it.
 - **What the binding keeps.** Its registry row keeps the other store's settings: on Loom's
   store the external connection, credential and mapping, on the external database the
-  spec. Switching back needs only `store`. On Loom's store the row holds the `repos` and
-  audience containers as Loom's addresses spell them, lower-cased where the kind
-  lower-cases its addresses, as an add on Loom's store does, and keeps the external
+  spec. Switching back needs only `store`. A switch deletes neither the vectors the tracker
+  computed over the external database nor the embedding worker's cursors: no duplicate
+  check reads them while the binding reads Loom's store, and the worker goes on from its
+  cursors once the binding reads the database again. On Loom's store the row holds the
+  `repos` and audience containers as Loom's addresses spell them, lower-cased where the
+  kind lower-cases its addresses, as an add on Loom's store does, and keeps the external
   database's spelling beside them for the switch back. An audience set meanwhile is kept in
   both spellings: a container the namespace already names, as a container or a repository,
   keeps the database's spelling even when sent as the listing spells it, and a new one is

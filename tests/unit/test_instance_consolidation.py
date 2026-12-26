@@ -2738,6 +2738,7 @@ _GROUPED = {
     "tracker_sources",
     "model_calls_off",
     "org_retention",
+    "outbound_screen",
     "directory_erasures",
     "address_history",
 }
@@ -2750,15 +2751,16 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     owner's namespace while it is not deleted; a stewardship target counts while its newest
     assignment names a review interval, the namespace's own while it names a steward; a
     composite read counts once while a version of it serves or waits for approval; a tracker
-    source, the model-call switch, the default retention and an address kept out of the
-    org's directory count with the org's own settings (namespace '') while the source is
-    active, the switch off, the retention set and the address erased, and so does an address
-    that was a person's, once whichever stores saw it; a skill counts while its acts hold a
-    revision that is not void; a closed correction counts while its plan waits for review or
-    was applied in part; a page's link counts when its writer named it in a field, not in
-    the text's frontmatter; an item's link counts when an agent or a person asserted it, not
-    a source's rule; an offload counts until it expires, and a search page never; a
-    session's chunk and a long value's count apart while live."""
+    source, the model-call switch, the default retention, an outbound screen term or
+    detector action and an address kept out of the org's directory count with the org's own
+    settings (namespace '') while the source is active, the switch off, the retention set,
+    the term or action not removed and the address erased, and so does an address that was a
+    person's, once whichever stores saw it; a skill counts while its acts hold a revision
+    that is not void; a closed correction counts while its plan waits for review or was
+    applied in part; a page's link counts when its writer named it in a field, not in the
+    text's frontmatter; an item's link counts when an agent or a person asserted it, not a
+    source's rule; an offload counts until it expires, and a search page never; a session's
+    chunk and a long value's count apart while live."""
     from server.cli import instance_export as exp
 
     def ago(minutes: int) -> str:
@@ -2835,6 +2837,19 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         "INSERT INTO loom.org_retention (org, retention_days, version) VALUES ('o', 0, 1), "
         "('o', 30, 2), ('p', 30, 1)"
     )
+    # o's term t1 and the action of its email detector count together. t2 was removed after
+    # it was live, and its live version is in a part of its own that no merge folds: read
+    # without FINAL, the count would take it. p is another org.
+    screen = (
+        "INSERT INTO loom.content_screen_terms (org, term_id, term, action, removed, version) "
+        "VALUES "
+    )
+    setup += [
+        "SYSTEM STOP MERGES loom.content_screen_terms",
+        screen + "('o', 't2', 'osprey', 'redact', 0, 1)",
+        screen + "('o', 't1', 'falcon', 'block', 0, 1), ('o', 't2', 'osprey', 'redact', 1, 2), "
+        "('o', 'detector:email', '', 'block', 0, 1), ('p', 't1', 'falcon', 'block', 0, 1)",
+    ]
     # o's erasure keeps h1 out of its directory, at the top version over the turn's row;
     # h2 is listed and h3 was removed; p is another org.
     setup.append(
@@ -2913,6 +2928,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("long_value_chunks", "n", 1),
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
+        ("outbound_screen", "", 2),
         ("skills", "n", 1),
         ("skills", "other", 1),
         ("stewards", "n", 2),
@@ -2935,6 +2951,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("long_value_chunks", "n", 1),
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
+        ("outbound_screen", "", 2),
         ("skills", "n", 1),
         ("stewards", "n", 2),
         ("suites", "n", 2),

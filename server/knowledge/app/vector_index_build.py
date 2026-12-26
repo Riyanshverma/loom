@@ -3,6 +3,7 @@ namespaces from before the staging build to their scan (`vector_index_upgrade`),
 core's build (`server/core/vectors/index/build.py`) over the chunk statements of
 `server/knowledge/store/vector_index.py`, with the erasure steps, the embedder, the
 audit log, the worker's pass context and the namespace's retention as its hooks, then
+the check of each namespace's move to a scan or to clusters (`vector_method_move`), then
 the `ivf` build of each namespace whose method is `ivf` (`vector_ivf_build`), then the
 count of every namespace's coded copy (`vector_copy_state`), then the upkeep of every
 clustered copy (`vector_ivf_maintenance`)."""
@@ -19,6 +20,7 @@ from server.knowledge.app import (
     vector_index_upgrade,
     vector_ivf_build,
     vector_ivf_maintenance,
+    vector_method_move,
 )
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.store import vector_index as repo
@@ -34,15 +36,16 @@ def _model() -> str:
 
 
 async def _after_pass(after: build.AfterPass) -> dict[str, int]:
-    """The `ivf` builds, then the copy count, then the upkeep of the clustered copies,
-    over the `hnsw` pass's state read, inside its budget, of which the first leaves the
-    upkeep its end; the `ivf` builds take their slots from the builds in flight it left.
-    The deletes the build names a journal path for are its own
-    (`vector_index.ivf_build`); the others, copy rows moved into another cluster and
-    centroid generations no read routes by, are the upkeep's housekeeping
-    (`knowledge.vector_upkeep`)."""
+    """The checks of the moves to a scan or to clusters, then the `ivf` builds, then the
+    copy count, then the upkeep of the clustered copies, over the `hnsw` pass's state
+    read, inside its budget, of which the first two leave the upkeep its end; the `ivf`
+    builds take their slots from the builds in flight it left. The deletes the build
+    names a journal path for are its own (`vector_index.ivf_build`); the others, copy
+    rows moved into another cluster and centroid generations no read routes by, are the
+    upkeep's housekeeping (`knowledge.vector_upkeep`)."""
     with governance_journal.not_journalled("knowledge.vector_upkeep"):
-        outcome = await vector_ivf_build.run_once(after)
+        outcome = await vector_method_move.run_once(after)
+        outcome |= await vector_ivf_build.run_once(after)
         outcome |= await vector_copy_state.run_once(after)
         return outcome | await vector_ivf_maintenance.run_once(after)
 

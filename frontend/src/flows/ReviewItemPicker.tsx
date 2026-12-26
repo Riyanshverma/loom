@@ -15,7 +15,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { parseChTime } from "../lib/chTime";
 import { errorLine } from "../lib/errorWords";
 import { previewValue } from "../lib/format";
-import { memoryReviewIssue, targetName } from "../lib/stewardship";
+import { memoryReviewIssue, type ReviewGroups, targetName } from "../lib/stewardship";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
@@ -149,10 +149,12 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
  * and interval, including for an item already on the list. */
 export function ReviewItemPicker({
   identity,
+  groups,
   onClose,
   onSaved,
 }: {
   identity: Identity;
+  groups?: ReviewGroups;
   onClose: () => void;
   onSaved: (target: ItemTarget, changed: boolean) => void;
 }) {
@@ -218,6 +220,7 @@ export function ReviewItemPicker({
   if (target)
     return (
       <StewardshipDialog
+        groups={groups}
         org={identity.org}
         namespace={identity.namespace}
         target={target}

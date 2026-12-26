@@ -201,7 +201,8 @@ async def test_a_search_neither_walks_matches_nor_boosts_a_withheld_namespace(
         agent="a",
         user_id=None,
         query_entities=["alice"],
-        embedder=None,
+        # the read of one namespace asks the class index under the query's model
+        embedder=SimpleNamespace(model_name="m"),
     )
     assert scopes == [["plain"]]
 

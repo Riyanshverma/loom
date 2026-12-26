@@ -602,31 +602,31 @@ def test_repeated_cuts_with_no_count_keep_the_floors_reserve(monkeypatch) -> Non
     assert _learned(client).reserve == 2 * 2148
 
 
-class _Span:
-    """The usage a call records on its generation span."""
+class _Call:
+    """The usage a call records on each request span, in the order it read the replies."""
 
     def __init__(self) -> None:
-        self.usage: dict = {}
+        self.usage: list[dict] = []
+
+    async def send(self, request):
+        return await request
 
     def record_usage(self, tokens_in: int, tokens_out: int, **kw) -> None:
-        self.usage = {"tokens_in": tokens_in, "tokens_out": tokens_out, **kw}
+        self.usage.append({"tokens_in": tokens_in, "tokens_out": tokens_out, **kw})
 
     def record_content(self, **_kw) -> None:
         pass
 
-    def note_attempt(self) -> None:
-        pass
 
-
-def _spanned(monkeypatch) -> _Span:
-    span = _Span()
+def _spanned(monkeypatch) -> _Call:
+    call = _Call()
 
     @contextlib.contextmanager
-    def generation_span(**_kw):
-        yield span
+    def provider_call(**_kw):
+        yield call
 
-    monkeypatch.setattr("server.observability.genai.generation_span", generation_span)
-    return span
+    monkeypatch.setattr("server.observability.genai.provider_call", provider_call)
+    return call
 
 
 def test_a_re_sent_reply_counts_both_requests(monkeypatch) -> None:
@@ -653,8 +653,9 @@ def test_a_re_sent_reply_counts_both_requests(monkeypatch) -> None:
     # One ledger entry per request.
     assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (2, 80, 107)
     assert acc.llm_cache_read_tokens == 60
-    assert (span.usage["tokens_in"], span.usage["tokens_out"]) == (80, 107)
-    assert span.usage["cached_input_tokens"] == 60
+    # Each request's own tokens on its span.
+    each = [(u["tokens_in"], u["tokens_out"], u["cached_input_tokens"]) for u in span.usage]
+    assert each == [(40, 100, 30), (40, 7, 30)]
 
 
 def _usage(prompt: int, completion: int, reasoning: int = 0) -> dict:
@@ -778,7 +779,7 @@ def test_a_re_send_rebuilt_by_a_400_is_a_first_send_again(monkeypatch, failure) 
 
 def test_a_starved_reply_whose_re_send_is_refused_is_still_booked(monkeypatch) -> None:
     """The call raises the refusal, and the starved reply it was billed for is one ledger
-    entry and the span's usage and cost."""
+    entry and its request span's usage and cost."""
     from server.observability import cost_accumulator
 
     # A local server a gateway bills, so the call is priced as the model it serves.
@@ -790,8 +791,9 @@ def test_a_starved_reply_whose_re_send_is_refused_is_still_booked(monkeypatch) -
         _complete_results("gpt-4o-mini", monkeypatch, [starved, refused])
     assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (1, 40, 100)
     assert acc.cost_usd > 0
-    assert (span.usage["tokens_in"], span.usage["tokens_out"]) == (40, 100)
-    assert span.usage["cost_usd"] == pytest.approx(acc.cost_usd)
+    [usage] = span.usage
+    assert (usage["tokens_in"], usage["tokens_out"]) == (40, 100)
+    assert usage["cost_usd"] == pytest.approx(acc.cost_usd)
 
 
 @pytest.mark.usefixtures("no_retry_wait")

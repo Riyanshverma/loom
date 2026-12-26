@@ -133,6 +133,8 @@ ONTOLOGY_EVENTS = (
     "namespace.register_ontology",
     "namespace.confirm_ontology",
     "namespace.set_inherited_ontology",
+    # one row per term an apply wrote; its summary row names no term (kind "-")
+    "namespace.apply_ontology",
 )
 _TERM_MATCH = (
     " AND event_type IN {term_events:Array(String)}"

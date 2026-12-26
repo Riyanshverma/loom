@@ -986,7 +986,8 @@ def suggested_command(entry: object, session: Sequence[str] = ()) -> str | None:
 def refusal_lines(command: str, call: Mapping[str, Any], session: Sequence[str] = ()) -> list[str]:
     """A call that answered no rows: its status and reason, the server's fix (its `text`,
     else the whole rewrite as JSON), the command that runs each operation the fix
-    suggests, with the run's `session` options, and when to retry."""
+    suggests, with the run's `session` options, each proven query it offers
+    (`proven_lines`), and when to retry."""
     status, reason = _line(call.get("status")), call.get("reason")
     lines = [f"{command}: {status}" + (f" ({_line(reason)})" if reason else "")]
     if rewrite := call.get("rewrite"):
@@ -999,8 +1000,28 @@ def refusal_lines(command: str, call: Mapping[str, Any], session: Sequence[str] 
         for entry in suggested if isinstance(suggested, list) else []:
             if shown := suggested_command(entry, session):
                 lines.append(f"  try: {shown}")
+        proven = fix.get("proven_queries")
+        for entry in proven if isinstance(proven, list) else []:
+            if isinstance(entry, Mapping):
+                lines += proven_lines(entry)
     if (after := call.get("retry_after_s")) is not None:
         lines.append(f"retry after {_line(after)} s")
+    return lines
+
+
+def proven_lines(entry: Mapping[str, Any]) -> list[str]:
+    """A proven query a refusal offers: when the statement it was kept from ran, its
+    statement a line at a time, and the values its parameters held then."""
+    as_of = entry.get("as_of")
+    lines = [f"  proven query (as of {_line(as_of)}):" if as_of else "  proven query:"]
+    statement = entry.get("statement")
+    lines += [
+        f"    {_line(s)}" for s in (statement if isinstance(statement, str) else "").splitlines()
+    ]
+    example = entry.get("example")
+    if isinstance(example, Mapping) and example:
+        values = " ".join(f"{_line(name)}={_cell(value)}" for name, value in example.items())
+        lines.append(f"    example: {values}")
     return lines
 
 

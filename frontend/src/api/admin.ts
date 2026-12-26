@@ -363,6 +363,9 @@ export interface NamespaceInfo {
   /** Whether people's writes here are labelled from what their runs read; null when the
    *  label settings could not be read, absent from a server that does not serve it. */
   label_person_writes?: boolean | null;
+  /** The categories its mined decisions take; [] while it holds none, so the defaults
+   *  apply. Absent from a server a release behind. */
+  decision_categories?: string[] | null;
   /** Its label settings; null while each holds its default, or when they could not be read,
    *  which `degraded` names (`namespace.get: label_settings_unread`); absent from a server a
    *  release behind. */
@@ -454,6 +457,8 @@ export interface SharedSettingsFields {
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
   facet_person_grouping?: PersonGrouping;
+  /** The whole list; [] clears it, so the defaults apply. */
+  decision_categories?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
   default_label?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
@@ -473,6 +478,7 @@ const SHARED_SETTINGS = Object.keys({
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
+  decision_categories: 1,
   default_label: 1,
   working_for: 1,
   declassify_role: 1,

@@ -302,7 +302,7 @@ class HTTPAgentModel:
         url, headers, body, results = await self._request(messages, tools, max_tokens, turn)
         client = get_model_client()
         with recording(f"{self.provider}:assistant"), _local_server(self.provider, url):
-            turn.sent = True
+            turn.mark_sent()
             async with model_stream(
                 client,
                 "POST",

@@ -11,10 +11,11 @@ file, retire one, dismiss draft cases, and read or record the results of its cas
   loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply
   loom suites results --key billing/refund-window --sha256 <hash> --namespace team
   loom suites submit results.json --namespace team --apply
+  loom suites decisions sample --namespace team --status
 
 A regression suite names the memory keys, key prefixes and documents it covers and the
-cases a change to them must not break. Every action needs the admin role on the
-namespace.
+cases a change to them must not break. `decisions label` needs the writer role on the
+namespace, and every other action the admin role.
 
 `list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its
 revision, whether it is required, how many cases it holds, how many drafts wait, and
@@ -75,8 +76,13 @@ passed, failed and unavailable counts.
 input. Without `--apply` it prints what the file would record and sends nothing. It
 exits 0 whatever state the set leaves: a job reads `.state` with `--json`.
 
+`decisions sample`, `decisions label` and `decisions report` draw a deployment decision
+stratum of the namespace, label its sampled items and report its figures against the
+decision quality gate (`loom suites decisions --help`).
+
 `--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,
-`drafts dismiss` and `submit` print the body `--apply` would send instead.
+`drafts dismiss`, `submit` and the writes of `decisions` print the body `--apply` would
+send instead.
 
 Exit 0 when a read or a dry run was printed and when a write was taken, a publish of a
 file the suite already holds included. Exit 1 when the server refused the call or the
@@ -93,9 +99,9 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
@@ -104,6 +110,8 @@ from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_memory import _write_owner_only
 from loom.cli_proposals import _age
 from loom.cli_reports import _table
+
+_T = TypeVar("_T")
 
 LIST_OP = "knowledge.suites.list"
 GET_OP = "knowledge.suites.get"
@@ -137,15 +145,23 @@ class _Usage(Exception):
     """A usage error found before any request: the words after the action's name."""
 
 
-def _action(actions: Any, name: str, help: str) -> argparse.ArgumentParser:
-    """One action with the options every one takes, `--json` aside."""
+def _action(
+    actions: Any,
+    name: str,
+    help: str,
+    *,
+    description: str | None = __doc__,
+    namespace_help: str = "the namespace of the suites",
+) -> argparse.ArgumentParser:
+    """One action with the options every one takes, `--json` aside: `description` is the
+    text of its help, and `namespace_help` the help of its `--namespace`."""
     p: argparse.ArgumentParser = actions.add_parser(
         name,
         help=help,
-        description=__doc__,
+        description=description,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--namespace", required=True, metavar="NS", help="the namespace of the suites")
+    p.add_argument("--namespace", required=True, metavar="NS", help=namespace_help)
     _session_options(p)
     return p
 
@@ -249,7 +265,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "suites",
         help="list, read, publish and retire a namespace's regression suites, dismiss draft "
-        "cases, and read or record case results",
+        "cases, read or record case results, and draw, label and report on a decision sample",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -264,6 +280,10 @@ def add_parser(sub: Any) -> None:
     _drafts_parser(actions)
     _results_parser(actions)
     _submit_parser(actions)
+    # Imported here: the module takes its helpers from this one.
+    from loom import cli_suites_decisions
+
+    cli_suites_decisions.add_parser(actions)
 
 
 def _rows(value: object) -> list[Mapping[str, Any]]:
@@ -652,17 +672,24 @@ def render_would_record(body: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _in_session(
+    args: argparse.Namespace, base_url: str | None, go: Callable[[Any], Awaitable[_T]]
+) -> _T:
+    """What `go` returns, its calls made on `--namespace` in one stored session."""
+
+    async def run() -> _T:
+        async with _session(args, base_url) as agent:
+            return await go(agent)
+
+    return asyncio.run(run())
+
+
 def _ask(
     args: argparse.Namespace, base_url: str | None, op: str, body: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The answer of one call of `op` on `--namespace` with the stored session."""
-
-    async def go() -> dict[str, Any]:
-        async with _session(args, base_url) as agent:
-            answer: dict[str, Any] = await agent.call(op, body)
-            return answer
-
-    return asyncio.run(go())
+    answer: dict[str, Any] = _in_session(args, base_url, lambda agent: agent.call(op, body))
+    return answer
 
 
 def _printed(args: argparse.Namespace, answer: Mapping[str, Any], lines: Sequence[str]) -> int:
@@ -690,6 +717,8 @@ def _would_send(body: Mapping[str, Any]) -> int:
 
 def _said(args: argparse.Namespace) -> str:
     """The action as it is typed after `loom suites`."""
+    if args.action == "decisions":
+        return f"decisions {args.decisions_action}"
     return "drafts dismiss" if args.action == "drafts" else str(args.action)
 
 
@@ -936,8 +965,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom suites <action>`. A file, an `--out` or a list of ids the command
     cannot use is exit 2 before any request; a request that fails raises, as every
     command's does."""
+    # Imported here: the module takes its helpers from this one.
+    from loom import cli_suites_decisions
+
+    runners = {**_RUNNERS, "decisions": cli_suites_decisions.run}
     try:
-        return _RUNNERS[args.action](args, base_url)
+        return runners[args.action](args, base_url)
     except _Usage as e:
         print(f"loom suites {_said(args)}: {e}", file=sys.stderr)
         return 2

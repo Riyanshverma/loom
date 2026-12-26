@@ -185,12 +185,7 @@ async def resolve_refs(
     of their live row ('' none): one whose row is live and not `missing` is kept as
     stored once its repository is readable, with no index read, so an entry stays
     editable after its code moved."""
-    defaults: list[Repository] = []
-    if any(_names_no_repository(text) for text in texts):
-        try:
-            defaults = await namespace_repositories(org, namespace)
-        except RegistryUnread:  # unread: closed, as a namespace with none
-            pass
+    defaults = await ref_defaults(org, namespace, texts)
     answers = await asyncio.gather(
         *(_resolve(org, i, text, stored, defaults) for i, text in enumerate(texts, start=1)),
         return_exceptions=True,
@@ -201,6 +196,57 @@ async def resolve_refs(
             raise answer
         resolved.setdefault(answer.stored, answer)
     return list(resolved.values())
+
+
+async def ref_defaults(org: str, namespace: str, texts: Sequence[str]) -> list[Repository]:
+    """The repositories a ref of `texts` that names none resolves in
+    (`namespace_repositories`), read only when one names none; none when the registry is
+    unread, as for a namespace with none."""
+    if not any(_names_no_repository(text) for text in texts):
+        return []
+    try:
+        return await namespace_repositories(org, namespace)
+    except RegistryUnread:  # unread: closed, as a namespace with none
+        return []
+
+
+async def resolve_ref(org: str, text: str, defaults: Sequence[Repository]) -> ResolvedRef:
+    """One ref resolved as `resolve_refs` resolves the first ref of a list no entry stores,
+    with `defaults` read once (`ref_defaults`) for a caller that resolves many refs one at
+    a time, so that each is refused on its own."""
+    return await _resolve(org, 1, text, {}, defaults)
+
+
+async def stored_forms(
+    org: str, texts: Iterable[str], defaults: Sequence[Repository]
+) -> dict[str, str]:
+    """The id form of each text in a repository the caller reads, with no index read and
+    each repository written looked up once: for a ref only compared with stored refs and
+    never written, which may name a place the code no longer holds. '' for a text that
+    does not parse, or whose repository `resolve_ref` refuses."""
+    parsed: dict[str, ParsedRef | None] = {}
+    for text in dict.fromkeys(texts):
+        try:
+            parsed[text] = parse_ref(text)
+        except RefSyntax:
+            parsed[text] = None
+    repos: dict[str, Repository] = {}
+    for written in dict.fromkeys(p.repo for p in parsed.values() if p is not None):
+        try:
+            repos[written] = await repository_of(org, written, _unworded, defaults)
+        except ValidationError:
+            continue
+    return {
+        text: stored_ref(repos[p.repo].repo_id, p.path, p.symbol)
+        if p is not None and p.repo in repos
+        else ""
+        for text, p in parsed.items()
+    }
+
+
+def _unworded(reason: str, **_: Any) -> ValidationError:
+    """A repository refusal `stored_forms` drops unread, so it builds no message."""
+    return ValidationError(reason, reason=reason)
 
 
 def _names_no_repository(text: str) -> bool:

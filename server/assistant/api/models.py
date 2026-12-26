@@ -172,6 +172,20 @@ class AskOptions(BaseModel):
             "answer declare charts over the rows of its own queries."
         ),
     )
+    citation_retry: bool = Field(
+        default=True,
+        description=(
+            "Give the answer one turn to fix a citation or name that fails its check; true "
+            "by default."
+        ),
+    )
+    require_quotes: bool = Field(
+        default=False,
+        description=(
+            "Refuse the answer when a doc, memory or live citation carries no verified "
+            "quote; false by default."
+        ),
+    )
 
 
 # The options of a request that sets none; shared, so never mutated.
@@ -353,6 +367,12 @@ class AssistantCitation(BaseModel):
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
+    # The quote it ends with (`| "<quote>"`), as written, which the parse bounds
+    # (`citations.QUOTE_PARSE_CHARS`); '' for none. A verified citation's quote is in the
+    # text of the item it matched; one a provider citation span verified carries the read
+    # text the span cites. It sets no length bound: an MCP answer fences it, and a fenced
+    # string runs longer than the text it holds.
+    quote: str = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""
@@ -610,7 +630,8 @@ CHART_RECEIPT_MAX: Final = 100
 LOWER_BOUND_NOTE: Final = " (lower bound)"
 
 ChartMark = Literal["bar", "line", "point", "arc"]
-# Why a chart an answer declared was left out.
+# Why a chart an answer declared was left out: a refusal of its declaration, or
+# `screened`, for a chart the outbound screen masked anything in.
 DropReason = Literal[
     "unknown_receipt",
     "missing_column",
@@ -619,6 +640,7 @@ DropReason = Literal[
     "too_many_series",
     "too_many_charts",
     "rows_cut",
+    "screened",
 ]
 
 
@@ -673,9 +695,16 @@ class ChartDropped(BaseModel):
     reason: DropReason = Field(
         description=(
             "Why it was left out: unknown_receipt, missing_column, non_numeric, "
-            "too_many_points, too_many_series, too_many_charts or rows_cut."
+            "too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the "
+            "outbound screen masked something in it, for an audience wider than the asker)."
         )
     )
+
+
+# Why the outbound screen withheld an answer for an audience wider than its asker: `block`
+# (it found what the org keeps out of a shared audience) or `unavailable` (it could not
+# run); '' when it did not.
+ScreenWithheld = Literal["", "block", "unavailable"]
 
 
 class AssistantAskOutput(AudienceEcho):
@@ -756,6 +785,15 @@ class AssistantAskOutput(AudienceEcho):
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # The `live` option this answer applied; null when the request left it unset.
     live: bool | None = None
+    screen_withheld: ScreenWithheld = Field(
+        default="",
+        description=(
+            "Why the outbound screen withheld the answer, for an audience wider than the "
+            "asker: block (it holds what the org keeps out of shared conversations) or "
+            "unavailable (the screen could not run); '' when it did not. A withheld answer "
+            "has no text, citation or chart."
+        ),
+    )
 
 
 class AssistantFeedbackSubmitInput(BaseModel):
@@ -763,6 +801,7 @@ class AssistantFeedbackSubmitInput(BaseModel):
     run_id: str = Field(
         ...,
         pattern=RUN_ID_PATTERN,
+        examples=["assistant-0123456789abcdef0123456789abcdef"],
         description="The answer's run id: `run_id` on assistant.ask, `id` on the chat stream.",
     )
     label: AnswerLabel = Field(

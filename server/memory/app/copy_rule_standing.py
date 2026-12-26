@@ -38,8 +38,9 @@ async def standing(
     - `unverified`: sign-in is not required here, so nothing vouches for a person, or a
       read the decision needs failed. Never a refusal that names a cause.
     - `restricted`: the source or the destination is restricted. A restricted namespace
-      opens only to a token that names it, so this is decided before any grant is read. A
-      source with a default label stands as any other: a copy out of it carries the label.
+      opens only to a token that names it or the person's own sign-in, and a run with
+      nobody present has neither, so this is decided before any grant is read. A source
+      with a default label stands as any other: a copy out of it carries the label.
     - `owner_revoked`: the owner, under any verified spelling, is revoked outright or
       cut off after the consent, or is deactivated in the directory.
     - `owner_lost_access`: the owner's grants, read past every cache, give less than

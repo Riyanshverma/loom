@@ -24,7 +24,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from tests.integration._payloads import _post, _synth_payload, phantom_seed  # noqa: E402
-from tests.integration.test_cross_principal_leakage import _SKIP_OPS  # noqa: E402
+from tests.integration.test_cross_principal_leakage import (  # noqa: E402
+    _LITE_REFUSED,
+    _SKIP_OPS,
+)
 
 # Role-10 ops that still write on the caller's behalf (the erasure bench
 # names the same set): a probe must not leave rows behind in CI.
@@ -50,10 +53,6 @@ _FIXED = {
     "code.scip_status": {422, 409},
     "code.paths_status": {404, 409},
 }
-# Under the Lite harness, the ops that answer a documented 5xx there by design, with
-# the status and code each must answer: SQL access runs as the analyst ClickHouse
-# user, which chDB does not have.
-_LITE_REFUSED = {"insights.query": (503, "ANALYSIS_UNAVAILABLE")}
 
 
 def read_shaped_ops() -> list[Any]:

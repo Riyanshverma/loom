@@ -52,8 +52,11 @@ class _StubCH:
         self.reads: list[tuple[str, dict[str, Any]]] = []
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None
+    ) -> list[dict[str, Any]]:
         self.reads.append((sql, params or {}))
+        assert settings == {"use_query_condition_cache": 0}  # it decides the drop
         return [{"partition_id": pid, "n": n} for pid, n in self.partitions]
 
     async def execute(self, sql: str, params: Any = None) -> None:
@@ -118,8 +121,11 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     namespace's index leaves, not only the user's rows."""
 
     class _Namespaces(_StubCH):
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(
+            self, sql: str, params: Any = None, settings: Any = None
+        ) -> list[dict[str, Any]]:
             self.reads.append((sql, params or {}))
+            assert settings == {"use_query_condition_cache": 0}  # it decides the drop
             if "chunk_vectors_staging" in sql:
                 return [{"namespace": "building"}, {"namespace": "shared"}]
             return [{"namespace": "shared"}, {"namespace": "alices"}]

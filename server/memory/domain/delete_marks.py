@@ -54,7 +54,12 @@ reads. Every reader of the whole trace, a wire answer and a trace filter include
 it without the prefix (`trace_body`, `TRACE_BODY_SQL`), and every other version drops it
 (`carried_trace`).
 
-No caller may write any of the seven prefixes, nor the move marker anywhere in a trace.
+The live plane stamps each proven-query record it keeps for a cited statement with the
+tag of the answer's run (`live.proven:<run tag>`, `proven_trace`), which a refusal's read
+of proven queries requires. A copy of the record in another namespace and a version that
+holds another text drop it (`copied_trace`): only the live plane says it kept a record.
+
+No caller may write any of the eight prefixes, nor the move marker anywhere in a trace.
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ AMEND_TRACE = "amend:"
 CASCADE_TRACE = "decision_cascade:"
 CASCADE_PRIVACY_TRACE = "decision_cascade:privacy:"
 SET_ASIDE_TRACE = "memory.set_aside:"
+PROVEN_TRACE = "live.proven:"
 MOVE_MARK = "\nmoved:"
 # A row's `source_trace` as its writer stored it, in a statement: `trace_body`.
 TRACE_BODY_SQL = (
@@ -134,6 +140,12 @@ def copy_rule_of(trace: str | None) -> str:
 def correction_trace(correction_id: str, item: str) -> str:
     """The trace of the row an accepted plan published for `item` of `correction_id`."""
     return f"{CORRECTION_TRACE}{correction_id}:{item}"
+
+
+def proven_trace(run_tag: str) -> str:
+    """The trace of a proven-query record the live plane kept for an answer whose run's
+    tag is `run_tag`."""
+    return f"{PROVEN_TRACE}{run_tag}"
 
 
 def correction_of(trace: str | None) -> tuple[str, str] | None:
@@ -211,6 +223,7 @@ def caller_trace(trace: str) -> str:
         AMEND_TRACE,
         CASCADE_TRACE,
         SET_ASIDE_TRACE,
+        PROVEN_TRACE,
     ):
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
@@ -234,6 +247,7 @@ def carried_trace(trace: str | None) -> str:
 def copied_trace(trace: str | None) -> str:
     """A row's `source_trace` as a row no rule's run and no accepted plan wrote carries
     it: a copy of the row in another namespace, a revision that holds another text, a
-    restored row. None of the markers, so none of them claims the rule or the plan."""
+    restored row. None of the markers, so none of them claims the rule, the plan or the
+    live plane."""
     trace = carried_trace(trace)
-    return "" if trace.startswith((COPY_RULE_TRACE, CORRECTION_TRACE)) else trace
+    return "" if trace.startswith((COPY_RULE_TRACE, CORRECTION_TRACE, PROVEN_TRACE)) else trace

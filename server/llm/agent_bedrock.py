@@ -183,7 +183,7 @@ class BedrockAgentModel:
         parser = BedrockStream(turn)
         buffer = EventStreamBuffer()
         with recording("bedrock:assistant"):
-            turn.sent = True
+            turn.mark_sent()
             async with model_stream(
                 get_model_client(),
                 "POST",

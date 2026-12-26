@@ -21,6 +21,11 @@ const CATEGORIES = ["input", "auth", "capacity", "dependency", "configuration", 
 /** Whose move an error is (`LoomError.category`). */
 export type ErrorCategory = (typeof CATEGORIES)[number];
 
+/** Whether `value` names a category. */
+export function isErrorCategory(value: unknown): value is ErrorCategory {
+  return typeof value === "string" && (CATEGORIES as readonly string[]).includes(value);
+}
+
 export interface LoomErrorOptions {
   status?: number;
   code?: string;
@@ -69,9 +74,7 @@ export class LoomError extends Error {
    */
   get category(): ErrorCategory {
     const named = this.detail.category;
-    return typeof named === "string" && (CATEGORIES as readonly string[]).includes(named)
-      ? (named as ErrorCategory)
-      : fallbackClass(this)[0];
+    return isErrorCategory(named) ? named : fallbackClass(this)[0];
   }
 
   /**

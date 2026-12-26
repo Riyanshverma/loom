@@ -111,7 +111,7 @@ async def test_two_redeems_of_one_claim_make_one_org_admin_who_signs_in_as_one()
     loser = "bob" if winner == "ann" else "ann"
     assert await org_admins.is_admin(org, winner)
     assert not await org_admins.is_admin(org, loser)
-    _, _, _, roles = await login._with_restricted_grants((winner, org, [winner], ["writer"]))
+    _, _, _, roles = await login._with_org_admin((winner, org, [winner], ["writer"]))
     assert roles == ["org_admin"]
     with acting_as(ADMIN):
         got = await handlers.handle_get(OrgGetInput(name=org))
@@ -147,7 +147,7 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
     await revocation.refresh()
     with pytest.raises(TokenError):
         verify_token(signed_in)
-    _, _, _, roles = await login._with_restricted_grants(("john", org, ["john"], ["writer"]))
+    _, _, _, roles = await login._with_org_admin(("john", org, ["john"], ["writer"]))
     assert roles == ["writer"]
     # The removal is listed under the subject, with its org.
     listed = await revocation.list_active("john")
@@ -348,7 +348,7 @@ async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
     assert page.status_code == 200, page.body
     assert await org_admins.is_admin(org, f"{base}-2")
     assert await jit.registry_row(org, base) is None  # bound: no account was made
-    roles = (await login._with_restricted_grants((f"{base}-2", org, [], ["writer"])))[3]
+    roles = (await login._with_org_admin((f"{base}-2", org, [], ["writer"])))[3]
     assert roles == ["org_admin"]
 
 

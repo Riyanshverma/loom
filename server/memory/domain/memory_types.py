@@ -58,15 +58,20 @@ DEFINITION = "definition"
 # kind and state, and is identified by its key.
 KIND_TYPES: frozenset[str] = frozenset({"requirement", "hypothesis", "experiment", "decision"})
 
+# A statement an answer cited, kept by the live plane under a key naming its source, its
+# shape and the answer (`server.live.domain.proven`): two runs of one shape are two records.
+PROVEN_QUERY = "proven_query"
+
 # Types whose rows are identified by their key, not their text: a decision's key is
 # its category + scenario, so two rows under different keys are two rows however
 # alike they read.
-KEY_IDENTIFIED_TYPES: frozenset[str] = KIND_TYPES | {DEFINITION}
+KEY_IDENTIFIED_TYPES: frozenset[str] = KIND_TYPES | {DEFINITION, PROVEN_QUERY}
 
-# Types judged against no row under another key: a definition names a term, and a
-# requirement, hypothesis or experiment contradicts another row only through a
-# `contradicts` link. Templated experiment runs and competing hypotheses read alike, and
-# an automatic verdict on them would flag or retire rows nobody asked to change.
+# Types judged against no row under another key: a definition names a term, a proven
+# query is one answer's statement, and a requirement, hypothesis or experiment contradicts
+# another row only through a `contradicts` link. Templated experiment runs and competing
+# hypotheses read alike, and an automatic verdict on them would flag or retire rows nobody
+# asked to change.
 JUDGED_ALONE_TYPES: frozenset[str] = KEY_IDENTIFIED_TYPES - {"decision"}
 
 

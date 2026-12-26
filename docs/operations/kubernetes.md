@@ -1026,8 +1026,9 @@ floods (`auth`), retention TTLs (`retention`), the usage meter (`meter`), erasur
 compaction (`erasure`), bot run records (`labels`), live legs and live sources (`live`),
 throttled upstreams and catalog probes (`sources`), stale access lists (`access`), the
 governance journal's drain (`governance`), backups and patch folds (`backup`), overdue
-credential rotations (`credentials`), extractors below their precision floor (`links`)
-and assistant answer quality after a change (`answers`).
+credential rotations (`credentials`), extractors below their precision floor (`links`),
+assistant answer quality after a change (`answers`), orphan trace roots (`tracing`) and
+decision strata below the quality gate (`quality`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links

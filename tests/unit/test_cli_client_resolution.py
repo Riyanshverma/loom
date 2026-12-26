@@ -1578,6 +1578,25 @@ def test_any_other_detail_reads_as_its_own_line(status: int, detail: Any, line: 
     assert _client.detail_line(status, reason, detail) == line
 
 
+@pytest.mark.parametrize(
+    ("raw", "detail"),
+    [
+        (b'{"detail": {"code": "X", "reason": "y"}}', {"code": "X", "reason": "y"}),
+        (b"", {}),
+        (b"<html>bad gateway</html>", {}),
+        (b"\xff", {}),
+        (b"null", {}),
+        (b"[]", {}),
+        (b'{"detail": "upstream said no"}', {}),
+        (b'{"detail": [{"loc": ["body"], "msg": "Field required"}]}', {}),
+    ],
+)
+def test_a_refusals_detail_is_its_error_object_or_empty(raw: bytes, detail: Any) -> None:
+    """Fails when a body that is not Loom's error envelope (a proxy's page, a body that is
+    not JSON, a plain or listed `detail`) raises or reads as an error object."""
+    assert _client.refusal_detail(raw) == detail
+
+
 def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:
     """Fails when the count is lost to the 200-character cut, or when a character of the
     server's text that is not printable reaches the terminal as it is."""

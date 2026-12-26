@@ -8,6 +8,7 @@ index that does not exist (which sends the model off to `gh`).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import Any
@@ -113,6 +114,54 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
     assert "code-secret" in nr.suggestable("clickhouse", lambda org, ns: ns == "code-secret")
 
 
+def test_a_restricted_repository_is_suggested_to_a_sign_in_holding_a_grant_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The restricted gate counts a person's own sign-in as naming each restricted namespace
+    it holds a live grant on, so a near miss offers it the name; any other token, a grant
+    that is not live and a grant map that cannot be read offer only what the claim names."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError
+
+    repos = [
+        SimpleNamespace(
+            org="clickhouse",
+            namespace=ns,
+            classification="restricted",
+            repo=f"ClickHouse/{ns}",
+            git_branch="main",
+        )
+        for ns in ("code-secret", "code-other")
+    ]
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: [])
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed", {"clickhouse": frozenset()}
+    )
+    down = False
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        if down:
+            raise BackendUnavailableError("grants could not be read")
+        return grant_cache.GrantMap(ranks={"code-secret": 1, "code-other": 0})
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    minted = AuthInfo(
+        subject="mia", org="clickhouse", namespaces=("mia",), roles=(), is_service_account=False
+    )
+    sign_in = dataclasses.replace(minted, sign_in_client="dashboard")
+
+    def offered(auth: AuthInfo) -> list[str]:
+        return nr.suggestable("clickhouse", asyncio.run(authz.naming_predicate(auth, "clickhouse")))
+
+    assert offered(sign_in) == ["code-secret"]
+    assert offered(minted) == []
+    down = True
+    assert offered(sign_in) == []
+
+
 def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -176,6 +225,7 @@ class _Auth:
     ns_roles = ()
     # A token without the bot flags claim, as `AuthorizationClaims` defaults it.
     bot_flags = NO_FLAGS
+    own_sign_in = False  # an agent's token, never a person's sign-in
 
     def __init__(self, readable: set[str]) -> None:
         self.readable = readable

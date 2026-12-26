@@ -1803,6 +1803,21 @@ async def heads_owed_at(org: str, namespace: str, uris: Collection[str]) -> set[
     return {uri for uri, head in heads.items() if head.owed}
 
 
+async def head_versions(org: str, namespace: str, uris: Collection[str]) -> dict[str, int]:
+    """The version of the head of each of `uris` under the Postgres authority
+    (`pg_documents.heads`), live or deleted, owed to ClickHouse or not, read without a
+    title or text; a source with no head is absent. None under the ClickHouse authority,
+    where a source has no head."""
+    from server.core import pg
+
+    if not pg.enabled() or not uris:
+        return {}
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.heads(org, namespace, list(uris), columns=_SOURCE_VERSION)
+    return {uri: int(head.row["version"]) for uri, head in heads.items()}
+
+
 class DocumentOwnerRow(TypedDict):
     """A document's address, whether it is retired, what decides where its text is
     changed (`text_owner`), and who protected it, which decides whether an agent may."""
@@ -1925,6 +1940,19 @@ def list_filters_sql(
     return where
 
 
+def holds_hidden_sql(params: dict[str, Any]) -> str:
+    """The term that holds for a document whose hidden spans list a detected passage
+    (`hidden_text.DETECTED`), which reads leave out while no person shows it, its value
+    set in `params`. Non-key columns: after `FINAL`, never in PREWHERE. `hidden_json !=
+    ''` is false for nearly every row, so the JSON is read only for those that hold
+    marks."""
+    params["hidden_detected"] = sorted(hidden_text.DETECTED)
+    return (
+        "hidden_json != '' AND arrayExists(x -> JSONExtractString(x, 'reason')"
+        " IN {hidden_detected:Array(String)}, JSONExtractArrayRaw(hidden_json))"
+    )
+
+
 def hidden_sql(params: dict[str, Any], hidden: Collection[HiddenFilter]) -> str:
     """' AND …' keeping the documents every filter of `hidden` keeps, its values set in
     `params`; '' for none. Non-key columns: the caller puts it after `FINAL`, never in
@@ -1932,11 +1960,7 @@ def hidden_sql(params: dict[str, Any], hidden: Collection[HiddenFilter]) -> str:
     for the documents that hold marks."""
     where = ""
     if "holds" in hidden:
-        params["hidden_detected"] = sorted(hidden_text.DETECTED)
-        where += (
-            " AND hidden_json != '' AND arrayExists(x -> JSONExtractString(x, 'reason')"
-            " IN {hidden_detected:Array(String)}, JSONExtractArrayRaw(hidden_json))"
-        )
+        where += f" AND {holds_hidden_sql(params)}"
     if "not_checked" in hidden:
         params["hidden_formats"] = list(hidden_text.CHECKED_FORMATS)
         where += (

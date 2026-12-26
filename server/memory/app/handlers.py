@@ -138,7 +138,7 @@ from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.lookups import with_parent_classes
-from server.memory.store.pg_memory import AdmissionContendedError, unchanged
+from server.memory.store.pg_memory import AdmissionContendedError, SourceDeletedError, unchanged
 from server.memory.store.rows import (
     Identity,
     MemoryRow,
@@ -2592,7 +2592,11 @@ async def handle_memory_touch(
         return await protection_gate.rejudged_apart(
             lambda held: _touch(input, failed=failed, held=held), "expire"
         )
-    return await _touch(input, expected_version=expected_version, failed=failed)
+    try:
+        return await _touch(input, expected_version=expected_version, failed=failed)
+    except SourceDeletedError as e:
+        e.extra["retryable"] = True  # nothing was written, though a touch is not idempotent
+        raise
 
 
 async def _touch(

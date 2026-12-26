@@ -128,7 +128,7 @@ _LEDGER_ALL = (
 _AGENT_CALL = "consumer NOT IN {inspectors:Array(String)}"
 _LEDGER = f"{_LEDGER_ALL} AND {_AGENT_CALL}"
 # A hot key: a named key read HOT_KEY_READS times or more in the window. One fragment for
-# the exact-key samples and the hot-key list the coordination check joins.
+# the exact-key samples and the hot keys the coordination check looks up.
 _HOT_KEY = "read_key != '' AND reads >= {hot:UInt32}"
 # The key a ledger read names: the column over HTTP, the argument over MCP (whose rows
 # leave the column empty). A `memory.bulk_get` names no single key.
@@ -594,11 +594,11 @@ class _Audit:
         # The memory tables' namespace condition, from the request's label scope `label`: a
         # row it leaves out is neither counted nor sampled. The call ledger keeps the plain
         # namespace filter. Then the live rows and the live vector rows under it.
+        self.label = label
         self.scope = f"org = {{org:String}} AND {label_scope.namespaces_sql(label, self.params)}"
-        self.live = f"FROM loom.memory FINAL WHERE {self.scope} AND tombstoned_at IS NULL"
-        self.vectors = (
-            f"FROM loom.memory_embeddings FINAL WHERE {self.scope} AND tombstoned_at IS NULL"
-        )
+        self.live_where = f"{self.scope} AND tombstoned_at IS NULL"
+        self.live = f"FROM loom.memory FINAL WHERE {self.live_where}"
+        self.vectors = f"FROM loom.memory_embeddings FINAL WHERE {self.live_where}"
         self.summary = NamespaceAuditSummary()
         self.searchable_rows = 0
         self.episodic_rows = 0
@@ -694,7 +694,7 @@ class _Audit:
     async def summary_live(self) -> None:
         r = await self.one(
             f"""
-            SELECT count() AS live_rows, sum(length(value)) AS live_bytes,
+            SELECT count() AS live_rows, sum(value_len) AS live_bytes,
                    countIf({_SEARCHABLE}) AS searchable_rows,
                    countIf(memory_type = 'episodic') AS episodic_rows,
                    -- created in the window: not revised (a worker's relabel keeps created_at)
@@ -909,8 +909,8 @@ class _Audit:
         matching keys, with `count() OVER ()` riding the sample rows."""
         rows = await self.rows(
             f"""
-            SELECT count() OVER () AS total, sum(length(value)) OVER () AS total_bytes,
-                   memory_key, toString(memory_id) AS memory_id, length(value) AS value_chars
+            SELECT count() OVER () AS total, sum(value_len) OVER () AS total_bytes,
+                   memory_key, toString(memory_id) AS memory_id, value_len AS value_chars
             {self.live} AND {predicate}
             ORDER BY value_chars DESC, memory_key
             LIMIT {{lim:UInt32}}
@@ -949,7 +949,7 @@ class _Audit:
     async def oversized_values(self) -> None:
         await self._value_check(
             "oversized_values",
-            f"{_SEARCHABLE} AND {_NOT_STRUCTURED} AND length(value) > {{advisory:UInt32}}",
+            f"{_SEARCHABLE} AND {_NOT_STRUCTURED} AND value_len > {{advisory:UInt32}}",
             self.searchable_rows,
             warning_any=True,
         )
@@ -965,7 +965,7 @@ class _Audit:
     async def episodic_blobs(self) -> None:
         await self._value_check(
             "episodic_blobs",
-            "memory_type = 'episodic' AND length(value) > {episodic_chars:UInt32}",
+            "memory_type = 'episodic' AND value_len > {episodic_chars:UInt32}",
             self.episodic_rows,
             warning_any=True,
         )
@@ -994,26 +994,33 @@ class _Audit:
     async def coordination_as_memory(self) -> None:
         # With no ledger for the window the read-count arm has nothing to count: the
         # statement reads only loom.memory and runs the key-segment arm alone.
+        segments = "hasAny(splitByChar('/', lower(memory_key)), {coord_segs:Array(String)})"
         if self.telemetry_gap:
-            reads, hot_join, read_arm = "0", "", "0"
+            hot_keys, reads, keys, read_arm = "", "0", segments, "0"
         else:
-            reads = "l.reads"
-            hot_join = f"LEFT JOIN ({_HOT_KEYS}) AS l ON m.memory_key = l.read_key"
-            read_arm = """(length(m.value) < {coord_chars:UInt32}
-                    AND length(splitByWhitespace(m.value)) < {coord_words:UInt32}
-                    AND l.reads >= {hot:UInt32}
+            # The hot keys and their reads, read from the ledger once and looked up per key.
+            hot_keys = (
+                f"WITH (SELECT (groupArray(read_key), groupArray(reads)) FROM ({_HOT_KEYS})) "
+                "AS hot_keys"
+            )
+            reads = "transform(memory_key, hot_keys.1, hot_keys.2, toUInt64(0))"
+            keys = f"{reads} >= {{hot:UInt32}} OR {segments}"
+            # A hot key's row matches when its value is short and has few words.
+            read_arm = """(value_len < {coord_chars:UInt32}
+                    AND length(splitByWhitespace(value)) < {coord_words:UInt32}
                     -- a structured row is read back whole by key by design
-                    AND m.memory_type NOT IN {structured:Array(String)})"""
+                    AND memory_type NOT IN {structured:Array(String)})"""
+        # Only a hot key or a key with a coordination segment can match. Both test the sort
+        # key's last column, which every version of a key shares, so they sit in PREWHERE
+        # and FINAL reads `value` for those keys alone.
         rows = await self.rows(
             f"""
-            SELECT count() OVER () AS total, sum(length(m.value)) OVER () AS total_bytes,
-                   m.memory_key AS memory_key, m.memory_id AS memory_id,
-                   length(m.value) AS value_chars, {reads} AS reads
-            FROM (SELECT memory_key, toString(memory_id) AS memory_id, value, memory_type
-                  {self.live}) AS m
-            {hot_join}
-            WHERE {read_arm}
-               OR hasAny(splitByChar('/', lower(m.memory_key)), {{coord_segs:Array(String)}})
+            {hot_keys}
+            SELECT count() OVER () AS total, sum(value_len) OVER () AS total_bytes,
+                   memory_key, toString(memory_id) AS memory_id, value_len AS value_chars,
+                   {reads} AS reads
+            FROM loom.memory FINAL PREWHERE {keys}
+            WHERE {self.live_where} AND ({read_arm} OR {segments})
             ORDER BY reads DESC, memory_key
             LIMIT {{lim:UInt32}}
             """
@@ -1125,7 +1132,7 @@ async def drop_unheld_samples(audit: _Audit) -> None:
     if not keys:
         return
     try:
-        held = await keys_held(audit.inp.org, audit.inp.namespace, keys)
+        held = await keys_held(audit.inp.org, audit.label, keys)
     except Exception as exc:  # noqa: BLE001 — advisory report; a finding with no samples is still a finding
         log.warning("namespace.audit samples skipped: %s", type(exc).__name__)
         audit.rules.skip(SAMPLES, type(exc).__name__)
@@ -1172,7 +1179,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
     audit = await new_audit(input)
     published = pg_validation.published_reads(
         input.org,
-        [input.namespace],
+        label_scope.read_names(audit.label),
         lambda reason: audit.rules.skip(pg_validation.PROJECTION, reason),
     )
     async with published:

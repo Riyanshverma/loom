@@ -1035,13 +1035,14 @@ says; then:
    runs under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
-   version ClickHouse holds, and refuses a write or a delete of its source (409, or
-   `conflict` for a write or a delete with `expected_revision`), a privacy removal that
-   names it (409, with no removal record written), and a hold release, or the store leg, the
-   stale-copy step or the owed thread purges of a governance pass, that would close a
-   removal record, drop a stale-copy entry, or settle an owed purge with nothing purged, at
-   its address (the namespace's release or the source's pass fails with the same 409 and
-   runs again after the reconcile); the reconcile publishes it again.
+   version ClickHouse holds, and refuses a write or a delete of its source (409, with
+   `detail.reason: "head_unpublished"` for a text write or a delete, or `conflict` for a
+   write or a delete with `expected_revision`), a privacy removal that names it (409, with
+   no removal record written), and a hold release, or the store leg, the stale-copy step or
+   the owed thread purges of a governance pass, that would close a removal record, drop a
+   stale-copy entry, or settle an owed purge with nothing purged, at its address (the
+   namespace's release or the source's pass fails with the same 409 and runs again after the
+   reconcile); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the
@@ -1086,9 +1087,10 @@ says; then:
    `loom erasure-re-verify --id <id> --resume`: the run writes the erasure's record, then
    runs every Postgres step the restored ledger row does not record.
 8. After a ClickHouse restore, once the deployment runs, send `erasure.request` again, with
-   the same scope, for each erasure the reconcile listed under "erasures abandoned since,
-   requested before the days the recovery worker resumes": a day after the reconcile neither
-   the recovery worker nor `loom erasure-re-verify --resume` reads a request that old.
+   the same scope, for each erasure the reconcile listed under "erasures requested before
+   the days the recovery worker resumes", one with no terminal state as one abandoned since
+   the point: a day after the reconcile neither the recovery worker nor
+   `loom erasure-re-verify --resume` reads a request that old.
 
 Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
 returns the holds of every org to the backup's time: a hold placed since is absent, one
@@ -1290,19 +1292,23 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   pending", a row neither the recovery worker nor `loom erasure-re-verify --resume`
   runs. One whose restored row read completed before the point, or that an earlier run
   completed, is not run again. Its replay answers' step drops the org's whole replay
-  cache in both stores, as any erasure does. An erasure with no terminal state is left
-  to the recovery worker, its checkpoint written again with the steps the restore undid
-  reopened; after a ClickHouse restore, one whose restored row shows it completed or
-  abandoned has its Postgres ledger row marked so instead. After a ClickHouse restore
-  the open ones include each erasure the Postgres ledger records as abandoned since the
-  point and requested in the last 88 days, the last five for a session erasure: a day
-  inside the 89 and six days the recovery worker resumes, so its first pass after the
-  reconcile still reads the request. Each is counted on the "erasures still open" line:
-  its checkpoint is written again as theirs is, with its attempts counted from one, and
-  its Postgres ledger row reads open again. One requested before those days is printed
-  under "erasures abandoned since, requested before the days the recovery worker
-  resumes", to request again once the deployment runs (`erasure.request` with the same
-  scope): a day after the reconcile neither the recovery worker nor
+  cache in both stores, as any erasure does. An erasure the reconcile counts as still
+  open is left to the recovery worker, its checkpoint written again with the steps the
+  restore undid reopened; after a ClickHouse restore, one whose restored row shows it
+  completed or abandoned has its Postgres ledger row marked so instead. After a
+  ClickHouse restore the open ones are the erasures the Postgres ledger records with no
+  terminal state, or as abandoned since the point, that were requested in the last 88
+  days, the last five for a session erasure: a day inside the 89 and six days the
+  recovery worker resumes, so its first pass after the reconcile still reads the
+  request. Each is counted on the "erasures still open" line, which also says how many
+  of them were abandoned since the point: the checkpoint of such a one is written again
+  as the others' are, with its attempts counted from one, and its Postgres ledger row
+  reads open again. One of either kind requested before those days is printed under
+  "erasures requested before the days the recovery worker resumes", a line that counts
+  the abandoned ones among them too, to request again once the deployment runs
+  (`erasure.request` with the same scope): the reconcile writes no checkpoint for it
+  and leaves its Postgres ledger row as it is, whatever the restored ledger shows of
+  it, and a day after the reconcile neither the recovery worker nor
   `loom erasure-re-verify --resume` reads a request that old. The resumed saga runs as
   any does, its census included, which counts what the user wrote in its scope since;
   so does one that completed after the point while its Postgres ledger row missed the
@@ -2107,17 +2113,18 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   directory user's subjects and a service account's roles. A list of them longer than 300
   characters names its first members and counts the rest. Any other set's members are
   counted (`2 removed`): a bot's, service account's or consent's namespaces, a bot's
-  audience groups and companion writer, a consent's audiences, a hold's targets, a
-  repository's audience grants, a repository group's members, a source group's members, a
-  namespace's released aliases, a bot's keys, return URIs and label mappings, a source's
-  label mappings and a keep-out entry's document digests. The report names every member an
-  event counts under `members` for the operator to put back, except keys, URIs, label
-  mappings and document digests, which are values. It names the change in plain words
-  (`label`), the dashboard control that makes it again (`control`, `—` where none does) and
-  how (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how
-  to redo it. A change whose restored row cannot be read by its key (a Postgres head keyed
-  apart from its record) has `checked` false, and both say "not checked: confirm before
-  redoing": the restored store may hold it.
+  audience groups and companion writer, a consent's audiences, a grant's field classes, a
+  hold's targets, a repository's audience grants, a repository group's members, a source
+  group's members, a namespace's released aliases, its default label and the bots it works
+  for, a bot's keys, return URIs and label mappings, a source's label mappings and a
+  keep-out entry's document digests. The report names every member an event counts under
+  `members` for the operator to put back, except keys, URIs, label mappings and document
+  digests, which are values. It names the change in plain words (`label`), the dashboard
+  control that makes it again (`control`, `—` where none does) and how (`redo`). Audit log
+  → Events prints it as "Not re-applied after a restore", with how to redo it. A change
+  whose restored row cannot be read by its key (a Postgres head keyed apart from its
+  record) has `checked` false, and both say "not checked: confirm before redoing": the
+  restored store may hold it.
 - A change is one write: its records share the write's id (`write_id` in each body). The
   widening part of a change that also restricted is `widening part`: a bot whose ceiling
   lost one namespace and gained another has its loss made again and its gain listed, and a

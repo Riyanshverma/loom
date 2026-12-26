@@ -258,8 +258,8 @@ async def require() -> Customer:
     when what names its identity cannot be read."""
     who = attribution()
     org = who.org
-    if org and await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
+    if org:
+        await refuse_switched_off(org)
     if not org and not _system.get() and splits():
         # An identity header names whom a call is for: one that names no org would go
         # out as the gateway's default identity, billed to no one it names.
@@ -390,6 +390,13 @@ async def switched_off(org: str) -> bool:
     """Whether `org`'s model calls are switched off. Raises SwitchUnread
     when this process's copy of the switch is too old to trust."""
     return org in await switched_off_orgs()
+
+
+async def refuse_switched_off(org: str) -> None:
+    """Raises ModelCallsDisabled when `org`'s model calls are switched off, and
+    SwitchUnread when this process's copy of the switch is too old to trust."""
+    if await switched_off(org):
+        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
 
 
 async def switched_off_orgs() -> frozenset[str]:

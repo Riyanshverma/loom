@@ -689,6 +689,44 @@ async def test_the_review_leg_resumes_round_robin_from_its_cursor(world: _World)
     assert json.loads(ctx.cursor)["review_after"] == "a"
 
 
+@pytest.mark.parametrize(("review_cost", "stop_at"), [(10.0, 30.0), (30.0, 50.0)])
+async def test_the_maker_backfill_runs_after_the_review_leg_for_a_fifth_of_the_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch, review_cost: float, stop_at: float
+) -> None:
+    """Fails when the pass does not run the decision maker backfill after its review leg,
+    gives it more than a fifth of its deadline or time past half of it, or loses the
+    records it rewrote from its outcome or its place from the stored cursor."""
+    from server.memory.app import decision_backfill, decision_gates
+    from server.memory.store import records
+
+    turns: list[tuple[str, Any, float]] = []
+
+    async def ready() -> bool:
+        return True
+
+    async def next_maker_org(value: str, *, after: str, refused: Any, ch: Any = None) -> Any:
+        return "o" if after < "o" else None
+
+    async def turn(org: str, cursor: Any, *, stop_at: float) -> decision_backfill.Turn:
+        turns.append((org, cursor, stop_at))
+        return decision_backfill.Turn(("ns", "00000000-0000-0000-0000-000000000007"), 4, True)
+
+    monkeypatch.setattr(decision_gates, "maker_backfill_ready", ready)
+    monkeypatch.setattr(records, "next_maker_org", next_maker_org)
+    monkeypatch.setattr(decision_backfill, "maker_backfill_turn", turn)
+    monkeypatch.setattr(decision_backfill, "time", world.clock)
+    world.reviewed_orgs = ["o"]
+    world.leg_cost = review_cost  # of a 100-second deadline
+    out, ctx = await world.run()
+    assert world.review_legs == ["o"]
+    assert turns == [("o", decision_backfill.START, stop_at)]
+    assert out["makers_emptied"] == 4
+    assert json.loads(ctx.cursor)["maker"] == {
+        "org": "o",
+        "after": ["ns", "00000000-0000-0000-0000-000000000007"],
+    }
+
+
 class _Sweeps:
     """`cascade_namespace` answering a set result per namespace, and the lag gauges as
     published."""

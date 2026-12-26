@@ -144,6 +144,8 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                 handle_memory_search(retry_input), ctx.search_budget.remaining_wall_s()
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
+            if ctx.type_scope is not None and retry_out.type_check is not None:
+                ctx.type_scope.add_pass(retry_out.type_check)
             if getattr(input, "quality_filter", False):
                 # Each pass kept its own hint, and the first pass's may be parked for the
                 # next page: one stored hint is left across the window and the tail.

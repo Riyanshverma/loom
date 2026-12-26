@@ -192,7 +192,8 @@ class MemoryDedupResolveOutput(BaseModel):
     duplicate_key: str
     # The decision applied, echoed.
     decision: str
-    # True when `keep_duplicate` tombstoned the canonical row.
+    # True when `keep_duplicate` tombstoned the canonical row, false when that row was
+    # deleted, rewritten or kept changing after the call read it, and a live one stays.
     canonical_tombstoned: bool = False
     # True when `keep_canonical` tombstoned the duplicate row.
     duplicate_tombstoned: bool = False

@@ -299,6 +299,13 @@ def reads_callers_account(engine: str) -> bool:
     return a is not None and a.reads_callers_account
 
 
+def runs_sql(engine: str) -> bool:
+    """Whether a source of `engine` whose ad hoc switch is on runs SQL a reader wrote:
+    False for an engine that runs other text or none, or one this build does not serve."""
+    a = adapter(engine)
+    return a is not None and a.adhoc_runner is not None and a.adhoc_field == "sql"
+
+
 def dialect_of(engine: str) -> Dialect:
     """The dialect `engine`'s statements are read in: ClickHouse's for an engine this build
     does not serve, whose text is read only for a refusal's suggestions."""

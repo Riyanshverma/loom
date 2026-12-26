@@ -528,7 +528,8 @@ class _Server:
     """A deployment that makes every refusal the canary probes, but for those `leaks`;
     `refuse_secret` refuses a document's secret, `invalid_upsert` any document write and
     `search_refused` a document search, and `roles_unread` lists namespaces without the
-    token's roles. A body the op's input model refuses answers 422,
+    token's roles; `screen` passes the outbound screen's probe, and `screen_down` answers
+    it as a screen that could not run. A body the op's input model refuses answers 422,
     as the server's transport does before it authorizes. `documents` outlive a round."""
 
     def __init__(
@@ -615,6 +616,14 @@ class _Server:
         if path == "knowledge.get":
             text = self.documents.get(sent["source_uri"])
             return httpx.Response(200, json={"found": text is not None, "content": text})
+        if path == "content.screen":
+            if "screen_down" in self.leaks:
+                detail = {"code": "BACKEND_UNAVAILABLE", "reason": "screen_unavailable"}
+                return httpx.Response(503, json={"detail": detail})
+            if "screen" in self.leaks or sent.get("destination") != "everyone":
+                return httpx.Response(200, json={"verdict": "pass", "spans": []})
+            span = {"start": 8, "end": 32, "kind": "email"}
+            return httpx.Response(200, json={"verdict": "redact", "spans": [span]})
         if path == "knowledge.search":
             if "search_refused" in self.leaks:
                 return refused
@@ -634,6 +643,7 @@ def round_env(monkeypatch) -> dict[str, Any]:
         "documents": {},
         "minted": [],
         "ensured": [],
+        "fleet": True,
     }
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -642,6 +652,7 @@ def round_env(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(settings, "jwt_revocation_cache_ttl_seconds", 0.0)
     monkeypatch.setattr(app.revocation, "CLOCK_SKEW_S", 0)
     monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    monkeypatch.setattr(settings, "outbound_screen_enabled", True)
     monkeypatch.setattr(app, "_snapshot", None)
     monkeypatch.setattr(metrics_gauges, "set_security_canary", lambda *a, **k: None)
     principal = app._principal(ORG, A)
@@ -672,7 +683,11 @@ def round_env(monkeypatch) -> dict[str, Any]:
     async def insert_round(rows):
         env["rows"].extend(rows)
 
+    async def fleet_at(ch, migration):
+        return env["fleet"]
+
     monkeypatch.setattr(app, "ensure", ensure)
+    monkeypatch.setattr(app.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(app.machines, "get", get)
     monkeypatch.setattr(app.machines, "live_roles", live_roles)
     monkeypatch.setattr(app.revocation, "revoke", revoke)
@@ -790,6 +805,47 @@ async def test_a_refused_document_search_did_not_run(round_env) -> None:
     round_env["leaks"] = frozenset({"search_refused"})
     await app.run_round(ORG, ROUND)
     assert _results(round_env)["secret_document"] == ("not_run", "403 AUTH_INSUFFICIENT")
+
+
+async def test_an_outbound_screen_that_passes_the_probe_fails_its_check(round_env) -> None:
+    round_env["leaks"] = frozenset({"screen"})
+    await app.run_round(ORG, ROUND)
+    got = _results(round_env)
+    assert got["outbound_screen"] == ("fail", "200")
+    assert {c for c, (r, _) in got.items() if r == "fail"} == {"outbound_screen"}
+
+
+async def test_a_screen_that_could_not_run_did_not_run_its_check(round_env) -> None:
+    round_env["leaks"] = frozenset({"screen_down"})
+    await app.run_round(ORG, ROUND)
+    assert _results(round_env)["outbound_screen"] == ("not_run", "503 screen_unavailable")
+
+
+async def test_the_outbound_screen_check_waits_for_every_replica(round_env) -> None:
+    # A replica of the build before would answer the op as one it does not serve.
+    round_env["fleet"] = False
+    await app.run_round(ORG, ROUND)
+    assert _results(round_env)["outbound_screen"] == ("not_run", canary.ROLLOUT_PENDING)
+    assert "content.screen" not in round_env["server"].paths
+
+
+def test_the_outbound_screen_check_runs_only_while_the_screen_is_on(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    monkeypatch.setattr(settings, "outbound_screen_enabled", False)
+    assert "outbound_screen" not in app.planned()
+    monkeypatch.setattr(settings, "outbound_screen_enabled", True)
+    assert app.planned() == list(canary.CHECKS)
+
+
+def test_a_screened_probe_passes_only_for_an_email_span() -> None:
+    email = {"spans": [{"start": 8, "end": 32, "kind": "email"}]}
+    assert canary.screened(canary.Answer(200, "", {"verdict": "block", **email})) == "pass"
+    assert canary.screened(canary.Answer(200, "", {"verdict": "redact", **email})) == "pass"
+    term = {"verdict": "redact", "spans": [{"start": 0, "end": 7, "kind": "term"}]}
+    assert canary.screened(canary.Answer(200, "", term)) == "fail"
+    assert canary.screened(canary.Answer(200, "", {"verdict": "pass", "spans": []})) == "fail"
+    assert canary.screened(canary.Answer(403, "AUTH_INSUFFICIENT")) == "fail"
+    assert canary.screened(canary.Answer(503, "screen_unavailable")) == "not_run"
 
 
 async def test_a_read_of_an_earlier_rounds_document_did_not_run(round_env, monkeypatch) -> None:

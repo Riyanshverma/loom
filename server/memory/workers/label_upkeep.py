@@ -284,7 +284,8 @@ async def _recount_targets(
 ) -> None:
     """`recount_pass`'s count of each target's due entries, in name order, into `out`,
     then one move of the org's removal watermark for the clears no added entry's move
-    covered (`_unannounced`), also when the pass stops in it."""
+    covered (`_unannounced`), also when the pass stops in it. A move that fails is noted as
+    a failed leg of the pass."""
     day_ago = naive_utc_now() - _DAY
     unannounced = 0
     try:
@@ -319,6 +320,7 @@ async def _recount_targets(
                 log_value(org),
                 error_summary(e),
             )
+            pass_context.note_failure(e, "label summary clears")
 
 
 async def rebuild_target(org: str, target: str) -> Counter[str]:

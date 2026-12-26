@@ -1,5 +1,6 @@
 """`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,
-and list, add, remove and sweep the patterns a namespace never saves.
+list, add, remove and sweep the patterns a namespace never saves, and keep the org's
+outbound screen terms (`loom guardrails screen-terms`, whose own help says more).
 
   loom guardrails rules show
   loom guardrails rules show --namespace team
@@ -96,7 +97,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from loom import cli_output
+from loom import cli_output, cli_screen_terms
 from loom.cli_apply import add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import AuthInsufficient, LoomError
@@ -147,6 +148,7 @@ NEEDS = {
         "a sweep needs the writer role on the pattern's namespace, and an org admin for an "
         "org or a global pattern"
     ),
+    **{("screen-terms", action): cli_screen_terms.NEEDS for action in cli_screen_terms.RUNNERS},
 }
 
 
@@ -278,8 +280,9 @@ def add_parser(sub: Any) -> None:
     family = _parser(
         sub,
         "guardrails",
-        "show, set and clear the extraction rules of an org or a namespace, and list, add, "
-        "remove and sweep the patterns a namespace never saves",
+        "show, set and clear the extraction rules of an org or a namespace, list, add, "
+        "remove and sweep the patterns a namespace never saves, and keep the org's outbound "
+        "screen terms",
     )
     # The family as it was run (`loom guardrails`, `python -m loom guardrails`), for the
     # sweep command `never-save add` prints.
@@ -287,6 +290,7 @@ def add_parser(sub: Any) -> None:
     groups = family.add_subparsers(dest="group", required=True)
     _rules_parsers(groups)
     _never_save_parsers(groups)
+    cli_screen_terms.add_parsers(groups)
 
 
 def _call(
@@ -662,6 +666,7 @@ _RUNNERS: Mapping[tuple[str, str], Callable[[argparse.Namespace, str | None], in
     ("never-save", "add"): _add,
     ("never-save", "remove"): _remove,
     ("never-save", "sweep"): _sweep,
+    **{("screen-terms", a): run for a, run in cli_screen_terms.RUNNERS.items()},
 }
 
 

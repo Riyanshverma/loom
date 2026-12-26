@@ -2094,6 +2094,29 @@ def test_before_the_marks_a_record_stores_no_people_key_and_reads_self(env) -> N
     }
 
 
+@pytest.mark.parametrize("people", [False, True], ids=["before", "after"])
+@pytest.mark.parametrize("sent", ["", "loom-decisions"], ids=["none", "its-own"])
+def test_a_decision_under_the_extractors_name_stores_no_maker(
+    env, monkeypatch, people: bool, sent: str
+) -> None:
+    """Fails when `decision.record` under the extractor's own name, as a body the extractor
+    printed is sent, stores the extractor as the decision maker, before the people mark or
+    after it, so the maker backfill would have it to empty again."""
+    _, calls, h = env
+    _marks(monkeypatch, h, people=people)
+    out = asyncio.run(
+        h.handle_decision_record(record_input(agent="loom-decisions", decision_maker=sent))
+    )
+    fields = calls["record"][-1].fields
+    assert not _value(fields, "decision_maker")
+    for name in ("decision_maker_basis", "decision_maker_ref"):
+        assert _value(fields, name) is None
+    assert not out.people.decision_maker and out.people.decision_maker_basis is None
+    # Another agent sending the extractor's name stores it as sent, and reads as no one.
+    asyncio.run(h.handle_decision_record(record_input(decision_maker="loom-decisions")))
+    assert _value(calls["record"][-1].fields, "decision_maker") == "loom-decisions"
+
+
 def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
     _, calls, h = env
     _marks(monkeypatch, h)
@@ -2274,6 +2297,75 @@ def test_a_decision_maker_the_server_proved_is_self_without_sign_in(env, monkeyp
     )
     assert (out.people.decision_maker, out.people.decision_maker_basis) == (by, "self")
     assert _value(calls["record"][-1].fields, "decision_maker_basis") == "self"
+
+
+def _mined_people() -> Any:
+    """The people the decision extractor checked against its quotes."""
+    from server.memory.domain.decision_people import People, PersonRef
+
+    return People(
+        decision_maker=PersonRef("Dana Smith"),
+        decision_maker_basis="stated",
+        owner=PersonRef("Quinn Ito"),
+        owner_basis="stated",
+        due=date(2031, 4, 4),
+        due_basis="stated",
+        due_text="by Friday",
+    )
+
+
+def test_a_mined_decision_stores_its_people_as_given(env, monkeypatch) -> None:
+    """The extractor's people are stored as it checked them: no sent field is judged, and
+    its decision maker is the person its quote names, never the writing agent."""
+    from server.memory.app import decision_evidence
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+
+    async def unread(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a mined decision's people are not checked again")
+
+    monkeypatch.setattr(decision_evidence, "check", unread)
+    out = asyncio.run(
+        h.handle_decision_record(record_input(agent="extractor"), people=_mined_people())
+    )
+    fields = calls["record"][-1].fields
+    assert (_value(fields, "decision_maker"), _value(fields, "decision_maker_basis")) == (
+        "Dana Smith",
+        "stated",
+    )
+    assert (_value(fields, "owner"), _value(fields, "owner_basis")) == ("Quinn Ito", "stated")
+    assert (_value(fields, "due"), _value(fields, "due_text")) == ("2031-04-04", "by Friday")
+    assert out.people.decision_maker == "Dana Smith"
+    assert out.people.decision_maker_basis == "stated"
+
+
+def test_a_mined_decision_with_no_attribution_names_no_maker(env, monkeypatch) -> None:
+    from server.memory.domain.decision_people import People
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    out = asyncio.run(h.handle_decision_record(record_input(agent="extractor"), people=People()))
+    fields = calls["record"][-1].fields
+    assert not _value(fields, "decision_maker")
+    for name in ("decision_maker_basis", "decision_maker_ref", "owner", "due"):
+        assert _value(fields, name) is None
+    assert not out.people.decision_maker and out.people.decision_maker_basis is None
+
+
+def test_before_the_people_mark_a_mined_decision_stores_no_person(env, monkeypatch) -> None:
+    """A live server would drop the people keys: none is stored, and no decision maker
+    either, the extractor included."""
+    _, calls, h = env
+    _marks(monkeypatch, h, people=False)
+    out = asyncio.run(
+        h.handle_decision_record(record_input(agent="extractor"), people=_mined_people())
+    )
+    fields = calls["record"][-1].fields
+    assert not _value(fields, "decision_maker")
+    for name in ("decision_maker_basis", "decision_maker_ref", "owner", "due", "due_text"):
+        assert _value(fields, name) is None
+    assert not out.people.decision_maker and out.people.decision_maker_basis is None
 
 
 def test_the_record_stamps_the_next_revision_read_before_the_writes(env, monkeypatch) -> None:

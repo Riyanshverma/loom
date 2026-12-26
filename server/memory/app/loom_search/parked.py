@@ -104,7 +104,7 @@ from server.knowledge.domain.search_order import Order
 from server.knowledge.domain.session_refs import parse_ref
 from server.live.app import broker, handles
 from server.memory.api.models_loom_search import LiveSearchHit, SearchInput, SearchOutput
-from server.memory.api.models_search import MemorySearchInput
+from server.memory.api.models_search import MemorySearchInput, TypeCheck
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import (
     conversation_words,
@@ -117,6 +117,7 @@ from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.search.output import (
     REFILL_PER_MISSING_HIT,
     parked_rows_output,
+    parked_type_check,
     serve_parked_rows,
 )
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
@@ -565,6 +566,10 @@ async def park(
         "kept": kept,
         "refs": refs,
     }
+    checked: TypeCheck | None = getattr(result, "_memory_type_check", None)
+    if checked is not None and any(ref.get("section") == "memory" for ref in refs):
+        # As a cut of a `memory.search` answer parks it (`memory_search_parker`).
+        blob["type_check"] = checked.model_dump(mode="json")
     return _next(op, input, await _store(auth, input, blob))
 
 
@@ -592,8 +597,9 @@ async def _store(auth: AuthInfo | None, input: BaseModel, blob: dict[str, Any]) 
     scope; the handle of its first item. The blob holds the call's version (`v`), op,
     arguments as sent (`args`), the repository namespace a code scope added to the
     documents searched, whose refs a page reads as that leg searched them (`repo`, "" for
-    none), and the items the answer kept within its budget (`kept`), which size a page's
-    first window (`_first_window`)."""
+    none), the items the answer kept within its budget (`kept`), which size a page's
+    first window (`_first_window`), and beside the memory rows of a typed search the
+    check of its own pass (`type_check`), which a page answers again."""
     content = json.dumps(
         {
             **blob,
@@ -820,7 +826,8 @@ class PageAnswer:
     duplicate check whose records it serves ("" for a general tracker search), the index
     of the first ref it did not read (None when it read the list to its end), the leg of
     each section whose read raised (`_unread_leg`), whose refs are not counted failed,
-    and the options its sections served otherwise than sent."""
+    the options its sections served otherwise than sent, and the `type_check` its memory
+    section answers (`parked_type_check`, None for a list parked without one)."""
 
     blob_key: str
     served: dict[str, list[tuple[int, Any]]]
@@ -829,6 +836,7 @@ class PageAnswer:
     end: int | None = None
     unread: dict[str, LegCoverage] = field(default_factory=dict)
     applied: list[Applied] = field(default_factory=list)
+    type_check: TypeCheck | None = None
 
     def hits(self, section: str) -> list[Any]:
         return [hit for _, hit in self.served.get(section, [])]
@@ -890,6 +898,10 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
             end = min(len(refs), start + (REFILL_PER_MISSING_HIT * missing if refill else first))
             await _serve_window(op, asked, blob, [(i, refs[i]) for i in range(start, end)], answer)
             start = end
+        # Read as its rows were: over the names a named set's reader still reads.
+        answer.type_check = await parked_type_check(
+            asked.org, asked.namespace, blob.get("type_check")
+        )
     answer.end = start if start < len(refs) else None
     return answer
 
@@ -1175,7 +1187,9 @@ async def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, An
         knowledge["dedupe_collapsed"] = folded
     sections: dict[str, Any] = {
         "memory": memory_section(
-            parked_rows_output(memory).model_dump(), input.query, input.namespace
+            parked_rows_output(memory, answer.type_check).model_dump(),
+            input.query,
+            input.namespace,
         ),
         "knowledge": knowledge,
         "profile": {},
@@ -1428,7 +1442,7 @@ def _listing_coverage(
     answer: PageAnswer,
     fresh: Coverage | None,
     counted: Counted,
-    expanded: LegCoverage | None = None,
+    expanded: LegCoverage | None,
     *,
     view: Any,
 ) -> Coverage:

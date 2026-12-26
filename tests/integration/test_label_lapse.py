@@ -40,6 +40,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import pytest
 
 from server.core.naming import shadow_of
@@ -47,7 +48,7 @@ from tests.integration import _in_process
 from tests.integration._eventually import acl_change_adopted, registry_change_adopted, wait_until
 from tests.integration._resources import unique_org
 from tests.integration._spawn import loom_server
-from tests.integration.test_copy_rules_stored import needs_sign_in, ok, post
+from tests.integration.test_copy_rules_stored import needs_sign_in, ok, person, post
 from tests.integration.test_default_label_hidden import _label
 from tests.integration.test_label_lapse_reads import _carried, _skip_under_postgres
 
@@ -55,6 +56,8 @@ pytestmark = pytest.mark.slow
 
 _KEY = "plan_goals"
 _TEXT = "The quarterly plan names three goals for the team."
+# A row of `t` written from nothing, which carries no removal.
+_OPEN = {"memory_key": "office_hours", "value": "The office opens at nine."}
 _MEMORY = frozenset({"loom.memory", "loom.memory_embeddings"})
 # A grant change binds every process at its next watermark poll, and a read.
 _POLL_S = float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 5.0
@@ -73,8 +76,10 @@ def _at(org: str, namespace: str) -> dict[str, Any]:
 @dataclass
 class World:
     """An org with the collection `n` everyone reads, the namespace `t` a bot wrote into
-    from a memory of `n`, and the tokens that read it: `lacking` reads `t` alone,
-    `holding` reads `t` and `n` by the owner's grant."""
+    from a memory of `n`, and the tokens that read it: `lacking` names `t` alone, and
+    reads `n` only while everyone in the org does, `holding` reads `t` and `n` by the
+    owner's grant. Each read as `lacking` is for `audience` when one is set, which is how a
+    change that leaves `n` with everyone is read by someone who does not read it."""
 
     base: str
     org: str
@@ -88,26 +93,34 @@ class World:
     holding: str
     entry: str
     memory_id: str
+    audience: str = ""
+
+    def read(self, token: str, op: str, body: dict[str, Any], *, base: str = "") -> httpx.Response:
+        """`op` as `token`, for the world's audience where the token is `lacking`."""
+        for_audience = (
+            {"audience": self.audience} if self.audience and token == self.lacking else {}
+        )
+        return post(base or self.base, token, op, {**body, **for_audience})
 
     def listed(self, token: str, namespace: str = "", *, base: str = "", key: str = _KEY) -> bool:
-        r = post(base or self.base, token, "memory.list", _at(self.org, namespace or self.t))
+        r = self.read(token, "memory.list", _at(self.org, namespace or self.t), base=base)
         assert r.status_code == 200, r.text[:300]
         return any(e.get("memory_key") == key for e in r.json().get("entries", []))
 
     def found(self, token: str) -> bool:
-        r = post(self.base, token, "memory.get", {**_at(self.org, self.t), "memory_key": _KEY})
+        r = self.read(token, "memory.get", {**_at(self.org, self.t), "memory_key": _KEY})
         assert r.status_code == 200, r.text[:300]
         return bool(r.json().get("found"))
 
     def searched(self, token: str) -> bool:
         body = {**_at(self.org, self.t), "query": "quarterly plan goals", "top_k": 5}
-        r = post(self.base, token, "memory.search", body)
+        r = self.read(token, "memory.search", body)
         assert r.status_code == 200, r.text[:300]
         return any(h.get("memory_key") == _KEY for h in r.json().get("results", []))
 
     def by_id(self, token: str, memory_id: str) -> str:
         """The id read's reply, with the id it names written as `<id>`."""
-        r = post(self.base, token, "memory.get_by_id", {"org": self.org, "memory_id": memory_id})
+        r = self.read(token, "memory.get_by_id", {"org": self.org, "memory_id": memory_id})
         assert r.status_code == 200, r.text[:300]
         return r.text.replace(memory_id, "<id>")
 
@@ -277,6 +290,8 @@ async def _grant_rows(org: str, namespace: str, roles: dict[str, str]) -> None:
                 "revoked_at": None,
                 "version": 1,
                 "status": "active",
+                "expires_at": None,
+                "reason": "",
             }
         )
 
@@ -353,19 +368,18 @@ def _revoke(w: World, *, base: str = "", subject: str = "everyone") -> None:
 
 
 def _hidden_in_place(w: World, ch_client: Any, *, within: float = _POLL_S) -> None:
-    """Within `within` the reader of `t` who cannot read `n` is served no row of the key,
-    by key, list or search, its id read answers as for an id no row holds, and each scan
-    tests the removals; the reader who holds `n` is served it under the plain filter; the
-    row is stored as it was."""
-    wait_until(
-        lambda: not w.listed(w.lacking), max_wait=within, description="the row hidden in place"
-    )
-    assert not w.found(w.lacking) and not w.searched(w.lacking)
+    """Once `within` has passed, when the change binds every server process, `lacking`, for
+    the world's audience where one is set, is served no row of the key, by key, list or
+    search, its id read answers as for an id no row holds, and each scan tests the
+    removals; the reader who holds `n` is served it under the plain filter; the row is
+    stored as it was."""
+    time.sleep(within)
+    assert not w.listed(w.lacking) and not w.found(w.lacking) and not w.searched(w.lacking)
     assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
     at = _at(w.org, w.t)
     calls = {
-        "memory.list": post(w.base, w.lacking, "memory.list", at),
-        "memory.search": post(w.base, w.lacking, "memory.search", {**at, "query": "plan"}),
+        "memory.list": w.read(w.lacking, "memory.list", at),
+        "memory.search": w.read(w.lacking, "memory.search", {**at, "query": "plan"}),
     }
     for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
         assert any(carried_by), (op, carried_by)
@@ -375,6 +389,18 @@ def _hidden_in_place(w: World, ch_client: Any, *, within: float = _POLL_S) -> No
     for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
         assert not any(carried_by), op
     assert _stored(ch_client, w.org, w.t) == [w.entry]
+    if w.audience:
+        read_beside_the_audience(w)
+
+
+def read_beside_the_audience(w: World) -> None:
+    """A read for the world's audience is served a row of `t` that carries no removal, so
+    the row it is not served is hidden and not merely out of its reach; and `lacking` for no
+    audience, who reads `n` as everyone in the org does, is still served that row."""
+    owner = person(w.org, [w.t], w.owner_subject, "admin")
+    ok(w.base, owner, "memory.set", {**_at(w.org, w.t), **_OPEN, "labels": []})
+    assert w.listed(w.lacking, key=_OPEN["memory_key"])
+    assert _KEY in post(w.base, w.lacking, "memory.list", _at(w.org, w.t)).text
 
 
 def test_revoking_everyone_hides_the_rows_written_from_the_collection(
@@ -432,7 +458,7 @@ def _labelled_world(base: str, mint: Any, ch_client: Any) -> World:
         tag=tag,
         n=n,
         t=t,
-        owner_subject="",
+        owner_subject=f"h-{tag}",
         owner="",
         writer=writer,
         lacking=lacking,
@@ -489,7 +515,9 @@ def lapsed_world(change: str, base: str, mint: Any, ch_client: Any) -> Iterator[
 
 
 def lapse(change: str, w: World, ch_client: Any) -> float:
-    """Make `change` (`LAPSES`) in `w`; the seconds it may take to bind every process."""
+    """Make `change` (`LAPSES`) in `w`; the seconds it may take to bind every process. A
+    grant to the public on `t` leaves `n` with everyone in the org, so `lacking` reads for
+    the public from then on."""
     if change in ("revoke", "public_revoke"):
         _revoke(w, subject="everyone" if change == "revoke" else "public")
         return _POLL_S
@@ -497,6 +525,7 @@ def lapse(change: str, w: World, ch_client: Any) -> float:
         parent = f"col-q-{w.tag}" if change == "moved" else ""
         if parent:
             ok(w.base, w.owner, "collection.create", {"org": w.org, "namespace": parent})
+            acl_change_adopted()
         move = {"org": w.org, "namespace": w.n, "parent": parent}
         assert ok(w.base, w.owner, "collection.move", move)["moved"] is True
         return _POLL_S
@@ -506,6 +535,7 @@ def lapse(change: str, w: World, ch_client: Any) -> float:
         return _POLL_S
     if change == "public_target":
         _grant_public(ch_client, w.org, w.t)
+        w.audience = "public"
         return _ADOPTED_S
     if change == "readable_cleared":
         restrict = {"org": w.org, "namespace": w.n, "classification": "restricted"}
@@ -533,12 +563,12 @@ def test_a_public_grant_on_the_place_hides_the_rows_written_from_a_collection_ev
     """`t` is a collection, and a bot's row there written from `n`, which everyone in the
     org reads, carries a removal of `n`. Once the public reaches `t`, everyone in the org
     no longer stands for every reader of `t`, so the removal lapses. Fails when the grant
-    to the public leaves the row served to a reader of `t` who cannot read `n`, or hides
-    it from one who can."""
+    to the public leaves the row served to a read of `t` for the public, which does not
+    read `n`, hides it from a reader who does or from a member who reads for no audience, or
+    moves it, or when the public is not served a row of `t` that carries no removal."""
     w = _world(control_plane_url, mint_test_token, ch_client, collection=True)
     assert w.listed(w.lacking) and w.listed(w.holding)
-    _grant_public(ch_client, w.org, w.t)
-    _hidden_in_place(w, ch_client, within=_ADOPTED_S)
+    _hidden_in_place(w, ch_client, within=lapse("public_target", w, ch_client))
 
 
 def test_a_public_audience_on_the_repository_hides_the_rows_written_from_a_collection(
@@ -548,8 +578,10 @@ def test_a_public_audience_on_the_repository_hides_the_rows_written_from_a_colle
     in the org reads, carries a removal of `n`. Once the repository's audience grants name
     the public, everyone in the org no longer stands for every reader of `t`, so the
     removal lapses. Fails when the change's dry run does not list `t` or changes anything,
-    or when the confirmed change leaves the row served to a reader of `t` who cannot read
-    `n`, hides it from one who can, or moves it."""
+    or when the confirmed change leaves the row served to a read of `t` for the public,
+    which does not read `n`, hides it from a reader who does or from a member who reads for
+    no audience, or moves it, or when the public is not served a row of `t` that carries no
+    removal."""
     w = _world(control_plane_url, mint_test_token, ch_client, repository=True)
     assert w.listed(w.lacking) and w.listed(w.holding)
     change = {"org": w.org, "namespace": w.t, "audience_grants": ["public"]}
@@ -559,6 +591,7 @@ def test_a_public_audience_on_the_repository_hides_the_rows_written_from_a_colle
     assert shown["audience_grants"] == [] and w.listed(w.lacking)
     confirm = {**change, "preview_sha256": preview["preview_sha256"]}
     assert ok(w.base, w.owner, "code.repo.set_access", confirm)["audience_grants"] == ["public"]
+    w.audience = "public"
     _hidden_in_place(w, ch_client)
 
 
@@ -686,11 +719,10 @@ def test_a_revision_and_a_copy_keep_the_removal(
     assert ok(control_plane_url, w.writer, "memory.update_by_id", revise)["updated"] is True
     assert _stored(ch_client, w.org, w.t) == [w.entry]
 
-    copier = mint_test_token(
-        org=w.org, namespaces=[w.t, u], roles=["writer"], subject=f"copier-{w.tag}"
-    )
+    # A person's copy: a bot's is labelled with the namespace it copies from too.
+    copier = person(w.org, [w.t, u], f"copier-{w.tag}")
     copy = {"from_org": w.org, "from_namespace": w.t, "memory_key": _KEY, "to_namespace": u}
-    ok(control_plane_url, copier, "memory.copy_to", copy)
+    ok(control_plane_url, copier, "memory.copy_to", {**copy, "target_agent": "bot"})
     assert _stored(ch_client, w.org, u) == [w.entry]
     reader_u = mint_test_token(
         org=w.org, namespaces=[u], roles=["viewer"], subject=f"reader-u-{w.tag}"
@@ -719,7 +751,8 @@ def test_a_merge_with_an_unlabelled_row_keeps_the_removal(
     derived = {**row, "memory_key": "plan_owner", "value": f"{plan} and one owner."}
     ok(control_plane_url, w.writer, "memory.set", {**derived, "derived_from": source})
     plain = {**row, "memory_key": "plan_due", "value": f"{plan}, due in March.", "labels": []}
-    ok(control_plane_url, w.owner, "memory.set", plain)
+    # A person's write: a bot that read `n` cannot declare one from outside Loom.
+    ok(control_plane_url, person(w.org, [w.t], w.owner_subject), "memory.set", plain)
     assert _stored(ch_client, w.org, w.t, "plan_due") == []
 
     # The rows share an entity, so they cluster at this cosine.
@@ -765,7 +798,8 @@ def test_a_copy_carries_its_source_s_default_label(
     _skip_under_postgres(control_plane_url)
     org, tag = unique_org("label-copy-default"), uuid.uuid4().hex[:6]
     s, k, d = f"s-{tag}", f"k-{tag}", f"d-{tag}"
-    copier = mint_test_token(org=org, namespaces=[s, k, d], roles=["writer"], subject=f"c-{tag}")
+    # A person's copy: a bot's is labelled with `s` too.
+    copier = person(org, [s, k, d], f"c-{tag}")
     reader_s = mint_test_token(org=org, namespaces=[s], roles=["viewer"], subject=f"rs-{tag}")
     lacking = mint_test_token(org=org, namespaces=[d], roles=["viewer"], subject=f"rd-{tag}")
     holding = mint_test_token(org=org, namespaces=[d, k], roles=["viewer"], subject=f"hd-{tag}")
@@ -779,7 +813,7 @@ def test_a_copy_carries_its_source_s_default_label(
     )
 
     copy = {"from_org": org, "from_namespace": s, "memory_key": _KEY, "to_namespace": d}
-    ok(control_plane_url, copier, "memory.copy_to", copy)
+    ok(control_plane_url, copier, "memory.copy_to", {**copy, "target_agent": "bot"})
     rows = ch_client.query(
         "SELECT input_namespaces FROM loom.memory FINAL WHERE org = {org:String}"
         " AND namespace = {ns:String} AND memory_key = {key:String} AND tombstoned_at IS NULL",
@@ -793,4 +827,6 @@ def test_a_copy_carries_its_source_s_default_label(
         assert r.status_code == 200, r.text[:300]
         return any(e.get("memory_key") == _KEY for e in r.json().get("entries", []))
 
+    # Every process serves the label's readers once it has read the label set.
+    acl_change_adopted()
     assert listed(holding) and not listed(lacking)

@@ -174,18 +174,20 @@ async def served(store: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[A
     """The real operations, gates and handlers on a server that requires a token, in this
     process, with the test ClickHouse's host listed for live sources."""
     import httpx
-    from fastapi import FastAPI
 
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "live_private_hosts", host())
     await revocation.refresh()  # what every process loads before it verifies a token
-    app = FastAPI()
+    # The server's application class: it binds a request's session-protection declaration,
+    # which a session-content read needs once the deployment holds a mirror.
+    app = HTTPApplication()
     app.include_router(http_transport.build_router())
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

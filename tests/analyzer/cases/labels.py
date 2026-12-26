@@ -49,6 +49,7 @@ _BASES = (
     "memory_repo.reads",
     "memory_repo.related",
     "memory_repo.past_time",
+    "memory_repo.live_revisions",
     "memory_repo.finders",
     "handlers.namespace_inventory",
     "handlers.namespace_worklist",

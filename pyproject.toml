@@ -83,6 +83,11 @@ dependencies = [
   "asyncpg>=0.30",
   # The conflict resolver's sibling check and the Postgres memory authority's admission check.
   "numpy>=1.26",
+  # ICU's word break iterator for the query side of keyword search: it splits Chinese,
+  # Japanese, Thai, Lao, Khmer and Myanmar text into words with ICU's dictionaries, as
+  # ClickHouse's `icu` tokenizer splits the stored text (server/core/bm25.py). The wheels
+  # bundle ICU for Linux (glibc and musl, x86_64 and arm64), macOS and Windows.
+  "icu4py>=1.2",
   # lemmagen3 (the English lemmatizer) is the `[lemma]` extra below, not a
   # core dep. The lockfile ships wheels for CPython 3.12 through 3.14 on
   # macOS, Linux x86_64 and Windows. A platform with no wheel, such as Linux

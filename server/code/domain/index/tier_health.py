@@ -818,12 +818,12 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         return (
             "The dependents repair queue is full, so the next commit waits until the drain "
             "frees room, and a first index runs its slice again each pass until then. A "
-            "drain re-extracts up to LOOM_CODE_RECONCILE_HEAL_PER_PASS queued files within "
-            "the pass budget; raising it catches up sooner. If the worker log reads "
-            "'dependents scan record write passes its size limit', the drain itself cannot "
-            "write the record: no setting clears it and the entry stays stalled, so report "
-            "it as a defect with that log line. code.index_status shows the queue's size "
-            "in its state (dependents_pending, dependents_scans)."
+            "drain re-extracts up to LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS queued "
+            "files within the pass budget; raising it catches up sooner. If the worker log "
+            "reads 'dependents scan record write passes its size limit', the drain itself "
+            "cannot write the record: no setting clears it and the entry stays stalled, so "
+            "report it as a defect with that log line. code.index_status shows the queue's "
+            "size in its state (dependents_pending, dependents_scans)."
         )
     if kind == "shipment":
         return (

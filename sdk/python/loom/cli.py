@@ -116,7 +116,8 @@ with its cases and waiting drafts, or with `--out` the file `loom suites publish
 takes; `publish` prints what a suite file would change and with `--apply` publishes it,
 `loom suites retire` publishes a suite's cases with nothing covered, `loom suites
 drafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases
-went for one content and `loom suites submit` records a result set
+went for one content and `loom suites submit` records a result set; `loom suites
+decisions` draws, labels and reports on a deployment decision stratum
 (`loom suites --help`).
 
 `loom definitions disputes` prints the names whose definitions in a namespace differ,

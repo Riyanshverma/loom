@@ -194,3 +194,23 @@ def test_the_same_call_run_twice_is_one_digest_and_the_first_call_is_kept() -> N
     first, again = live_call(), live_call(as_of="2026-03-02T09:31:00Z")
     found = live_cites.matches([first, again], live_cites.digest(first)[:12])
     assert list(found.values()) == [first]
+
+
+def test_a_cited_call_is_paired_with_the_request_entry_at_its_place() -> None:
+    """Fails when a citation's call is paired with another call of its request, when a
+    reply whose id is not its call's is paired at all, or when a call cited twice, or by
+    two prefixes of one digest, is listed twice."""
+    sql = {"source": "acme-handbook/tickets", "sql": "SELECT 1"}
+    named = {"op": STATUS, "id": "mine"}
+    first = live_call(op="acme-handbook/tickets", id="c0", generated=True)
+    second = live_call(id="mine", rows=[])
+    request = ({"calls": [sql, named]}, {"calls": [first, second]})
+    d1, d2 = first["receipt"]["digest"], second["receipt"]["digest"]
+    pairs = live_cites.cited_calls([request], [d1[:12], d1, d2[:16], "f" * 12])
+    assert pairs == [(sql, first), (named, second)]
+    # A reply under another id than its call's, `c<place>` for one that sent none.
+    moved = ({"calls": [sql]}, {"calls": [{**first, "id": "c1"}]})
+    assert live_cites.cited_calls([moved], [d1[:12]]) == []
+    # A page read holds no calls: its rows' marker names the call that stored them.
+    page = ({"handle": "lh_x"}, {"calls": [first]})
+    assert live_cites.cited_calls([page, request], [d1[:12]]) == [(sql, first)]

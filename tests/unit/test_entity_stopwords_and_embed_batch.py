@@ -271,7 +271,7 @@ async def test_embed_many_refuses_a_short_response() -> None:
 
 
 def _gen_span():
-    """A _Generation bound to a recording fake span."""
+    """A request's attempt bound to a recording fake span."""
     from server.observability import genai
 
     class _Span:
@@ -281,12 +281,8 @@ def _gen_span():
         def set_attribute(self, k, v) -> None:
             self.attrs[k] = v
 
-    g = genai._Generation.__new__(genai._Generation)
     span = _Span()
-    g._span = span  # type: ignore[attr-defined]
-    g._model = "gpt-4o-mini"  # type: ignore[attr-defined]
-    g._attempts = 0  # type: ignore[attr-defined]
-    return g, span
+    return genai._Attempt(span, "gpt-4o-mini"), span
 
 
 def test_prompt_cache_read_is_recorded_with_a_ratio() -> None:
@@ -325,7 +321,7 @@ def test_no_cache_attributes_when_nothing_was_cached() -> None:
     g, span = _gen_span()
     g.record_usage(500, 50, priced=True)
     assert "gen_ai.usage.cache_read.input_tokens" not in span.attrs
-    assert "gen_ai.usage.cache_creation.input_tokens" not in span.attrs
+    assert "gen_ai.usage.cache_write.input_tokens" not in span.attrs
     assert "loom.llm.prompt_cache_hit_ratio" not in span.attrs
 
 

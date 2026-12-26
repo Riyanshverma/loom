@@ -74,6 +74,7 @@ REASON_WORDS: Final[Mapping[str, str]] = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    "namespace_unavailable": "namespaces being restored or erased left out",
     "input_unavailable": "a part it reads from did not return",
     "input_empty": "a part it reads from found nothing",
     "policy": "an access rule denies it",

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -234,6 +235,74 @@ def test_live_rows_join_the_noted_rows_of_a_key_lookup(
         (LIVE_ITEM, "team/warehouse/a"),
         (LIVE_OP, "orders_by_region"),
         (MEMORY, "k"),
+    ]
+
+
+def test_a_refusal_that_offers_a_proven_query_receipts_its_record(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `sql_refused` rewrite offers a proven-query record whose read leaves
+    no receipt: the record is named in its live source's namespace at the version its
+    read noted, and its key goes to the exposure ledger."""
+    from server.live.api.models import LiveCallResult, LiveCallSource, LiveQueryOutput
+    from server.live.app import proven
+    from server.memory.app import exposure_ledger
+    from server.memory.store.rows import MemoryRow
+    from tests.unit._proven_rows import NS, proven_value, source_row
+
+    key = f"proven_query:orders:{'a' * 12}:{'b' * 12}"
+    record = MemoryRow(
+        memory_id="51c3cdf5-7ea2-4b79-9d34-a6b5d7a9a2b2",
+        org="acme",
+        namespace=NS,
+        agent="-",
+        user_id="-",
+        session_id="-",
+        memory_key=key,
+        memory_type="proven_query",
+        value=proven_value(),
+        confidence=1.0,
+        version=42,
+        pinned=False,
+        created_at=datetime(2026, 11, 2),
+        expires_at=None,
+    )
+
+    async def example_keys(*_: Any, **__: Any) -> list[str]:
+        return [key]
+
+    async def shared_rows(org: str, ns: str, keys: list[str]) -> list[Any]:
+        return [record]
+
+    exposed: list[dict[str, Any]] = []
+    monkeypatch.setattr(proven.store, "example_keys", example_keys)
+    monkeypatch.setattr(proven, "shared_rows", shared_rows)
+    monkeypatch.setattr(exposure_ledger, "record_exposure", lambda **kw: exposed.append(kw))
+    source = LiveCallSource(
+        namespace=NS, name="orders", engine="clickhouse", credential_mode="service"
+    )
+
+    async def handler(_input: Any) -> Any:
+        offered = await proven.examples(source_row(), ["shop.orders"])
+        rewrite = {"proven_queries": [q.model_dump(mode="json") for _, q in offered]}
+        proven.note_served(source_row(), offered, rewrite)
+        refused = LiveCallResult(
+            id="c0",
+            op=f"{NS}/orders",
+            source=source,
+            status="refused",
+            reason="sql_refused",
+            generated=True,
+            rewrite=rewrite,
+        )
+        return LiveQueryOutput(request_id="r", calls=[refused])
+
+    _run(rr.records_receipts(rr.live_query_items)(handler))
+    assert [(r["kind"], r["namespace"], r["item_key"], r["version"]) for r in _rows(written)] == [
+        (MEMORY, NS, key, 42)
+    ]
+    assert [(e["operation"], e["namespace"], e["keys"]) for e in exposed] == [
+        ("live.query", NS, [key])
     ]
 
 

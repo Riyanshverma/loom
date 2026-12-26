@@ -5142,6 +5142,19 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "delete for the table's rewrite, by the expiry sweep once a day's answers have "
         "expired, and with the org."
     ),
+    "loom.content_namespaces": (
+        "the content directory: a namespace's name, its numeric id, the content shards that "
+        "hold it, its placement state and generation; no content."
+    ),
+    "loom.content_orgs": "an org's name and the numeric id its content shard rows lead with.",
+    "loom.content_shards": (
+        "a content shard's kind, warehouse, database, state and target size, and for a "
+        "dedicated shard its one org's name; no content."
+    ),
+    "loom.content_warehouses": (
+        "a content warehouse's members: each one's endpoint, whether it takes the inserts, "
+        "whether it is the spare and the start time it was last found warm; no tenant data."
+    ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (

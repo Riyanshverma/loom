@@ -43,8 +43,8 @@ required evidence: a quarantined procedure loses `inspect_only` and no procedure
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
-no rule, and the reader asks the user before acting on it. A meeting or Slack decision
-no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
+no rule, and the reader asks the user before acting on it. A meeting, chat, email or issue
+decision no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
 nobody reviewed `check_flags_open`; a decision whose document was removed while a person
 kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
@@ -235,7 +235,7 @@ the field.
 | `memory.lineage`        | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.                                |
 | `memory.verify`         | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.                               |
 | `decision.review`       | viewer | Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark; who may do each is decided per decision. |
-| `decision.review_queue` | viewer | The meeting and Slack decisions that wait for a person, or the decisions marked wrong, a page at a time.                       |
+| `decision.review_queue` | viewer | The meeting, chat, email and issue decisions that wait for a person, or the decisions marked wrong, a page at a time.          |
 | `memory.redact`         | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                                                |
 | `namespace.rollback`    | admin  | Return every memory head in a namespace to its version at a point in time.                                                     |
 | `namespace.snapshot`    | admin  | Export a namespace's curated state as a JSON payload.                                                                          |
@@ -602,7 +602,9 @@ grade `cited` with the references to the cited revisions. A `memory.update` that
 the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
 holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
 starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
-`correction:` or `memory.set_aside:`: a caller's write that carries one is refused with 422.
+`correction:`, `memory.set_aside:` or `live.proven:` (a
+[proven query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
+refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
@@ -752,6 +754,10 @@ and the row's current one:
 | `process`      | A service account attested and the content has not changed since. |
 | `stale`        | Someone attested, and the content has changed since.              |
 | `none`         | Never attested, or revoked.                                       |
+
+A JSON memory restored under the Postgres authority can read `stale` with its content
+unchanged: its hash is taken of the text it serves
+([snapshots](#snapshots-namespacesnapshot-and-namespacerestore)).
 
 `namespace.worklist` lists the active and conflicted rows of a namespace whose
 verification went stale, under its `stale_verification` kind, the most read key first,
@@ -978,7 +984,7 @@ hashes, which the review's record keeps.
 | Python SDK     | `agent.decision.review(memory_id, "confirm", if_match_sha256=sha)`; `"correct"` with `outcome=`, `reasoning=`, `alternatives=`; `"reject"` with `reason=`; `"withdraw"` |
 | TypeScript SDK | The generated op call for `decision.review`                                                                                                                             |
 | CLI            | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --sha256 <hash> --apply`, `loom review withdraw ...`                                                 |
-| Dashboard      | **Confirm**, **Edit and confirm…** (meeting and chat decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                 |
+| Dashboard      | **Confirm**, **Edit and confirm…** (a conversation's decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                 |
 
 `decision.review_queue` lists the decisions that wait for such a review, and those marked
 wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that-wait-for-review)):
@@ -1254,10 +1260,15 @@ version it was written over, and the rollback's audit row names who rolled back
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
   pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
   namespace's writers deleted. A deletion that lands after that check refuses the
-  batch that holds its text, with no row list: the batches before it stay, and the audit
-  row records `completed: false`. The refusal lists the refused rows in `refused_rows`, up
-  to 50 in the plan's order, each with its `memory_key`, `agent`, `user_id` and
-  `session_id`, and counts them all in `refused_rows_total`, as a
+  batch that holds its text, with no row list. When a blacklist sweep deleted memories of
+  a batch after that check, the rows to write over those memories are checked again, and
+  a text a pattern matches refuses the batch, which lists only the refused rows among
+  them. Under Postgres a change of the patterns since the check also stops the next
+  batch, with 503 `ADMISSION_CONTENDED` when that second check refused nothing. The
+  batches before it stay, and the audit row records `completed: false`. The refusal lists
+  the refused rows in `refused_rows`, up to 50 in the plan's order, each with its
+  `memory_key`, `agent`, `user_id` and `session_id`, and counts them all in
+  `refused_rows_total`, as a
   [refused restore](#snapshots-namespacesnapshot-and-namespacerestore) does. Roll back
   the other keys by naming them in `memory_keys`. It names keys, so a key with a refused
   row is left as it is under every agent, user and session. It takes up to 500 keys: a
@@ -1287,6 +1298,14 @@ It is idempotent on `snapshot_id` (a rerun answers `restored=false`). It restore
 fresh namespace (the caller, or a delegated token's creator, becomes admin; refused for a name with no row that already
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
+
+Under the [Postgres authority](../../architecture/storage-authority.md) a restored JSON
+memory hashes as the text it serves. The restore keeps the hash and the attestation stored
+with each row, and a row verified on ClickHouse carries the hash of the object as ClickHouse
+renders it. Where the text has another hash (it holds a whole float or a null member, say),
+`memory.get` answers `verification: "stale"`, and `memory.set` counts the same text as a
+changed one, until a person verifies the memory again or writes its value again.
+`namespace.rollback` does the same for a version it reinstates.
 
 A restore keeps every memory's id, since links, supersession and duplicate pointers in
 the payload name memories by it. A restore into another namespace of the same

@@ -438,7 +438,7 @@ def _patch_update_by_id_deps(
     monkeypatch.setattr("server.memory.app.write.get_client", mem_handlers.get_client)
     monkeypatch.setattr("server.memory.app.update.get_client", mem_handlers.get_client)
     monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
-    monkeypatch.setattr("server.memory.app.set_commit.get_embedder", mem_handlers.get_embedder)
+    monkeypatch.setattr("server.memory.app.write.get_embedder", mem_handlers.get_embedder)
     monkeypatch.setattr("server.memory.app.update.get_embedder", mem_handlers.get_embedder)
 
     async def _get_by_id(*_: Any, **__: Any) -> MemoryRow:

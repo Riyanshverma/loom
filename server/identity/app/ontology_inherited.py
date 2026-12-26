@@ -255,8 +255,9 @@ async def _change(input: NamespaceSetInheritedOntologyInput) -> _Changed:
         raise _refusal(input, moved, term)
     row = _row(input, stored, moved)
     after = term_of(row)
-    _check_spellings(input, layers, term, after)
-    onto.check_count(stored, moved.status, layers.rows)
+    check_moved_spellings(input, layers, term, after)
+    onto.check_count(stored, moved.status, layers)
+    onto.check_entries(ns, stored, moved.status, layers)
     written: _Written | None = None
     if not input.dry_run:
         await store.insert_entry(row)
@@ -329,7 +330,7 @@ def _row(
     }
 
 
-def _check_spellings(
+def check_moved_spellings(
     input: NamespaceSetInheritedOntologyInput, layers: onto.LayersView, term: Term, after: Term
 ) -> None:
     """A change that makes the relation's spellings count again is refused when one of
@@ -346,8 +347,7 @@ def _check_spellings(
         known = (
             {s for s, _ in relations.inherited(before).spellings()} if before and claimed else set()
         )
-        others = (d for d in layers.memory_fact_defs if d.name != input.name)
-        hit = relation_map.spelling_claims(others).collides(served, known=known)
+        hit = layers.spelling_claims.collides(served, known=known)
         if hit is not None and hit.reason == "relation_spelling_taken":
             role = _ROLE.get(hit.field, "alias")
             origin = "seed" if hit.other in SEED_BY_NAME else "namespace"

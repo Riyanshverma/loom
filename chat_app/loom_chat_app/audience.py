@@ -208,6 +208,26 @@ def withheld_note_due(answer: AnswerResult, res: Resolution) -> bool:
     return res.rule != "direct" and asker_note({"coverage": answer.coverage}) is not None
 
 
+def screen_withheld_entry(answer: AnswerResult) -> str:
+    """The entry that tells the asker alone why Loom's outbound screen held the answer back
+    from the conversation: `withheld_by_screen_block` when it found what the organization
+    keeps out of shared conversations, `withheld_by_screen` when it could not check the
+    answer, or a value this app does not know; '' for an answer it did not withhold, one
+    with text or whose coverage counts nothing withheld by the screen. Neither entry names
+    a count or what was found."""
+    if answer.text.strip():
+        return ""
+    withheld = (answer.coverage or {}).get("withheld")
+    counts = withheld if isinstance(withheld, Mapping) else {}
+    if _as_count(counts.get("screen")) <= 0:
+        return ""
+    return "withheld_by_screen_block" if answer.screen_withheld == "block" else "withheld_by_screen"
+
+
+def _as_count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def readers(members: Iterable[Person]) -> list[Person]:
     """The members who read what is posted in their conversation: neither bots nor
     deactivated accounts."""

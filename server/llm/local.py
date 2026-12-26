@@ -8,7 +8,7 @@ Behind a gateway it uses the served model's price because the gateway may bill.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -21,6 +21,9 @@ from server.llm.openai import Call, OpenAILLMClient, Reply, Wire
 from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
 from server.settings import settings
 from server.settings.catalog import url_host
+
+if TYPE_CHECKING:
+    from server.observability.genai import ProviderCall
 
 
 def is_free_local_server(base_url: str | None = None) -> bool:
@@ -87,7 +90,9 @@ class LocalLLMClient(OpenAILLMClient):
     def _root(self) -> str:
         return self._base_url if self._base_url is not None else settings.local_llm_root()
 
-    async def _send(self, call: Call, who: customer.Customer, gen: Any, billed: Billed) -> Reply:
+    async def _send(
+        self, call: Call, who: customer.Customer, gen: ProviderCall, billed: Billed
+    ) -> Reply:
         root = self._root()
         if (
             self._base_url or settings._dashboard_local_llm_root

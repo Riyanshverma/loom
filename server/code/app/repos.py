@@ -658,13 +658,14 @@ def _unreadable_reason(auth: Any, cfg: Any, restricted: bool, role: str) -> str:
     buttons already speak — never more. `role` is the caller's role on the entry as the
     listing read it: its own ACTIVE grant, a delegated token's creator's, or an inheriting
     account's creator's (empty = none). A restricted entry (rule 2) is refused to its own
-    grant holder when the sign-in token does not name it: that is `token_scope`, the one
-    case the caller can fix alone (re-sign-in with a token naming the namespace)."""
+    grant holder when the token does not name it and is no sign-in of theirs, which reaches
+    it by the grant (`own_sign_in`): that is `token_scope`, the one case the caller can fix
+    alone (a sign-in, or a token naming the namespace)."""
     from server.auth.authz import names_namespace
 
     if not role:
         return "not_member"
-    if restricted and not names_namespace(auth, cfg.org, cfg.namespace):
+    if restricted and not (auth.own_sign_in or names_namespace(auth, cfg.org, cfg.namespace)):
         return "token_scope"
     return "closed"
 

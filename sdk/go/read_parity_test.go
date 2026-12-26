@@ -58,6 +58,12 @@ var parityCalls = map[string]parityCall{
 	"compliance.export": typedCall(func(ctx context.Context, c *Client, in ComplianceExportInput) (*ComplianceExportOutput, error) {
 		return c.Compliance.Export(ctx, in)
 	}),
+	"content.screen": typedCall(func(ctx context.Context, c *Client, in ContentScreenInput) (*ContentScreenOutput, error) {
+		return c.Content.Screen(ctx, in.Text, WithInput(in))
+	}),
+	"content.screen_terms.list": typedCall(func(ctx context.Context, c *Client, in ContentScreenTermsListInput) (*ContentScreenTermsListOutput, error) {
+		return c.Content.ScreenTermsList(ctx, WithInput(in))
+	}),
 	"context.pack": typedCall(func(ctx context.Context, c *Client, in ContextPackInput) (*ContextPackOutput, error) {
 		return c.Context.Pack(ctx, "", WithInput(in))
 	}),

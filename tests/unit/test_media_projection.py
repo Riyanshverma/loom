@@ -767,6 +767,28 @@ def test_a_meeting_with_a_transcript_or_no_media_is_not_counted(store: Recording
     assert not got.cut
 
 
+def test_a_meeting_past_a_transcription_bound_counts_nothing(
+    store: Recordings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a meeting a turn never transcribes is counted: one past the byte bound
+    is given up `too_large` before any job, and a job fails one past the length bound
+    `too_long`, as for a file."""
+    monkeypatch.setattr(settings, "knowledge_stt_max_media_bytes", HALF_HOUR_BYTES)
+    monkeypatch.setattr(settings, "knowledge_stt_max_media_seconds", 2 * 3600)
+    s = store.store
+    large = _meeting(s, "m-2", 0, transcript=False)
+    large["recording_files"][0]["file_size"] = HALF_HOUR_BYTES + 1
+    listed = [
+        _meeting(s, "m-0", 60, transcript=False),
+        _meeting(s, "m-1", 3 * 60, transcript=False),  # past the length bound
+        large,  # past the byte bound
+    ]
+    source = _recording(users=USERS[:1])
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=1, scope_users=USERS[:1])
+    assert got is not None and s.requests == []
+    assert (got.files_counted, got.audio_hours_per_window) == (1, 1.0)
+
+
 def test_the_bound_stops_the_listings_and_scales_from_the_people_read(
     store: Recordings,
 ) -> None:

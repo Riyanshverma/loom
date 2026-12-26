@@ -224,7 +224,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
     await terms_store.write_terms(ORG, "a", terms.FILLING, detail="{}", actor="t")
     await terms_store.request_terms_reset(ORG, "a", actor="t")
     await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, ORG, None)
-    await repo.orphans()
+    await repo.indexed()
     await boot.carry_moved_queues(ch)
     assert await terms_store.whole(state) is state
     assert [st.sql for st in ch.calls] == [
@@ -235,7 +235,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
         terms_store.WRITE_TERMS,
         terms_store.WRITE_TERMS_RESET,
         steps_memory.TERMS_FILL.of_org,
-        repo.ORPHANS,
+        repo.INDEXED_NAMED,
     ]
     ch.calls.clear()
     await saga_steps.delete_chunk_vector_build_row(ORG, "a")
@@ -306,10 +306,10 @@ async def _reads_hnsw() -> None:
 async def test_the_admission_counts_the_graphs_of_both_stores(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The document index's ready graphs are summed by Postgres, the memory index's by
-    ClickHouse, and the asking namespace's own graph is replaced, not added. The
-    refusal reads three sums of the ready graphs, of the deployment, the org and the
-    namespace, and no row."""
+    """The document index's ready graphs are summed by Postgres, the memory indexes' and
+    the class indexes' by ClickHouse, and the asking namespace's own graph is replaced,
+    not added. The refusal reads three sums of the ready graphs of each index, of the
+    deployment, the org and the namespace, and no row."""
     for ns, size in (("a", 5), ("b", 7)):
         db.put(ORG, ns, vi.METHOD, vi.HNSW)
         db.put(ORG, ns, vi.BUILD, vi.READY, {"graph_bytes": size})
@@ -323,7 +323,7 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 107)
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
     assert db.sent == [(pg_state.GRAPH_BYTES_HELD, (ORG, "a"))]
-    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a"}]
+    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a"}] * (len(INDEX_SPECS) - 1)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
     refused = await budget.refusal(build, specs=INDEX_SPECS)
     assert refused == "vector_index_memory_budget_bytes"
@@ -376,8 +376,13 @@ async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
         return await fetch(sql, *args)
 
     monkeypatch.setattr(pg, "fetch", logged)
-    found = await repo.orphans()
-    assert found == [(ORG, "bad\x00name"), (ORG, "postings"), ("other", "kept")]
+    found = await repo.indexed()
+    assert list(found.items()) == [
+        ((ORG, "bad\x00name"), False),
+        ((ORG, "kept"), True),
+        ((ORG, "postings"), False),
+        (("other", "kept"), False),
+    ]
     assert order == ["clickhouse", "postgres"]
     assert [st.sql for st in ch.calls] == [repo.INDEXED]
     assert db.statements() == [pg_state.SLOT_ROWS]

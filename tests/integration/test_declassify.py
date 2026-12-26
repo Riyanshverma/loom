@@ -20,6 +20,7 @@ person's.
 from __future__ import annotations
 
 import shlex
+import time
 import uuid
 from typing import Any
 
@@ -119,35 +120,36 @@ def test_a_lapsed_removal_is_listed_and_declassified(
     """Fails when the lapsed removal is not served with the row's label to a reader of
     its namespace, missing from that namespace's Removal lapsed view, left out of a
     lapsed filter's selection, or left on the row after the confirm."""
-    w = lapsed_world(change, control_plane_url, mint_test_token, ch_client)
-    within = lapse(change, w, ch_client)
-    wait_until(
-        lambda: not w.listed(w.lacking), max_wait=within, description="the row hidden in place"
-    )
-    holder = mint_test_token(
-        org=w.org,
-        namespaces=[w.t, w.n],
-        roles=["admin"],
-        subject=f"holder-{w.tag}@example.com",
-        is_service_account=False,
-    )
-    at = {"org": w.org, "namespace": w.t, "agent": "bot", "memory_key": _LAPSED_KEY}
-    got = ok(control_plane_url, holder, "memory.get", at)
-    assert got["label"]["lapsed"] == [{"namespace": w.n, "reason": reason}], got
+    with lapsed_world(change, control_plane_url, mint_test_token, ch_client) as w:
+        within = lapse(change, w, ch_client)
+        # Each read may be another server process: wait until the change binds every one.
+        time.sleep(within)
+        assert not w.listed(w.lacking)
+        holder = mint_test_token(
+            org=w.org,
+            namespaces=[w.t, w.n],
+            roles=["admin"],
+            # The subject that holds `n`: a token's namespaces alone reach no collection.
+            subject=w.owner_subject,
+            is_service_account=False,
+        )
+        at = {"org": w.org, "namespace": w.t, "agent": "bot", "memory_key": _LAPSED_KEY}
+        got = ok(control_plane_url, holder, "memory.get", at)
+        assert got["label"]["lapsed"] == [{"namespace": w.n, "reason": reason}], got
 
-    view = {"org": w.org, "namespace": w.n, "view": "removal_lapsed"}
-    listed = ok(control_plane_url, holder, "governance.labelled_list", view)
-    rows = [(r["id"], r["target"], r["lapsed"]) for r in listed["rows"]]
-    assert rows == [(w.memory_id, w.t, [{"namespace": w.n, "reason": reason}])], listed
+        view = {"org": w.org, "namespace": w.n, "view": "removal_lapsed"}
+        listed = ok(control_plane_url, holder, "governance.labelled_list", view)
+        rows = [(r["id"], r["target"], r["lapsed"]) for r in listed["rows"]]
+        assert rows == [(w.memory_id, w.t, [{"namespace": w.n, "reason": reason}])], listed
 
-    call = {"org": w.org, "namespace": w.t, "filter": {"lapsed": True}}
-    dry = ok(control_plane_url, holder, "governance.declassify", {**call, "dry_run": True})
-    assert (dry["count"], dry["dropped_namespaces"]) == (1, [w.n]), dry
-    confirm = {**call, "dry_run": False, "preview_sha256": dry["preview_sha256"]}
-    done = ok(control_plane_url, holder, "governance.declassify", confirm)
-    assert done["declassified"] == 1, done
-    wait_until(lambda: w.found(w.lacking), max_wait=within, description="the row served again")
-    assert not ok(control_plane_url, holder, "governance.labelled_list", view)["rows"]
+        call = {"org": w.org, "namespace": w.t, "filter": {"lapsed": True}}
+        dry = ok(control_plane_url, holder, "governance.declassify", {**call, "dry_run": True})
+        assert (dry["count"], dry["dropped_namespaces"]) == (1, [w.n]), dry
+        confirm = {**call, "dry_run": False, "preview_sha256": dry["preview_sha256"]}
+        done = ok(control_plane_url, holder, "governance.declassify", confirm)
+        assert done["declassified"] == 1, done
+        wait_until(lambda: w.found(w.lacking), max_wait=within, description="the row served again")
+        assert not ok(control_plane_url, holder, "governance.labelled_list", view)["rows"]
 
 
 def test_the_cli_applies_its_dry_run_with_the_line_it_prints(

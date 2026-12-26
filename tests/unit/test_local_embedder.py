@@ -607,6 +607,38 @@ def test_onnx_threads_stay_within_the_cpu_quota(
     assert local.onnx_threads() == 2
 
 
+@pytest.mark.parametrize(
+    ("spec", "system", "machine", "workers", "threads"),
+    [
+        ("local", "Darwin", "arm64", 1, 4),
+        ("local:bge-small", "Darwin", "arm64", 7, 2),
+        ("local:bge-base", "Darwin", "arm64", 1, 14),
+        ("local", "Darwin", "x86_64", 1, 14),
+        ("local", "Linux", "arm64", 1, 14),
+    ],
+)
+def test_bge_small_limits_session_threads_on_arm64_macos(
+    _stub_fastembed,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: str,
+    system: str,
+    machine: str,
+    workers: int,
+    threads: int,
+) -> None:
+    import platform
+
+    from server.core import web_workers
+
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    monkeypatch.setattr(web_workers, "cpu_limit", lambda: 14)
+    monkeypatch.setattr(settings, "web_workers", workers)
+    local_mod.LocalEmbedder(spec)._load()
+    assert _StubTextEmbedding.loaded_threads == [threads]
+    assert local_mod.onnx_threads() == 14 // workers
+
+
 @pytest.mark.asyncio
 # arctic's serial batches are a server process's: in a bulk process its texts run on the
 # streams too, which `code_backfill_workers.sized` counts a stream's memory for.

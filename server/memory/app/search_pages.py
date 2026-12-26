@@ -532,9 +532,7 @@ async def read_op_page(
     _, offset, payload = found
     if payload.get("op") != op or not payload.get("reply_cut"):
         return None
-    # The ranking's notes, and the note of a failed head read for the hits.
-    stored = payload.get("degraded")
-    notes = [str(note) for note in stored] if isinstance(stored, list) else []
+    notes = parked_notes(payload)
     degradations.restore(notes)
     rows = list(payload.get("hits") or [])[offset:]
     served, withheld = await serve_parked_rows(search, rows, read_scope=payload.get(READ_SCOPE_KEY))
@@ -551,6 +549,13 @@ def note_page_expired(op: str) -> None:
     not yet stored or expired (`<op>: page_expired`), so the caller runs the call again
     without it rather than reading an empty page as the end of the list."""
     degradations.partial(op, PAGE_EXPIRED, PAGE_EXPIRED_REASON)
+
+
+def parked_notes(payload: Mapping[str, Any]) -> list[str]:
+    """The `degraded` notes a page parked (`encode_page`): the ranking's, and the note of
+    a failed head read for its hits."""
+    stored = payload.get("degraded")
+    return [str(note) for note in stored] if isinstance(stored, list) else []
 
 
 def page_blob_key(content: str) -> str:

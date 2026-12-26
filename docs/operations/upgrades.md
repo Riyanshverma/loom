@@ -22,10 +22,15 @@ This release upgrades from 1.4: every 1.4 build ends at ClickHouse migration 119
 Postgres migration 014. `loom migrate` and the boot refuse stores whose migration ledger
 stops short of those, with `this deployment is older than Loom 1.4, the release this
 version upgrades from`: upgrade to the newest 1.4 release first and let it migrate, then
-to this one. A new deployment, with no ledger yet, is not an upgrade. From 1.4, a
-deployment that holds a code index runs the table rebuild of migration 165,
-`loom.code_chunks`, in step 2 of the [upgrade procedure](#upgrade-procedure) before the new
-build boots: the boot refuses the file while the old table holds rows. The deployment-moves
+to this one. A new deployment is not an upgrade, whether it has no ledger yet, its first
+run stopped short of the last migration it aimed at (a failed file or a killed boot, which
+the next boot resumes), or another process is migrating it: a run that applies judges a
+refusal again on the ledger it reads under the migration lock. A later run refuses a store
+whose first run, `loom migrate --target` below 119, reached that target, as it refuses a
+restored backup that old. From 1.4, a deployment that holds a code index runs the
+table rebuild of migration 165, `loom.code_chunks`, in step 2 of the
+[upgrade procedure](#upgrade-procedure) before the new build boots: the boot refuses the
+file while the old table holds rows. The deployment-moves
 gate (`scripts/gates/deployment_moves.py`) upgrades a ClickHouse deployment and a
 ClickHouse and Postgres deployment from the last release, with every kind of state, a
 volume of users, memories and documents with their original files, and an indexed
@@ -400,6 +405,39 @@ The status of such a namespace reads source `upgrade` and, past that size, warns
 (`loom knowledge vector-search set default --namespace <ns> --apply`); setting any method
 makes the choice the admin's
 ([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
+
+## Class graph indexes
+
+Migration 454 creates a graph table, a staging table and a state table for each of the
+vector classes `code`, `conversations`, `entities`, `tracker` and `other`
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
+start empty, and every search of those classes reads the scan it read before. No
+class build begins while a process below migration 454 is live
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 913).
+
+A namespace admin moves a namespace's class to a graph with `knowledge.vector_search_set`,
+as for documents, here the code class of the namespace that indexes the branch `main` of
+`acme/webapp`. A dry run prints what the graph costs, and `--apply` writes the
+namespace's `hnsw` row in the class's state table; the worker `code_vector_index` then
+builds the graph, and searches read it once the build is ready:
+
+```bash
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main --apply
+```
+
+A class default of `hnsw` builds no graph. A set to `codes_first` or `exact` turns the
+namespace back to the scan, and the build then drops its partitions. A conversation's
+graph holds a partition for each agent and serves the reads of one agent; a read across
+agents scans, and an agent's scope takes a scan alone.
+
+A build below migration 454 kept these classes' `method` and `build` rows in
+`loom.chunk_vector_state`, under `method/<class>/<scope>` and `build/<class>/<scope>`,
+and no step copies them into the class state tables. A scan override set there is not
+read once the upgrade is done: the scope reads its class default until an admin sets it
+again. List the overrides with `loom knowledge vector-search status` before the upgrade,
+and set each again with `loom knowledge vector-search set` once every process runs the
+new build.
 
 ## Session search's word indexes and statistics
 
@@ -1776,6 +1814,76 @@ the check holds for every answer once every replica runs this release. No step i
 
 The chat app's check of a conversation just before it posts an answer holds whatever
 release the server runs: it reads only the platform and the audience the answer echoes.
+
+## Keyword search in Chinese, Japanese and Thai
+
+Migration 460 makes keyword search split Chinese, Japanese, Thai, Lao, Khmer and Myanmar
+text into words ([the word split](../architecture/clickhouse.md#the-word-split)), so a
+search finds a word written inside a sentence of these scripts. It changes the select of
+the views that count memory and knowledge terms and the expression of
+`loom.chunks.doc_len`, and adds `loom.chunks.unspaced_words`, which holds the words of a
+chunk of such text; all of it is metadata only and rewrites no row. ClickHouse splits
+every row inserted after it. What was folded or stored before it holds each run of such
+text as one word: the document frequencies, the knowledge postings and the stored chunk
+lengths. Until they are rebuilt, a search still finds a row by a word inside a run
+(memory by substring, a knowledge ranking from chunk text by the chunk's words), but
+the word has no document frequency from that row, and a namespace ranked from its
+postings misses the chunks they were written for. Once no replica of the earlier
+release runs workers or commands ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 925), for each namespace that holds such text:
+
+1. Count its terms again: one read of the namespace's live memory excerpts and chunks,
+   split as the views split them.
+
+   ```bash
+   loom lexical-stats-rebuild --org <org> --namespace <ns> --no-sessions
+   ```
+
+2. Write its document postings again, when it holds documents: the worker deletes the
+   namespace's postings and writes them from its chunks, and until it has refilled them
+   its searches rank from chunk text, which reads the text of every chunk of the
+   namespace each search.
+
+   ```bash
+   loom lexical-postings-reset --org <org> --namespace <ns>
+   ```
+
+3. Store the chunks' words, then write the stored chunk lengths again, once for the
+   deployment. A part written before the migration has no `unspaced_words`: each search
+   that reads its chunks of such text splits them again, about 75 µs of CPU per KB,
+   until a merge stores the column. A length stored before the migration counts a run as
+   one word, which lowers the mean length a namespace's BM25 divides by. Each mutation
+   reads `context_lc` and `content_lc` of every chunk of the deployment; the first writes
+   the words of the chunks of such text and an empty array for every other, the second
+   one `UInt32` column. Run them when the cluster is quiet, the second once the first is
+   done:
+
+   ```sql
+   ALTER TABLE loom.chunks MATERIALIZE COLUMN unspaced_words
+   ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len
+   ```
+
+Splitting costs about 75 µs per KB of such text, and next to nothing for text with none.
+This query lists the namespaces whose chunks hold a character the views split by in their
+text or in their title and breadcrumbs (`context`), whose words the frequencies and
+postings count too. The class is the views' own (`bm25.UNSPACED_BLOCKS`): besides these
+scripts it holds the CJK punctuation and the fullwidth forms, so it also lists a Korean
+namespace that writes `회의（서울）` or `10～20개`, whose runs the views now split there. It
+reads the text of every chunk, so name an org:
+
+```sql
+WITH '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]' AS unspaced
+SELECT namespace, count() AS chunks
+FROM loom.chunks
+WHERE org = '<org>'
+  AND ((NOT isASCII(content) AND match(content, unspaced))
+    OR (NOT isASCII(context) AND match(context, unspaced)))
+GROUP BY namespace
+ORDER BY chunks DESC
+```
+
+The same test on `content_excerpt` of `loom.memory_embeddings FINAL`, with
+`tombstoned_at IS NULL`, lists the memory namespaces.
 
 ## Upgrade procedure
 
@@ -3451,7 +3559,10 @@ it lists was set to a scan or cleared to its class default, and only the newer b
 drops its graph. One still listed after the rollback keeps its graph, and an erasure the
 older build runs waits for a drop that never comes: write `brute_force` over its
 `method` row with the second statement
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). That turns a
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). A namespace whose
+move to `codes_first`, or under `default` to a class default of `codes_first` or `ivf`,
+failed its recall check keeps its `build` row `failed` and stays listed: the second
+statement is its step too (rule 912). That turns a
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with
@@ -3530,7 +3641,10 @@ the setting, and need the `knowledge_vector_index` and `memory_vector_index` wor
 running. Before rolling back below migration 444, also wait until
 `SELECT count() FROM loom.chunk_vectors_staging` and
 `SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
-know the staging tables, and its erasure does not reach them (rule 886). The chosen
+know the staging tables, and its erasure does not reach them (rule 886). Before rolling
+back below migration 458, also wait until `SELECT count() FROM loom.memory_chunk_vectors`
+and `SELECT count() FROM loom.memory_chunk_vectors_staging` answer 0: the build before
+does not know them, and its erasure does not reach them (rule 922). The chosen
 methods stay stored, and each index is built again once the newer build serves alone
 and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget

@@ -393,7 +393,7 @@ async def test_a_write_with_a_peer_past_the_floor_is_owed_a_judgement(ch, wired)
     await _place(ch, org, "s1", "pet", _vec((10, 1.0)), owed=False)
 
     from server.embedding import get_embedder
-    from server.memory.app import set_commit
+    from server.memory.app import write as set_handler
 
     real = get_embedder()
 
@@ -413,7 +413,7 @@ async def test_a_write_with_a_peer_past_the_floor_is_owed_a_judgement(ch, wired)
             return [await self.embed(text) for text in texts]
 
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(set_commit, "get_embedder", lambda: Placed())
+        m.setattr(set_handler, "get_embedder", lambda: Placed())
         # Judged before each answers, so the marks are in when the write returns.
         judged = {"wait_for_verdict": True}
         await _set(org, "s2", "pet_new", "The user also has a cat named Tom", **judged)
@@ -1253,7 +1253,8 @@ async def test_an_empty_user_is_the_anonymous_user_and_owes_no_other_session(
     hold for it: the same key from another session is owed no judgement."""
     from server.embedding import get_embedder
     from server.memory.api.models_bulk import MemoryBulkSetInput
-    from server.memory.app import after_write, bulk_set, set_commit
+    from server.memory.app import after_write, bulk_set
+    from server.memory.app import write as set_handler
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
     org, _ = wired
@@ -1273,7 +1274,7 @@ async def test_an_empty_user_is_the_anonymous_user_and_owes_no_other_session(
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             return [await self.embed(t) for t in texts]
 
-    monkeypatch.setattr(set_commit, "get_embedder", lambda: Apart())
+    monkeypatch.setattr(set_handler, "get_embedder", lambda: Apart())
     monkeypatch.setattr(bulk_set, "get_embedder", lambda: Apart(), raising=False)
 
     async def write(session: str, value: str) -> None:
@@ -1398,7 +1399,8 @@ async def test_a_point_write_of_a_key_another_session_holds_is_owed(ch, wired, m
     judgement under auto_reinforce, though no peer sits near them."""
     from server.embedding import get_embedder
     from server.memory.api.models_crud import MemoryUpdateByIdInput
-    from server.memory.app import after_write, set_commit, update
+    from server.memory.app import after_write, update
+    from server.memory.app import write as set_handler
     from server.memory.workers.conflict_resolver import run_pass
 
     org, llm = wired
@@ -1418,7 +1420,7 @@ async def test_a_point_write_of_a_key_another_session_holds_is_owed(ch, wired, m
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             return [await self.embed(text) for text in texts]
 
-    monkeypatch.setattr(set_commit, "get_embedder", lambda: Apart())
+    monkeypatch.setattr(set_handler, "get_embedder", lambda: Apart())
     monkeypatch.setattr(update, "get_embedder", lambda: Apart(), raising=False)
     await _set(org, "s1", "office", "office: Paris")
     await _set(org, "s2", "car", "The user drives a blue car")

@@ -1,0 +1,78 @@
+{
+  "convention": "0.1.0",
+  "spans": {
+    "inference": {
+      "name": "<operation> <model>",
+      "kind": "CLIENT",
+      "keys": [
+        "gen_ai.operation.name",
+        "gen_ai.provider.name",
+        "gen_ai.request.model",
+        "gen_ai.response.model",
+        "gen_ai.usage.cache_read.input_tokens",
+        "gen_ai.usage.cache_write.input_tokens",
+        "gen_ai.usage.cost",
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "gen_ai.usage.reasoning.output_tokens",
+        "langfuse.observation.input",
+        "langfuse.observation.output",
+        "langfuse.observation.type",
+        "loom.llm.attempt",
+        "loom.llm.price_model",
+        "loom.llm.prompt_cache_hit_ratio",
+        "loom.llm.stage",
+        "loom.llm.usage_status",
+        "loom.prompt.sha"
+      ]
+    },
+    "inference_failed": {
+      "name": "<operation> <model>",
+      "kind": "CLIENT",
+      "keys": [
+        "error.type",
+        "gen_ai.operation.name",
+        "gen_ai.provider.name",
+        "gen_ai.request.model",
+        "gen_ai.response.model",
+        "langfuse.observation.type",
+        "loom.llm.attempt",
+        "loom.llm.stage"
+      ]
+    },
+    "provider_call": {
+      "name": "llm.<stage>",
+      "kind": "INTERNAL",
+      "keys": [
+        "langfuse.observation.type",
+        "loom.llm.attempts",
+        "loom.llm.model",
+        "loom.llm.provider",
+        "loom.llm.stage",
+        "loom.provider.latency_ms"
+      ]
+    },
+    "embeddings": {
+      "name": "embed.provider",
+      "kind": "INTERNAL",
+      "keys": [
+        "gen_ai.operation.name",
+        "gen_ai.provider.name",
+        "gen_ai.request.model",
+        "gen_ai.response.model",
+        "gen_ai.usage.cost",
+        "gen_ai.usage.input_tokens",
+        "langfuse.observation.type",
+        "loom.embed.batch_size",
+        "loom.embed.cache_hits",
+        "loom.embed.cache_misses",
+        "loom.embed.cached_tokens",
+        "loom.embed.cached_tokens_estimated",
+        "loom.embed.cost_saved_usd",
+        "loom.embedding.cache_tier",
+        "loom.llm.stage",
+        "loom.provider.latency_ms"
+      ]
+    }
+  }
+}

@@ -64,11 +64,13 @@ async def _write(conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
             agent="a",
             user_id=r.get("user_id", "-"),
             memory_key=r["key"],
-            memory_id=str(uuid.uuid4()),
+            memory_id=r.get("memory_id") or str(uuid.uuid4()),
+            status=r.get("status", "active"),
             memory_type="semantic",
             value=f"v{r['version']}",
             version=r["version"],
             tombstoned_at=_DELETED if r.get("deleted") else None,
+            expires_at=_DELETED if r.get("expired") else None,
             label_set_id=r.get("label_set", 0),
         )
         full.pop("value_text")
@@ -104,6 +106,20 @@ _HEADS = [
 ]
 
 
+async def test_audit_samples_keep_only_visible_heads_including_deleted_ones(
+    heads: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import finding_evidence
+
+    org = unique_org("audit-sample-pg")
+    await _write(heads, org, _HEADS)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    label = await label_scope.scope(org, [NS])
+    keys = ["shadow_only", "stamped", "unread", "missing", "both", "deleted"]
+    held = await finding_evidence.keys_held(org, label, keys)
+    assert held == {"shadow_only", "stamped", "both", "deleted"}
+
+
 async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(heads: Any) -> None:
     """Fails when the heads are read from the namespace alone (a key whose only head is
     in the shadow then has none and is dropped from every page while still counted), when
@@ -126,3 +142,126 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
     }
     own = ReadFilters(scope="own_user", user_id="-", session_id=None)
     assert "theirs" not in judged(await past_time._authority_heads(org, NS, ids, own))
+
+
+@pytest.mark.parametrize("deleted_shadow", [False, True])
+async def test_a_newer_deletion_does_not_hide_a_published_duplicate_from_review(
+    heads: Any, monkeypatch: pytest.MonkeyPatch, deleted_shadow: bool
+) -> None:
+    """History includes the deletion. The review has no live, reviewable row."""
+    from server.memory.app import stewardship
+    from server.memory.app.search import pg_validation
+    from server.memory.domain.stewardship import ABSENT
+    from server.memory.store import reads
+    from tests.unit.ch_fake import RecordingCH
+
+    org = unique_org("review-heads-pg")
+    names = [{"namespace": NS}, {"namespace": SHADOW, "label_set": READ_SET}]
+    live, deleted = names if deleted_shadow else names[::-1]
+    mid = str(uuid.uuid4())
+    await _write(
+        heads,
+        org,
+        [
+            dict(live, key="limit", memory_id=mid, version=8, status="duplicate"),
+            dict(deleted, key="limit", version=9, deleted=True),
+        ],
+    )
+    key = ("a", "-", "-", "limit")
+    history = await past_time._authority_heads(org, NS, [key], WHOLE_NAMESPACE)
+    assert history[key].version == 9 and history[key].tombstoned_at is not None
+
+    # The projection has published both writes. Its live read omits the deletion.
+    def published(_sql: str, _params: Any) -> list[dict[str, Any]]:
+        return [
+            dict(
+                id=mid,
+                namespace=live["namespace"],
+                memory_key="limit",
+                version=8,
+                status="duplicate",
+                sensitivity="low",
+                value_len=2,
+                redacted=0,
+                agent="a",
+                user_id="-",
+                session_id="-",
+            )
+        ]
+
+    async def caught_up(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", published)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", caught_up)
+    target = ("a", "limit")
+    current, hidden = await stewardship._memory_heads(org, NS, [target])
+    assert current == {target: ABSENT} and not hidden
+
+
+@pytest.mark.parametrize("expired_shadow", [True, False])
+async def test_review_skips_expired_heads_without_waiting_for_a_newer_revision(
+    heads: Any, monkeypatch: pytest.MonkeyPatch, expired_shadow: bool
+) -> None:
+    """An expired head stays in history, even when the other copy is live."""
+    from server.core.hashing import served_content_sha256
+    from server.memory.app import stewardship
+    from server.memory.app.search import pg_validation
+    from server.memory.domain.stewardship import ABSENT
+    from server.memory.store import reads
+    from tests.unit.ch_fake import RecordingCH
+
+    org = unique_org("review-expiry-pg")
+    names = [{"namespace": NS}, {"namespace": SHADOW, "label_set": READ_SET}]
+    live, expired = names if expired_shadow else names[::-1]
+    mid = str(uuid.uuid4())
+    await _write(
+        heads,
+        org,
+        [
+            dict(live, key="limit", memory_id=mid, version=8),
+            dict(expired, key="limit", version=9, expired=True),
+            dict(expired, key="gone", version=2, expired=True),
+        ],
+    )
+    key = ("a", "-", "-", "limit")
+    history = await past_time._authority_heads(org, NS, [key], WHOLE_NAMESPACE)
+    assert history[key].version == 9
+    waited: list[str] = []
+
+    async def publish(_org: str, namespaces: list[str]) -> bool:
+        waited.extend(namespaces)
+        return True
+
+    def published(sql: str, _params: Any) -> list[dict[str, Any]]:
+        assert "expires_at" in sql
+        return [
+            dict(
+                id=mid,
+                namespace=live["namespace"],
+                memory_key="limit",
+                version=8,
+                status="active",
+                sensitivity="low",
+                value_len=2,
+                redacted=0,
+                agent="a",
+                user_id="-",
+                session_id="-",
+            )
+        ]
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", published)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", publish)
+    target, gone = ("a", "limit"), ("a", "gone")
+    async with pg_validation.published_reads(org, [NS]):
+        current, hidden = await stewardship._memory_heads(org, NS, [target, gone])
+    assert waited == [NS, SHADOW]
+    assert not hidden and current[gone] == ABSENT
+    assert current[target].version == 8
+    assert current[target].content_sha256 == served_content_sha256("v8")
+    assert len(ch.calls) == 1

@@ -24,8 +24,9 @@ from server.knowledge.domain.addresses import key, person_address
 from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
-from server.memory.domain.delete_marks import MOVE_MARK
+from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
+from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
@@ -46,6 +47,14 @@ def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
     match = named if len(columns) == 1 else f"({named})"
     return f"{namespace_column} = {{ns:String}} AND {match}"
 
+
+# One session's turns in a conversation graph table or its staging table: an index row of
+# a turn holds no session column, and its key leads with the turn's thread id, the
+# session's, as the upper-case hex of its bytes (`classes.item_key`).
+SESSION_TURN_COPIES = (
+    f"{NS_EQ} AND base = 'conversation_embeddings' "
+    "AND startsWith(item_key, concat(hex({sid:String}), '.'))"
+)
 
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
 # Every row a user wrote in the org, whatever the namespace (the knowledge plane).
@@ -356,6 +365,19 @@ CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_rol
 PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
 
 
+# The principal a memory row's actor names, as the `actor_subject_bloom` index holds it:
+# the migration's expression, byte for byte (tests/unit/test_proven_query_migration.py).
+ACTOR_SUBJECT = f"lowerUTF8(replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', ''))"
+# A version of a shared proven-query record (`server.live.domain.proven`) the live plane
+# wrote for the user, under one of their spellings: its reserved trace, which no caller's
+# write carries and a revision drops. `IN`, the form the bloom index serves.
+PROVEN_QUERY_ACTOR = (
+    f"(memory_type = '{PROVEN_QUERY}' AND agent = '-' AND user_id = '-' AND session_id = '-'"
+    f" AND startsWith(source_trace, '{PROVEN_TRACE}')"
+    f" AND {ACTOR_SUBJECT} IN {{spellings:Array(String)}})"
+)
+
+
 def names_user(column: str) -> str:
     """A principal column (`kind:subject`) naming the user under one of their spellings
     (`spellings`, lower-cased)."""
@@ -426,6 +448,18 @@ def pg_names_user(principal: str, param: str) -> str:
     under "C", whatever the database's locale."""
     subject = f"regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')"
     return f"{folded(subject)} = ANY({param}::text[])"
+
+
+def pg_proven_query_actor(row: str, actor: str, param: str) -> str:
+    """In Postgres, `PROVEN_QUERY_ACTOR` over a table holding the identity columns, whose
+    memory row is `row` (SQL text, JSON) and its writer `actor`, the user's spellings
+    bound as `param`."""
+    return (
+        f"(agent = '-' AND user_id = '-' AND session_id = '-'"
+        f" AND {row}->>'memory_type' = '{PROVEN_QUERY}'"
+        f" AND starts_with({row}->>'source_trace', '{PROVEN_TRACE}')"
+        f" AND {pg_names_user(actor, param)})"
+    )
 
 
 # A character ClickHouse's and Postgres's regular expressions both read as itself once a

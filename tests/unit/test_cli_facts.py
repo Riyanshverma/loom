@@ -11,6 +11,10 @@ import httpx
 import pytest
 from loom import cli
 
+from server.core.errors import ValidationError as ServerValidationError
+from server.identity.domain import type_tree
+from server.identity.domain.type_tree import TypeEntry
+from server.memory.app import type_filter
 from tests.unit.test_cli_curator import _wired
 
 
@@ -270,3 +274,58 @@ def test_a_refused_call_exits_1_with_the_refusal_on_standard_error(
     code, out, err = _run(capsys, "list", "--namespace", "team")
     assert (code, out) == (1, [])
     assert err == "loom facts: [AUTH_INSUFFICIENT] role viewer required\n"
+
+
+# The commands the refusals below name, as `loom facts` prints them.
+_ON = "--namespace team"
+_TYPES = type_tree.build(
+    [
+        TypeEntry("account", "accepted"),
+        TypeEntry("invoice", "accepted"),
+        TypeEntry("vendor", "pending"),
+    ]
+)
+
+
+@pytest.mark.parametrize(
+    ("types", "spelling", "line"),
+    [
+        (
+            _TYPES,
+            "acount",
+            "No entity type acount in 'team'. Accepted types: account, invoice; `loom ontology "
+            f"list --kind entity_type {_ON}` lists them all.",
+        ),
+        (
+            type_tree.EMPTY,
+            "acount",
+            "'team' has no accepted entity types; an admin adds them with `loom ontology set "
+            f"NAME --kind entity_type {_ON} --apply`.",
+        ),
+        (
+            _TYPES,
+            "vendor",
+            "vendor is pending in 'team'; an admin accepts it with `loom ontology accept vendor "
+            f"--kind entity_type {_ON} --apply` before it can filter. Accepted types: account, "
+            f"invoice; `loom ontology list --kind entity_type {_ON}` lists them all.",
+        ),
+    ],
+)
+def test_a_type_refusal_names_the_loom_ontology_commands(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    types: type_tree.TypeTree,
+    spelling: str,
+    line: str,
+) -> None:
+    """Fails when a type field that names no accepted entity type prints the ops the
+    server's text names in place of the CLI's commands, or drops the rest of that text:
+    the accepted types that fix a typo, and who accepts or adds a type."""
+    with pytest.raises(ServerValidationError) as refused:
+        type_filter.resolve(types, "team", spelling)
+    detail = refused.value.to_detail()
+    _wired(monkeypatch, tmp_path, lambda _: httpx.Response(422, json={"detail": detail}))
+    code, out, err = _run(capsys, "list", "--namespace", "team", f"subject_type={spelling}")
+    assert (code, out) == (1, [])
+    assert err == f"loom facts list: {line}\n"

@@ -1,8 +1,8 @@
 """The statements of `server.memory.store.decision_reviews`: no statement aliases
 anything `AS memory_id` (ClickHouse would read a String where the UUID sort column
 belongs), keyset parameters are typed, a decision past the record limit is named rather
-than cut, an answer past the row limit goes on from the pair it was cut at, and the
-leg's state is one committed row."""
+than cut, an answer past the row limit goes on from the pair it was cut at, the pairs
+are bound a form field at a time, and the leg's state is one committed row."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.memory.store import decision_reviews as store
 from tests.unit.ch_fake import RecordingCH
 
@@ -90,6 +91,22 @@ async def test_an_answer_past_the_row_limit_goes_on_from_the_pair_it_was_cut_at(
         [("ns", m) for m in ids[4:]],
     ]
     assert ch.calls[0].params["read_plus_one"] == 6
+
+
+async def test_records_of_binds_the_pairs_a_form_field_at_a_time() -> None:
+    # 2,500 decisions of one namespace render past one form field as a single list.
+    wanted = [("policies", m) for m in _ids(2_500)]
+    assert not ch_params.fits(wanted)
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_row(ns, mid, 0) for ns, mid in params["pairs"]]
+
+    ch = RecordingCH().on("FROM loom.decision_reviews", answer)
+    read = await store.records_of("o", wanted, ch=ch)
+    assert len(ch.calls) > 1
+    assert all(ch_params.fits(c.params["pairs"]) for c in ch.calls)
+    assert [p for c in ch.calls for p in c.params["pairs"]] == wanted
+    assert all(len(read.get(mid)) == 1 for _, mid in wanted)
 
 
 async def test_the_backfill_candidates_compare_the_raw_column() -> None:

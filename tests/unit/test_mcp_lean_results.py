@@ -1896,3 +1896,8 @@ def test_private_notes_and_live_rows_keep_a_section_from_stating_a_label_not_the
         ("https://wiki.example.com/on-call", "personal"),
     ]
     assert meta["ifc"]["unlabelled"] == 1
+
+
+def test_an_empty_declaration_list_survives_beside_a_file_with_no_listing() -> None:
+    payload = {"files": [{"path": "one.py", "declarations": []}, {"path": "two.py"}]}
+    assert lean(payload) == payload

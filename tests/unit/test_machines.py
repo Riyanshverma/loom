@@ -1687,3 +1687,27 @@ def test_the_cached_fleet_state_tells_a_fleet_behind_from_one_not_read(
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
     assert (ask(305), ask(305), ask(306), ask(306)) == (False, False, None, None)
     assert reads == [305, 306, 306]
+
+
+@pytest.mark.parametrize("idempotent", [True, False])
+def test_a_rollout_refusal_names_retryable_only_for_a_caller_that_stored_nothing(
+    idempotent: bool,
+) -> None:
+    """Fails when the refusal of a caller that may have written carries a `retryable` key
+    (a null reads as "retry" in the body's step and in an SDK), when its body on an op that
+    is not idempotent says the call can be sent again, or when a caller that asks before it
+    writes anything does not say so. The bodies are built as HTTP builds them."""
+    from server.core.errors import LoomServerError, classified, handler_failure_detail
+
+    def body(e: LoomServerError) -> dict[str, Any]:
+        detail = handler_failure_detail(e.to_detail(), e.status_code, idempotent)
+        return classified(detail, e.status_code)
+
+    plain, before = machines.rollout_refusal(), machines.rollout_refusal(stored_nothing=True)
+    assert plain.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert before.extra == {**plain.extra, "retryable": True}
+    assert plain.message == before.message == machines.ROLLOUT_INCOMPLETE
+    step = "Retry after 30 seconds."
+    assert body(plain)["retryable"] is idempotent
+    assert body(plain).get("next_step") == (step if idempotent else None)
+    assert (body(before)["retryable"], body(before)["next_step"]) == (True, step)

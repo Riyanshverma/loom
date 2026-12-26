@@ -67,6 +67,9 @@ from server.core.errors import (
     ModelCallRefused,
     SecretRefusedError,
     ValidationError,
+    classified,
+    coded_statuses,
+    error_class,
 )
 from server.embedding import EmbedderInputTooLarge
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, _KnowledgeBulkEntry
@@ -113,6 +116,9 @@ Result = KnowledgeSourceWorkerBatchResult
 # The wait an entry that stopped on an extractor, a provider or a store that cannot answer
 # now asks for, when the failure names none.
 DEPENDENCY_RETRY_S = 30  # not a setting: the put_batch op's wire contract
+# The class of an entry such a dependency stopped (`failures.dependency_of`), whatever its
+# code reads alone: the entry sent again after the wait can be stored.
+DEPENDENCY_CLASS = ("dependency", True)
 
 
 class Answered(Exception):
@@ -743,9 +749,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
             lane.results[w.p.place] = Result(status="over_budget")
             continue
         code = refused.code if refused is not None else LoomServerError.code
-        lane.results[w.p.place] = Result(
-            status="failed", error_code=code, reason=refused.reason if refused else ""
-        )
+        lane.results[w.p.place] = _refused(code, refused.reason if refused else "")
         lane.stop = w.p.place
         lane.held_back += _held_of(done.admission, w.p.uri)
         break
@@ -792,36 +796,61 @@ def _failed(failure: BaseException) -> Result:
     (`turns.secret_refusal`); VALIDATION_FAILED for a window the embedder refused as too
     long; EXTRACTOR_UNAVAILABLE for an extractor that cannot take the document now, with
     the wait it asked for; and INTERNAL_ERROR for anything else, logged by its type
-    alone."""
+    alone. Each carries its class: `DEPENDENCY_CLASS` for a dependency's failure, and for
+    any other the class the same error's body carries over HTTP (`classified`)."""
     if isinstance(failure, SecretRefusedError):
         failure = turns.secret_refusal(failure)
     if isinstance(failure, LoomServerError):
-        code = failure.code
         wait = failure.extra.get("retry_after_s")
-        if not wait and failures.dependency_of(failure) is not None:
-            wait = DEPENDENCY_RETRY_S
+        if failures.dependency_of(failure) is not None:
+            wait = wait or DEPENDENCY_RETRY_S
+            category, retryable = DEPENDENCY_CLASS
+        else:
+            said = classified(failure.to_detail(), int(failure.status_code))
+            category, retryable = str(said["category"]), bool(said["retryable"])
         return Result(
             status="failed",
-            error_code=code,
+            error_code=failure.code,
             reason=str(failure.extra.get("reason") or ""),
             retry_after_s=_seconds(wait),
+            category=category,
+            retryable=retryable,
         )
     if isinstance(failure, EmbedderInputTooLarge):
-        return Result(status="failed", error_code=ValidationError.code, reason="too_large")
+        return _coded(ValidationError.code, ValidationError.status_code, "too_large")
     if isinstance(failure, extractors.ExtractorUnavailable):
         wait = failure.retry_after_s if isinstance(failure, extractors.ExtractorBusy) else None
+        category, retryable = DEPENDENCY_CLASS
         return Result(
             status="failed",
             error_code="EXTRACTOR_UNAVAILABLE",
             retry_after_s=_seconds(wait) or DEPENDENCY_RETRY_S,
+            category=category,
+            retryable=retryable,
         )
     log.warning("knowledge.source.worker.put_batch: entry failed: %s", type(failure).__name__)
-    return Result(status="failed", error_code=LoomServerError.code)
+    return _coded(LoomServerError.code, LoomServerError.status_code)
+
+
+def _refused(code: str, reason: str) -> Result:
+    """The result of the entry the bulk write refused alone, which names its error's code
+    and reason and no status: classed at the status the error class that declares the code
+    answers (`coded_statuses`), as the server's own fault for a code no class declares."""
+    return _coded(code, coded_statuses().get(code, LoomServerError.status_code), reason)
+
+
+def _coded(code: str, status: int, reason: str = "") -> Result:
+    """A `failed` result under `code` with no wait, classed as an error with that code
+    answered at HTTP `status` is (`error_class`)."""
+    category, retryable = error_class(code, status)
+    return Result(
+        status="failed", error_code=code, reason=reason, category=category, retryable=retryable
+    )
 
 
 def _split() -> Result:
     """The result of the entry a smaller batch would take: the worker sends it and every
-    entry after it again in smaller batches."""
+    entry after it again in smaller batches. No error a caller sees, so it has no class."""
     return Result(status="failed", error_code="BATCH_SPLIT")
 
 

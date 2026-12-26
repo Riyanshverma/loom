@@ -960,26 +960,29 @@ breaks the contract fails it with `invalid_artifact`; an extractor that cannot b
 that is neither a result nor a refusal puts the job back with a growing delay (at most an hour) until
 `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS`. Nothing is published before every slow step has run, so a failed or cancelled job
 leaves the earlier revision serving. The job row records the chunk version a publish inserts before it writes the
-document row; when a run stops between the two, its retry, its failure or its next run retires those chunks. The
-document row names the job that wrote it (`ingestion_id`, kept by a metadata edit and a delete) and a rerun looks for
-any version row of the source that names it, so a text write since does not hide it, and a run that stopped mid-publish
-(still `processing` at the publish stage, which is saved with its chunk version), when a later write of the source (a
-text write, a metadata edit or a delete) has landed since and the job's row is not found (a merge may have folded it
-away), fails `revision_conflict` rather than perhaps publish its older file over that write; a job a retry put back to
-pending is not judged so. A document insert that failed transiently (its own timeout, or the source claim's deadline
-cutting it off) may still land, so the run stops there as a crash would and the job stays `processing` at its publish
-stage, its chunks live: the run leaves the job's lease to expire rather than release it, so no worker takes the job
-until the lease's TTL has run out on the server's clock, past the insert's own bound (a carried send's start window, a
-claimed statement's server-side limit and a commit margin), and by then the insert has landed or been stopped: the next
-run finishes it published when its row landed (whatever was written after it: a delete or a text write stands), fails it
-as overtaken as above, or retires the chunks; a rerun of a job that published finishes without publishing again or
-retiring the chunks it published. A cancel is a row of its own (`loom.knowledge_ingest_cancels`; under the Postgres
-authority the job's `cancel_requested_at` in `loom.knowledge_jobs`), never a version of the job's, which only the worker
-holding the job's lease writes; the worker reads it before the publish and when it takes the job, and a job whose own
-publish is found ends published whatever cancel came after. A pass runs one job under
-`LOOM_KNOWLEDGE_INGEST_MAX_PASS_SECONDS`, taking one source's jobs one at a time in the order they were asked (only the
-oldest open job of a source is offered, a stale one before any later one), and namespaces in turn (the one served
-longest ago first), and a run cut off at that deadline or by a stopped process counts toward the job's attempts.
+document row; when a run stops between the two, its retry, its failure or its next run retires those chunks. A run whose
+job row is gone (an erasure of its scope or a privacy purge of every version of its address deleted it) deletes the
+chunk version it saved as its own clock stamp and sent no document row for, with that version's dataset rows, and writes
+no retirement; a version numbered one past the row the run read is left as it is stored. The document row names the job
+that wrote it (`ingestion_id`, kept by a metadata edit and a delete) and a rerun looks for any version row of the source
+that names it, so a text write since does not hide it, and a run that stopped mid-publish (still `processing` at the
+publish stage, which is saved with its chunk version), when a later write of the source (a text write, a metadata edit
+or a delete) has landed since and the job's row is not found (a merge may have folded it away), fails
+`revision_conflict` rather than perhaps publish its older file over that write; a job a retry put back to pending is not
+judged so. A document insert that failed transiently (its own timeout, or the source claim's deadline cutting it off)
+may still land, so the run stops there as a crash would and the job stays `processing` at its publish stage, its chunks
+live: the run leaves the job's lease to expire rather than release it, so no worker takes the job until the lease's TTL
+has run out on the server's clock, past the insert's own bound (a carried send's start window, a claimed statement's
+server-side limit and a commit margin), and by then the insert has landed or been stopped: the next run finishes it
+published when its row landed (whatever was written after it: a delete or a text write stands), fails it as overtaken as
+above, or retires the chunks; a rerun of a job that published finishes without publishing again or retiring the chunks
+it published. A cancel is a row of its own (`loom.knowledge_ingest_cancels`; under the Postgres authority the job's
+`cancel_requested_at` in `loom.knowledge_jobs`), never a version of the job's, which only the worker holding the job's
+lease writes; the worker reads it before the publish and when it takes the job, and a job whose own publish is found
+ends published whatever cancel came after. A pass runs one job under `LOOM_KNOWLEDGE_INGEST_MAX_PASS_SECONDS`, taking
+one source's jobs one at a time in the order they were asked (only the oldest open job of a source is offered, a stale
+one before any later one), and namespaces in turn (the one served longest ago first), and a run cut off at that deadline
+or by a stopped process counts toward the job's attempts.
 
 ### Transcription jobs
 

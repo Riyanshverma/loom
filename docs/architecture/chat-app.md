@@ -683,14 +683,21 @@ past it.
 ## Posting only verified answers
 
 The app reads the whole stream before it posts. Text arrives before its citations, and
-Loom may take back text it streamed (`loom.text_retry`) and write it again, so nothing is
-posted from a text event: the only input of an answer post is `Final`, which holds the
-corrected text, the citations Loom verified and the completion. A stream that fails
-after its text posts Loom's next step and none of the text.
+the app asks for the correction turn (`loom.citation_retry`), in which Loom takes back
+text it streamed (`loom.text_retry`) and writes it again, so nothing is posted from a
+text event: the only input of an answer post is `Final`, which holds the corrected text,
+the citations Loom verified and the completion. A stream that fails after its text posts
+Loom's next step and none of the text.
 
 An answer with nothing to show, such as no text or only markers Loom did not verify,
 posts the `empty_answer` entry and settles `failed` with the outcome `error` and the
-reason `empty_answer`.
+reason `empty_answer`. An answer Loom's [outbound
+screen](../features/memory/conflicts-and-refusal.md#outbound-screen) withheld from the
+conversation's audience has no text and counts `withheld.screen` in its coverage: nothing
+is posted for the audience, the asker alone gets `withheld_by_screen_block` when the
+answer's `screen_withheld` is `block` and `withheld_by_screen` otherwise, neither naming a
+count or what was found, and the turn settles `failed` with the answer's outcome
+(`no_answer`) and the reason `screen_withheld`.
 
 ## Rendering
 
@@ -830,8 +837,10 @@ once its charts are posted, under its lease: its pass holds its slot meanwhile, 
    series draws in the dashboard and posts as rows in chat.
 2. `layout` places one point per value row, in data order, with nothing aggregated,
    sorted or folded: bars side by side within a band, a line per series from left to
-   right broken at a gap, a pie clockwise from the top. Each title, axis label and
-   legend name is drawn on one line, its white space folded to single spaces.
+   right broken at a gap, a pie clockwise from the top, each slice in its category's
+   colour. An x label shows only where it clears the last one shown, as in the
+   dashboard, and one at the image's right edge moves inside it. Each title, axis label
+   and legend name is drawn on one line, its white space folded to single spaces.
    `render_png` draws it with Pillow, in process, with no network or file access, in a
    worker thread; the wait for the image is bounded at 5 seconds, and a drawing past it
    finishes in its thread and is dropped. Series 1 to 3 draw circles and series 4 to 8
@@ -1290,6 +1299,8 @@ for an owner alert.
 | `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`                                                    |
 | `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation                                               |
 | `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                                                            |
+| `withheld_by_screen_block`        | `private`  | Loom's outbound screen withheld the answer from the audience for what it holds                                              |
+| `withheld_by_screen`              | `private`  | Loom's outbound screen could not check the answer for the audience, so withheld it                                          |
 | `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                                                               |
 | `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                                                               |
 | `owner_audience_group_unchecked`  | `owner`    | an audience group's count failed, or none succeeded for two periods and none runs                                           |

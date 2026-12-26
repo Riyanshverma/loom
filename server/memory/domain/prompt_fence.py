@@ -40,6 +40,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from server.core.ifc import UNKNOWN, UNTRUSTED_CLASSES
+from server.memory.domain import decision_schema
 from server.memory.domain.provenance import fenced_class
 
 FENCE_NOTE = (
@@ -236,30 +237,54 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # decision a document's mark names (`DecisionPartOut`, under a mark part's `decision`)
 # or a document rests on (`RestsOnOut`, under `rests_on`), and of its successor, which is
 # read from the decisions' records, whose rows' class the read keeps no trace of, and any
-# of which may be copied; and what a mined decision's quotes show of the meeting, chat or
-# document it was mined from (its words, speaker and title, the turns around it, the
-# item's title and topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`),
-# which that document's upstream wrote, while the decision row names its own class (a
-# mined row is `derived`), not the document's; and an outline's hub entities and
-# community labels (`_OutlineHub.entity`, `_OutlineCommunity.label`), and
-# `namespace.taxonomy`'s community labels, community members and most frequent entities
-# (`_TaxonomyCommunity.label`, `.top_entities`, `_TaxonomyEntry.value` under `entities`),
-# and the entities `namespace.summary` ranks by graph degree (`_NamespaceTopEntity.entity`
-# under `top_entities`, a record there, where the taxonomy's are names): names the entity
-# graph and the rows hold as their memories wrote them, with no class, as `entity_via` is;
-# and the names and identity attributes of the entity record a fetch serves
-# (`EntityOut.names`, `.attributes` under `entity_record`, a key no other answer holds,
-# where an ontology entry's `entity` spec lists field names a register takes back), which
-# its catalogue or identity stream read from an upstream, whatever class the answer
-# names.
+# of which may be copied; the decision an assistant's citation names (`CitationDecision`,
+# under a citation's `decision`): its decision maker and owner, read off the decision's
+# row, whose class the citation keeps no trace of, its source's title and its quote's
+# speaker, which the quoted document's upstream wrote whatever the row's class, and the
+# line built from all four; what the citation itself copies of the item its read served
+# (`AssistantCitation` under `citations`, `citation_fields.display_fields`): its title, for
+# a decision its source's title, the start of its text, for a decision the statement its
+# row holds (`decision_statement.memory_value`), a discussion's topic, its tags, its
+# locator (`origin`) and its quote (`AssistantCitation.quote`), words of the item's text
+# or, for a citation a provider citation span verified, the read text the span cites, the
+# citation naming no class of the item (no other answer holds those fields, nor the
+# decision fields above, on a record under `citations` or `decision`:
+# `ANY_CLASS_UNDER_HELD_BY` in `tests/unit/test_untrusted_fence.py`); and what a mined
+# decision's quotes show of the meeting, chat or document it was mined from (its words,
+# speaker and title, the turns around it, the item's title and topic: `QuoteOut`,
+# `QueueQuote`, `DecisionQuoteHit`, `QueueItem`), which that document's upstream wrote,
+# while the decision row names its own class (a mined row is `derived`), not the
+# document's; and an outline's hub entities and community labels (`_OutlineHub.entity`,
+# `_OutlineCommunity.label`), and `namespace.taxonomy`'s community labels, community
+# members and most frequent entities (`_TaxonomyCommunity.label`, `.top_entities`,
+# `_TaxonomyEntry.value` under `entities`), and the entities `namespace.summary` ranks by
+# graph degree (`_NamespaceTopEntity.entity` under `top_entities`, a record there, where
+# the taxonomy's are names): names the entity graph and the rows hold as their memories
+# wrote them, with no class, as `entity_via` is; and the names and identity attributes of
+# the entity record a fetch serves (`EntityOut.names`, `.attributes` under `entity_record`,
+# a key no other answer holds, where an ontology entry's `entity` spec lists field names a
+# register takes back), which its catalogue or identity stream read from an upstream,
+# whatever class the answer names.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
     "check_flags": frozenset({"suggestion", "text"}),
     "edges": frozenset({"attributes", "projected"}),
     "edge": frozenset({"attributes", "projected"}),
-    "decision": frozenset({"scenario", "outcome", "successor_scenario"}),
+    "decision": frozenset(
+        {
+            "scenario",
+            "outcome",
+            "successor_scenario",
+            "decision_maker",
+            "owner",
+            "source_title",
+            "speaker",
+            "line",
+        }
+    ),
     "rests_on": frozenset({"scenario", "successor_scenario"}),
+    "citations": frozenset({"title", "snippet", "topic", "tags", "origin", "quote"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
@@ -430,7 +455,11 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
     # or its runs fail on and the transitions its runs fail on, each written with the ids
     # of its two nodes (`ProcedureEvolveOutput`); and a copied decision's maker and owner
-    # a read of its row serves (`DecisionPeopleOptional`)
+    # a read of its row serves (`DecisionPeopleOptional`). A record that names its class
+    # itself is fenced by this entry wherever it sits, as it is served alone, so an entry
+    # of `memory.bulk_get`, held under its memory key, is fenced as `memory.get` serves the
+    # row; no entry serves a decision's people today, the only fields of this entry the
+    # rule adds there
     "": frozenset(
         {
             "answer",
@@ -483,6 +512,40 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # inside the answer that names the procedure's class
     "failure_notes": frozenset({"note"}),
 }
+# A decision's people fields, each by the field beside it that says how it is known
+# (`DecisionPeopleFields`, and the decision schema's record): its decision maker and owner,
+# each with the JSON of its person keys a record holds (`decision_schema.REF_FIELDS`), and
+# the words a due date was said in (`due_text`).
+PEOPLE_BASIS_FIELDS: Final[Mapping[str, str]] = {
+    "decision_maker": "decision_maker_basis",
+    "decision_maker_ref": "decision_maker_basis",
+    "owner": "owner_basis",
+    "owner_ref": "owner_basis",
+    "due_text": "due_basis",
+}
+# The bases of a person a decision's writer or a person signed in gave
+# (`decision_people.record_basis`): sent with no support, set by a person, or the writing
+# agent or person itself. A `stated` person is one a source's quote names, its words as
+# the quote says them (a mined decision's maker, owner and due date,
+# `decision_extract._agreed`, `_stated_due`), and a `field` person one a source's own field
+# names: on a record of any class, wherever it sits, a people field whose basis beside it
+# is neither is fenced, and so is one served with no basis, which can be either, on a
+# record that is a decision (`DECISION_MARK`) or on the answer itself where its entry of
+# `UNTRUSTED_FIELDS_UNDER` names it (a `memory.get` whose `fields` leave the basis out).
+WRITER_BASES: Final = frozenset({"asserted", "reviewed", "self"})
+# The field that marks a record as a decision's (`DecisionRow`, `QueueRow`,
+# `QuestionPrecedent`, the decision schema's record), so a person it names with no basis
+# is read as a source's: not `origin`, which a table's row or a dataset's sample row can
+# hold beside an `owner` column, as `rows` holds them.
+DECISION_MARK: Final = "scenario"
+# The keys whose records' people fields are left as they are whatever their basis: the
+# people `decision.record` answers its caller with (`DecisionRecordOutput.people`), which
+# are the names its request sent, or the caller itself.
+PEOPLE_ECHO_UNDER: Final = frozenset({"people"})
+# The fields of a record conflict that hold its field's two values
+# (`MemoryRecordConflictRow`): a people field's of the decision schema are fenced as that
+# field is served with no basis, since the row names none for either value.
+CONFLICT_VALUE_FIELDS: Final = frozenset({"prior_value", "incoming_value"})
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # the title of an outline's entry, which is the section's heading, held as written in
@@ -529,25 +592,30 @@ def fenced_line(label: str, text: str, chars: int | None = None) -> str:
 
 
 def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
-    """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a key
-    of `UNTRUSTED_FIELDS_UNDER` its fields there, but not the fields under a key of
+    """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a
+    key of `UNTRUSTED_FIELDS_UNDER` its fields there, but not the fields under a key of
     `UNFENCED_FIELDS_UNDER`) of every untrusted mapping, at any depth, fenced
     (`_fenced_text`); and how many strings were fenced. A mapping is untrusted when its
     `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a live result or a
     memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
     an import; when it names a class Loom does not know, wherever it sits
-    (`provenance.fenced_class`); or when it names no class, an empty one, one that is not
-    a string or `unknown` (`ifc.UNKNOWN`, what a use guidance names for a row whose class
-    it cannot name), inside an untrusted one (a chat document's `discussion`, a draft
-    whose write declared none), so `unknown` adds no fence at the top of an answer or
-    inside a trusted mapping. A list of records under a field of `RECORD_LIST_FIELDS` is
-    fenced record by record. A table of items is fenced as the items its rows stand for
-    (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under
-    a key of `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping
-    of any class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted one,
-    whose writer chose its keys (a memory's JSON value naming a `decision`). Pure: a part
-    that fences nothing is the same object, and only the containers above a fenced field
-    are copied."""
+    (`provenance.fenced_class`); or when it names no class, an empty one, one that is
+    not a string or `unknown` (`ifc.UNKNOWN`, what a use guidance names for a row whose
+    class it cannot name), inside an untrusted one (a chat document's `discussion`, a
+    draft whose write declared none), so `unknown` adds no fence at the top of an answer
+    or inside a trusted mapping. A mapping that names its class itself is fenced as it
+    is served alone, by the fields `UNTRUSTED_FIELDS_UNDER` names for the answer ('') as
+    well as for its key, so an entry held under a map's key (a memory key) is fenced
+    too. A decision's people field whose basis is no writer's, or that names no basis on
+    a decision's record, is fenced whatever the class (`WRITER_BASES`). A list of
+    records under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table of
+    items is fenced as the items its rows stand for (`_fenced_table`). The fields of
+    `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under a key of
+    `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping of any
+    class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted one, whose
+    writer chose its keys (a memory's JSON value naming a `decision`). Pure: a part that
+    fences nothing is the same object, and only the containers above a fenced field are
+    copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -573,6 +641,8 @@ def _fence(
     if isinstance(value, Mapping):
         untrusted = _untrusted_class(value.get("source_class"), untrusted)
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
+        if _names_class(value.get("source_class")):
+            scoped |= UNTRUSTED_FIELDS_UNDER.get("", frozenset())
         any_class = frozenset() if own else _any_class_under(under)
         unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
         columns = None if own else _table_columns(value)
@@ -587,7 +657,7 @@ def _fence(
                 new, n = _fence(item, nonce, untrusted, str(key), own=own)
             elif untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
                 new, n = _fenced_text(item, str(key), nonce)
-            elif key in any_class:
+            elif key in any_class or (not own and _sourced(value, key, under, scoped)):
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
                 held = own or (not untrusted and key in UNTRUSTED_KEYED_FIELDS)
@@ -609,6 +679,30 @@ def _fence(
                 count += n
         return (value if out is None else out), count
     return value, 0
+
+
+def _sourced(record: Mapping[Any, Any], key: Any, under: str, scoped: Collection[str]) -> bool:
+    """Whether `key` of `record`, held under `under`, holds a decision's people field a
+    source may have given (`WRITER_BASES`): one whose basis beside it is no writer's, one
+    with no basis on a decision's record (`DECISION_MARK`) or on the answer itself where
+    `scoped` names it, or either value of a decision record's conflict over one
+    (`CONFLICT_VALUE_FIELDS`). None under `PEOPLE_ECHO_UNDER`."""
+    if under in PEOPLE_ECHO_UNDER:
+        return False
+    if key in CONFLICT_VALUE_FIELDS:
+        field = record.get("field_name")
+        return (
+            record.get("schema_name") == decision_schema.SCHEMA_NAME
+            and isinstance(field, str)
+            and field in PEOPLE_BASIS_FIELDS
+        )
+    basis = PEOPLE_BASIS_FIELDS.get(key)
+    if basis is None:
+        return False
+    if basis in record:
+        named = record[basis]
+        return not isinstance(named, str) or named not in WRITER_BASES
+    return DECISION_MARK in record or (not under and key in scoped)
 
 
 def _any_class_under(under: str) -> frozenset[str]:
@@ -733,9 +827,15 @@ def _untrusted_class(source_class: Any, default: bool) -> bool:
     names for a row that stores no class and says nothing of its trust. Any other string
     is read as a read names it (`provenance.fenced_class`): a class Loom knows by its own
     trust, and one it does not know, which says nothing of who wrote the text, as copied."""
-    if not isinstance(source_class, str) or not source_class or source_class == UNKNOWN:
+    if not _names_class(source_class):
         return default
     return fenced_class(source_class) in UNTRUSTED_CLASSES
+
+
+def _names_class(source_class: Any) -> bool:
+    """Whether `source_class` names a class of its own: a string that is not empty and not
+    `unknown` (`ifc.UNKNOWN`)."""
+    return isinstance(source_class, str) and bool(source_class) and source_class != UNKNOWN
 
 
 def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:

@@ -1174,8 +1174,9 @@ loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # o
 
 ## List the decisions that wait for review
 
-`loom review list` prints the meeting and Slack decisions of a namespace that no person
-has confirmed, newest meeting or conversation first, from `decision.review_queue`. Each
+`loom review list` prints the decisions of meetings and chat, email and issue threads of
+a namespace that no person has confirmed, newest meeting or conversation first, from
+`decision.review_queue`. Each
 decision takes two lines. The first holds six fields separated by two spaces: the
 `memory_id`, the confirmation, the origin, the meeting's title and date, who said the quote
 and where in the recording, and the open check flags; an empty field prints `-`. The second
@@ -1251,7 +1252,7 @@ server's answer
 command prints the operation's arguments. At a terminal you may leave the hash out: the
 command reads the decision, prints it with its full `content_sha256`, and asks before it
 sends that hash; anything but `y` sends nothing. Off a terminal a hash is required (exit
-2). A confirm of a meeting or Slack decision says the conversation decided it, as
+2). A confirm of a meeting's or a thread's decision says the conversation decided it, as
 written, not that you agree. `loom review withdraw` takes back your own confirmation;
 the decision's text stays as it is.
 
@@ -1651,8 +1652,11 @@ whether `--apply` would be refused, and `submit`, `drafts dismiss` and `retire` 
 what they would do and send nothing; each writes with `--apply`. `results` prints how
 the cases went for one content of a memory key (`--key`) or of a document
 (`--source-uri`), named by the hash the server served for it. `retire` publishes the
-suite's cases with nothing covered, and a dismissed draft cannot be brought back. Every
-action needs the admin role on the namespace.
+suite's cases with nothing covered, and a dismissed draft cannot be brought back. Each
+of these actions needs the admin role on the namespace. `loom suites decisions` draws,
+labels and reports on a
+[deployment decision stratum](../features/memory/decision-strata.md#from-a-terminal):
+its `label` action takes the writer role, and `sample` and `report` the admin role.
 
 `show` marks a case whose [pinned evidence](../features/regression-suites.md#evidence-pins)
 changed since it was published `drifted` and prints each pin, and `results` counts the

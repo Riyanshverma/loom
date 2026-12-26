@@ -125,6 +125,10 @@ UNBOUNDED: dict[str, str] = {
     "server/core/ch.py::_COLUMN_TYPES": _CODE_KEYED,
     "server/core/ch.py::_INACTIVE_WARNED": _CODE_KEYED,
     "server/core/ch.py::_PROJECTION_WARNED": _CODE_KEYED,
+    "server/core/ch.py::_content_shards": (
+        "code-keyed: one client per (warehouse member, shard database) this process reached; "
+        "the registry's members and shards bound it"
+    ),
     "server/core/ch_schema_guard.py::_SCHEMA_GUARD_WARNED": _CODE_KEYED,
     "server/core/errors.py::_LOOM_CODES": _CODE_KEYED,
     "server/core/errors.py::_logged_at": _CODE_KEYED,
@@ -281,6 +285,8 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_success": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
+    "server/observability/metrics_gauges.py::_steps_running": _IN_FLIGHT,
+    "server/observability/metrics_gauges.py::_steps_seen": "code-keyed: one per step name the code queues",
     "server/observability/metrics_gauges.py::_stt_queue_age": "code-keyed: one per transcribed format (audio, video)",
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
     "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",

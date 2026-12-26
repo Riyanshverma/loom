@@ -134,7 +134,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import pg_memory, pg_records
 from server.memory.store.rows import IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
@@ -156,6 +156,8 @@ _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
 _EMBEDDINGS_PURGE = "DELETE FROM loom.memory_embeddings"
 _PURGE_ACTOR = "process:memory-redact"
 _CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
+# The index whose copies a delete leaves behind, by the delete.
+_PURGED = {_EMBEDDINGS_PURGE: MEMORY_INDEX, _CHUNKS_PURGE: MEMORY_CHUNK_INDEX}
 # A kind's record is deleted whole, as the version's other derived rows are: the
 # redacted version row is the marker that a version existed.
 _RECORDS_PURGE = "DELETE FROM loom.memory_records"
@@ -241,10 +243,11 @@ async def run_scrubs(
     scrubs: list[Scrub], *, apply: bool, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """Rows holding text per table; with `apply`, rewrite them (a table whose
-    count is 0 is not rewritten). A delete of search documents is followed by a purge
-    request for their namespace: the memory vector index holds copies of their
-    vectors, which its next audit drops with a rebuild. Until then no search serves
-    one, since a search takes its rows from `loom.memory_embeddings`."""
+    count is 0 is not rewritten). A delete of search documents, or of memory chunks, is
+    followed by a purge request for their namespace's index (`_PURGED`): the memory
+    vector index and the memory chunk index hold copies of their vectors, which the
+    index's next audit drops with a rebuild. Until then no search serves one, since a
+    search takes its rows from `loom.memory_embeddings` and `loom.memory_chunks`."""
     ch = ch or _default_client()
     counts: dict[str, int] = {}
     for s in scrubs:
@@ -253,9 +256,9 @@ async def run_scrubs(
         counts[s.table] = counts.get(s.table, 0) + n
         if apply and n:
             await ch.execute(s.update_sql(), params=s.params)
-            if s.update == _EMBEDDINGS_PURGE:
+            if (spec := _PURGED.get(s.update)) is not None:
                 await index_state.request_purge(
-                    MEMORY_INDEX, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
+                    spec, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
                 )
     return counts
 

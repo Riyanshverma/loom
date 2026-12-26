@@ -13,8 +13,8 @@ from server.knowledge.app.decision_labels import handle_decision_label, label_au
 from server.knowledge.app.decision_strata import handle_decision_sample, sample_audit_subject
 from server.operations.base import Operation, Role
 
-# Admin, as every suite op that reads a suite back: the measurement owner draws, reads and
-# closes the sample.
+# Admin, as every suite op that reads a suite back: the measurement owner draws, reads,
+# reports on and closes the sample.
 knowledge_suites_decision_sample = Operation(
     name="knowledge.suites.decision_sample",
     maturity="experimental",

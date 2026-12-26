@@ -2,10 +2,12 @@
 // has no clock (components/Toast.tsx), so a reject is held for the toast's lifetime and never
 // a timer's, and Undo is true for as long as it shows. A draft names no stored entry, so no
 // later write could undo a sent reject: it is held instead. Each batch is settled once: by
-// Undo, which sends nothing, or by the first of these, which sends it one write at a time:
-// its toast leaving, a read of its card, the card going away, and the page going away. A
-// later decision of a name drops it from every batch, so no held reject is sent after it.
-import { decideOntologyDraft, type TuneProposal } from "../../../api";
+// Undo, which sends nothing, or by the first of these: its toast leaving, a read of its card
+// and the card going away, which send it one write at a time, and the page going away, which
+// sends each namespace's held rejects as one write. A later decision of a name drops it from
+// every batch, so no held reject is sent after it.
+import { decideOntologyDraft, type TuneApply, type TuneProposal } from "../../../api";
+import { applyOntology } from "../../../api/structure";
 import { dismissToast } from "../../../components/Toast";
 
 export interface HeldBatch {
@@ -80,28 +82,67 @@ async function sendEach(batch: HeldBatch): Promise<void> {
 
 // A page's keepalive requests share 64 KiB of body.
 const KEEPALIVE_BYTES = 64 * 1024;
+// An apply's body besides its terms: the scope, the options and the dashboard's `consumer`.
+const APPLY_BYTES = 512;
 
-/** The page is going: every held reject is started at once with keepalive, in order until
- *  the keepalive budget is used (a reject not sent costs its draft coming back on the next
- *  read), and its toast is removed, so a page restored from the back-forward cache shows no
- *  Undo for writes already sent. */
+type DocTerm = Record<string, unknown>;
+
+/** A draft's reject as a term of a loom-ontology/1 document: retired, with the drafted
+ *  description and code refs, the row its register would store. */
+function retiredTerm({ args }: TuneApply): DocTerm {
+  return {
+    kind: args.kind,
+    name: args.name,
+    status: "retired",
+    description: args.description,
+    code_refs: args.code_refs,
+  };
+}
+
+/** The page is going: each namespace's held rejects are sent as one keepalive
+ *  `namespace.apply_ontology`, in order until the keepalive budget is used, and their toasts
+ *  are removed, so a page restored from the back-forward cache shows no Undo for writes
+ *  already sent. A page that is gone runs no code to send a register per draft one after
+ *  another, and registers started at once would queue for the namespace's vocabulary claim,
+ *  each past 5 seconds refused: one apply takes the claim once. `create_only` keeps a name
+ *  stored since the drafts were read, as a reject's `if_match_sha256: "absent"` refuses it,
+ *  `on_refusal: skip` keeps a refused term from stopping the others, and `keep_source`
+ *  leaves each row's source as a register does. A reject not sent or refused costs its
+ *  draft coming back on the next read. */
 function sendOnPageHide(): void {
-  // A batch being sent goes on as it is.
-  const writes = [...batches]
-    .filter((batch) => !batch.sending)
-    .flatMap((batch) => {
-      batches.delete(batch);
-      dismissToast(batch.toastId);
-      return batch.drafts.flatMap((p) => (p.reject ? [p.reject] : []));
-    });
+  const byScope = new Map<string, { org: string; namespace: string; terms: DocTerm[] }>();
+  for (const batch of batches) {
+    // A batch being sent goes on as it is.
+    if (batch.sending) continue;
+    batches.delete(batch);
+    dismissToast(batch.toastId);
+    for (const p of batch.drafts) {
+      if (!p.reject) continue;
+      const { org, namespace } = p.reject.args as { org: string; namespace: string };
+      const key = JSON.stringify([org, namespace]);
+      const scope = byScope.get(key) ?? { org, namespace, terms: [] };
+      byScope.set(key, scope);
+      scope.terms.push(retiredTerm(p.reject));
+    }
+  }
   let room = KEEPALIVE_BYTES;
-  for (const write of writes) {
-    // The body sent: the args and the dashboard's `consumer`.
-    room -= new Blob([JSON.stringify(write.args)]).size + 32;
+  for (const { org, namespace, terms } of byScope.values()) {
+    room -= APPLY_BYTES;
+    const sent: DocTerm[] = [];
+    for (const term of terms) {
+      // The term as the body carries it: JSON text inside the document's string.
+      room -= new Blob([JSON.stringify(JSON.stringify(term))]).size;
+      if (room < 0) break;
+      sent.push(term);
+    }
+    if (sent.length > 0) {
+      const document = JSON.stringify({ format: "loom-ontology/1", terms: sent });
+      const request = { document, format: "json", mode: "create_only", onRefusal: "skip", keepSource: true } as const;
+      applyOntology({ org, namespace }, request, undefined, { keepalive: true }).catch(() => {
+        // The page is gone: a draft not rejected comes back on the next read.
+      });
+    }
     if (room < 0) return;
-    decideOntologyDraft(write, { keepalive: true }).catch(() => {
-      // The page is gone: the draft comes back on the next read.
-    });
   }
 }
 

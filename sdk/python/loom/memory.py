@@ -3219,12 +3219,12 @@ class MemoryClient:
         `tags_every` or `exclude_tags`: it answered hits carrying any one of
         `tags` and left no tag out.
 
-        `entity_type` keeps the private memories naming an entity of that type
-        or of one of its subtypes; the result's `type_check` names the
-        namespaces where it is not a type, which were not searched. A shared
-        `scope`, `recent_first`, `anchor_first` and a time field are refused
-        beside it (422). Raises `NotAppliedError` when the server names
-        `entity_type` in `ignored_args`: it answered hits of every type.
+        `entity_type` keeps the namespace's own memories naming an entity of
+        that type or of one of its subtypes; the result's `type_check` names
+        the namespaces where it is not a type, which were not searched. A
+        shared `scope`, `recent_first`, `anchor_first` and a time field are
+        refused beside it (422). Raises `NotAppliedError` when the server
+        names `entity_type` in `ignored_args`: it answered hits of every type.
 
         `include_superseded=True` also serves the facts a later write replaced, each
         hit with `status` "superseded". In a call with no time field it also carries

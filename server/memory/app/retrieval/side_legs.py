@@ -9,7 +9,7 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import request_work
+from server.core import bm25, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
@@ -18,7 +18,7 @@ from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
-from server.memory.domain.search_sql import _build_where, names_sql
+from server.memory.domain.search_sql import _build_where, bind_unspaced, names_sql
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
 from server.memory.domain.search_types import (
     RecordParent,
@@ -55,6 +55,37 @@ def exclude_pooled(where: list[str], params: dict[str, Any], hits: Sequence[Sear
         params["pooled_rows"] = fitting(rows)
 
 
+def bind_pool_words(q: SearchQuery, params: dict[str, Any]) -> bool:
+    """Bind the lexical pool's words on `params`; whether one of them can make a row a
+    candidate. The words are `recall.query_words`, with a run of a script written without
+    spaces split into its words as the views split it (`bm25.joined_words`), and the
+    compounds the corpus knows. A row is a candidate when it holds one of them other than
+    a stop word (`tokens`: a row that holds only a stop word says nothing lexically); it
+    holds a word of such a script when it holds it as a substring
+    (`search_sql.bind_unspaced`), since the text indexes hold the whole run. Its score
+    counts every word (`words`), so the score keeps the scale fusion weighs it against
+    the other legs at."""
+    from server.memory.domain.lemmatize import lemmagen_lemma_tokens as _lemmagen
+    from server.memory.domain.lemmatize import snowball_stem_tokens as _snowball
+
+    spaced = [t for t in recall.query_words(q.query_text) if not bm25.has_unspaced(t)]
+    joined = bm25.joined_words(q.query_text, min_len=bm25.MIN_TERM_LEN)
+    words = [t for t in dict.fromkeys([*spaced, *joined]) if t not in _GENERIC_ENTITY_FILTER]
+    words = words[: recall.MAX_QUERY_TOKENS]
+    # A compound the corpus knows is a word here too — it
+    # is the only way the pool meets an identifier the query spells in words.
+    words.extend(c for c in q.lexical_compounds if c not in words)
+    tokens = [t for t in words if not recall.is_stop_word(t)]
+    if not tokens:
+        return False
+    params["words"] = words
+    params["tokens"] = tokens
+    bind_unspaced(tokens, params)
+    params["stem_tokens"] = _snowball(tokens) or tokens
+    params["lemma_tokens"] = _lemmagen(tokens) or tokens
+    return True
+
+
 async def _lexical_recall_fallback(
     ch: _CHClient,
     q: SearchQuery,
@@ -68,13 +99,10 @@ async def _lexical_recall_fallback(
     outside the vector leg's nearest rows. Wins on terminology-heavy
     workloads (API names, error codes) the embedder under-weights.
 
-    The query's words are `recall.query_words` and the compounds the corpus knows. A row
-    is a candidate when it holds one of them other than a stop word (a row that holds
-    only a stop word says nothing lexically), and its score counts every word, so the
-    score keeps the scale fusion weighs it against the other legs at. The ranking reads
-    the text indexes and no vector (`lexical_pool.ranked`); the page's rows above the
-    cut's score are read at their keys with their distances, and its places at the cut's
-    score go to the nearest rows of that score (`lexical_pool.level_nearest`).
+    The query's words are those `bind_pool_words` binds. The ranking reads the text
+    indexes and no vector (`lexical_pool.ranked`); the page's rows above the cut's score
+    are read at their keys with their distances, and its places at the cut's score go to
+    the nearest rows of that score (`lexical_pool.level_nearest`).
 
     `max_distance` is the semantic guard: a lexically-matched row whose cosine
     distance exceeds it is a pure-lexical false friend (shared token, different
@@ -82,26 +110,13 @@ async def _lexical_recall_fallback(
     """
     if not q.query_text or not q.query_text.strip():
         return []
-    words = [t for t in recall.query_words(q.query_text) if t not in _GENERIC_ENTITY_FILTER]
-    # A compound the corpus knows is a word here too — it
-    # is the only way the pool meets an identifier the query spells in words.
-    words.extend(c for c in q.lexical_compounds if c not in words)
-    tokens = [t for t in words if not recall.is_stop_word(t)]
-    if not tokens:
-        return []
-
-    from server.memory.domain.lemmatize import lemmagen_lemma_tokens as _lemmagen
-    from server.memory.domain.lemmatize import snowball_stem_tokens as _snowball
-
     # Reuse _build_where so the lexical pool honors EVERY caller filter the
     # vector pool does (tags, scope, status, TTL, ...). A bare WHERE here would
     # leak rows matching a token but not the caller's filter; the lexical
     # token match is the only clause this pool adds on top.
     where, params = _build_where(q)
-    params["words"] = words
-    params["tokens"] = tokens
-    params["stem_tokens"] = _snowball(tokens) or tokens
-    params["lemma_tokens"] = _lemmagen(tokens) or tokens
+    if not bind_pool_words(q, params):
+        return []
     try:
         rows = await _pool_page(ch, where, params, limit=int(limit))
     except Exception as e:  # noqa: BLE001 — the lexical fallback leg is additive; fail open
@@ -110,7 +125,7 @@ async def _lexical_recall_fallback(
         return []
 
     out: list[SearchHit] = []
-    n_words = len(words)
+    n_words = len(params["words"])
     for r in rows:
         mk = r["memory_key"]
         # Normalize lex to [0,1] by word count, same scale as cosine.

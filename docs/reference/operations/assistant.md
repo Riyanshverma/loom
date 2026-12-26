@@ -28,7 +28,15 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `namespaces` | `list[str] \| None` | `None` | Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. |
 | `live` | `bool \| None` | `None` | Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither. |
 | `charts` | `bool` | `True` | Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. |
+| `citation_retry` | `bool` | `True` | Give the answer one turn to fix a citation or name that fails its check; true by default. |
+| `require_quotes` | `bool` | `False` | Refuse the answer when a doc, memory or live citation carries no verified quote; false by default. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `all` | `loom_assistant_ask` | `audience`, `include_per_item`, `org` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -51,6 +59,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
 | `live` | `bool \| None` | The `live` option this answer applied; null when the request left it unset. |
+| `screen_withheld` | `Literal['', 'block', 'unavailable']` | Why the outbound screen withheld the answer, for an audience wider than the asker: block (it holds what the org keeps out of shared conversations) or unavailable (the screen could not run); '' when it did not. |
 
 ## `assistant.feedback.close`
 
@@ -100,7 +109,7 @@ One page of the namespace's labelled answers, newest first.
 
 Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label.
 
-`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent · contract 1 (stable)
+`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent, no replay · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

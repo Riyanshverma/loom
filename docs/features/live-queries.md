@@ -550,7 +550,8 @@ needs fewer characters than `objects`, so more rows fit a reply.
 
 `receipt` identifies a call's full result, however many of its rows the reply carries:
 `op`, the operation address, `params`, the parameters as bound (relative times resolved),
-`params_digest`, their digest, `rows`, the rows read, and `digest`. `digest` is the sha256
+`params_digest`, their digest (an ad hoc call's, which binds none, is its
+`statement_digest`), `rows`, the rows read, and `digest`. `digest` is the sha256
 hex of the JSON array `[op, params_digest, columns, rows_sha256]`, where `columns` is the
 list of `[name, type]` pairs and `rows_sha256` the sha256 hex of each row, as the JSON
 array of its values in column order followed by a newline, in order. JSON here is
@@ -653,23 +654,28 @@ what a statement may read, and its pinned limits what it may cost.
 An answered ad hoc call reads as an operation's does, with `generated: true`, `op` holding
 the source's address, and `statement_digest`, the digest of the statement with its
 whitespace collapsed, in place of `operation_digest`. Its `receipt` names the source's
-address as `op`, with no `params`, and its handle stores no statement, so an expired one
-names no call that makes it again. A column name the result repeats takes a `_<n>` suffix
-no other column has, so `SELECT n, n` answers `n` and `n_2`. Loom never logs or stores
-the statement's text. Every other answer to an ad hoc call carries `generated` and
-`statement_digest` as well, a refusal given before anything is sent included; only
-`not_found` and `reach_unverified` read as an operation call's.
+address as `op`, with no `params` and the statement's digest as `params_digest`, so two
+statements that answer the same rows have different receipts. Its handle stores no
+statement, so an expired one names no call that makes it again. A column name the result
+repeats takes a `_<n>` suffix no other column has, so `SELECT n, n` answers `n` and
+`n_2`. Loom never logs or stores the statement's text. Every other answer to an ad hoc
+call carries `generated` and `statement_digest` as well, a refusal given before anything
+is sent included; only `not_found` and `reach_unverified` read as an operation call's.
 
 A refused statement reads `refused: sql_refused`, and its `rewrite` holds:
 
 - `rule`, the rule it broke, and `text`, a sentence that says how to fix it;
 - `operations`, up to three of the source's operations you can call, those that read the
   tables the statement names first, each with an example call that runs as it is sent;
+- `proven_queries`, on a ClickHouse source up to three of its
+  [proven queries](#proven-queries) over the tables the statement names, and on any
+  other source none;
 - `excerpt`, the schema of up to two tables, those the statement names first: the first
   sentence of the table's comment and up to 40 columns with their types and comments.
 
 The rewrite holds at most 4,000 characters: the excerpt lists fewer columns first, then
-leaves out its second table.
+leaves out its second table, then its first. Past that a proven query is left out, from
+the last, and the excerpt tried whole again, and only then an operation.
 
 | `rule`                | The statement                                                           |
 | --------------------- | ----------------------------------------------------------------------- |
@@ -693,6 +699,68 @@ leaves out its second table.
 | `too_complex`         | has a plan too large to check.                                          |
 | `unknown_identifier`  | names a column, table or function the source does not know.             |
 | `access_denied`       | reads what the source's database user may not read.                     |
+
+## Proven queries
+
+When an assistant answer cites an ad hoc statement that ran on a ClickHouse source and
+answered `ok` or `partial`, by the call's `[live:<12 hex>]` marker, Loom keeps the
+statement as a proven query. The record is a shared memory row of the live source's
+namespace: `memory_type` `proven_query`, agent, user and session `-`, class `derived`,
+written after the answer as its asker. Its value holds:
+
+- `statement`, with each literal replaced by a typed parameter `{pN:Type}` (`String`,
+  `Int64`, `UInt64` or `Float64`), and `params`, each parameter's name and type;
+- `example`, the value each parameter held when the statement ran;
+- `statement_digest` and `shape`, the digests of the statement and of its shape with the
+  literals left out;
+- `tables`, the source's tables it reads, and `columns`, the result's names and types;
+- `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
+  `run`, 12 hex of the answer's run, which never holds the run's id.
+
+An answer is offered ad hoc SQL only beside the approved operations it may run: its system
+block lists those operations, and a call names a live source as their addresses do. A set
+whose live sources have no operation the answer may run offers no `live.query`, so an
+answer over it keeps no proven query, whatever ad hoc SQL its sources run
+([assistant](../architecture/assistant.md#live-operations)).
+
+A literal that shapes the statement stays as written: the count of a `LIMIT`, `OFFSET`,
+`TOP` or `SAMPLE`, a tuple index, a positional `ORDER BY` or `GROUP BY` item, a type's
+argument and a number written with a leading zero. Only a `SELECT` or `WITH` query is
+kept, and not one with more than 256 literals or with a value no parameter type carries.
+The key is `proven_query:<live source>:<12 hex of the shape>:<12 hex of the run>`, so an
+answer keeps one record per statement shape of each source. The tags `live-source:<name>`
+and `live-table:<db.table>` name the source and its tables, 16 tags at most.
+
+Every reader of the namespace recalls a record, so it is kept only for an asker who holds
+`writer` on the namespace, and only when the label `memory.set` gives that asker's write
+in the same request names nothing: a label that names a person or a namespace not every
+reader of the namespace reaches would store the record in the namespace's derived shadow,
+a person's under their handle, where no refusal offers it. An answer keeps one only when
+it read nothing beyond what the namespace's readers read: one namespace and no mirror, no
+audience narrower than the asker's, no result that holds another namespace's text, and no
+stored content but its live results, each read as its live source's registration by every
+reader of the namespace. An answer that also read memories, documents or code keeps none,
+since such a read may serve a row of one user or one audience, whose values a statement's
+literals could repeat. So does an answer with a live result read as one person (a source
+or operation whose credential mode is `connected` or `obo`), from an operation with an
+`audience` of its own, or from a source or operation that is gone by the time the record
+is written. The literals can still come from the question and the earlier messages the
+caller sent. None is kept until every live process runs the migration that indexes the
+records' writers for erasure. The server alone writes the record's `source_trace`,
+`live.proven:<12 hex of the run>`.
+
+A statement refused as `sql_refused` on a ClickHouse source then offers, in its rewrite's
+`proven_queries`, up to three of the source's proven queries over the tables it names: one
+per shape, the most tables in common first, then the most recently written. Each holds
+`statement`, `params`, `example`, `tables`, `as_of` and `memory_key`, and the request's
+read receipts name each record offered, at its version. A record written for a live source
+of the same name that was removed since is not offered, nor is one the reader's labels
+hide, or one stored in the namespace's derived shadow
+([labels](../architecture/labels.md)). The namespace's readers read the records as any
+memory row: `memory.list` with `memory_type: "proven_query"`, `memory.get` and search. A
+record classed `high` is never offered. A record leaves by `memory.delete`, by retention,
+or by the erasure of the person who wrote it, which removes every record no other writer
+wrote a version of ([the saga](memory/retention-and-erasure.md#the-saga)).
 
 ## PromQL sources
 
@@ -799,9 +867,12 @@ one's example call follows as a `try:` line holding the `loom live query` comman
 runs it, with the run's `--org`, `--server` and `--profile`: a parameter is written
 `name=text`, or `name:=json` for any other value and for a text that starts with `@` or
 holds a character a terminal shows escaped, so the command sends what the example holds.
-The command sends no `reply_chars`, so each call answers whole and stores no handle. A
-call whose reading stopped short, at `max_rows` or `live_result_max_bytes`, prints its
-rows, then on standard error how many it read, the least there are in all and why.
+Each proven query a refused statement offers follows the `try:` lines, as
+`  proven query (as of <time>):`, its statement a line at a time and its `example`'s
+values. The command sends no `reply_chars`, so each call answers whole and stores no
+handle. A call whose reading stopped short, at `max_rows` or `live_result_max_bytes`,
+prints its rows, then on standard error how many it read, the least there are in all and
+why.
 
 `--calls-json <path>` (`-` reads standard input) sends a JSON array of calls as written,
 any call field such as `max_rows` or `format` included, in one request, and prints each

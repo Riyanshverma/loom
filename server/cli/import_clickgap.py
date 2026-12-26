@@ -664,6 +664,8 @@ async def _clickgap_carry_forward(
 
 async def _clickgap_write_entity_vectors(w: _ClickgapWrite) -> None:
     """Embed the entities of searchable lessons into loom.entity_vectors."""
+    from server.core.vectors.index import class_index
+
     ch, org, ns, agent, embedder = w.ch, w.org, w.ns, w.agent, w.embedder
     live_model, now, batch_size = w.live_model, w.now, w.batch_size
     # 3. Entity vectors — embed each distinct entity once, emit one row
@@ -698,10 +700,12 @@ async def _clickgap_write_entity_vectors(w: _ClickgapWrite) -> None:
                 }
             )
             if len(ev_batch) >= batch_size:
+                await class_index.write_rows("entity_vectors", ev_batch, ch=ch)
                 await ch.insert("loom.entity_vectors", ev_batch)
                 ev_total += len(ev_batch)
                 ev_batch = []
         if ev_batch:
+            await class_index.write_rows("entity_vectors", ev_batch, ch=ch)
             await ch.insert("loom.entity_vectors", ev_batch)
             ev_total += len(ev_batch)
     print(f"  ✓ {ev_total} entity vectors ({len(distinct_entities)} distinct)")

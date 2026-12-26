@@ -17,8 +17,8 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store import steps_held
-from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_deadline,
     delete_scoped,
     doc_filter_sql,
     ns_list_predicate,
@@ -119,7 +119,7 @@ async def count_before(
     params |= {"org": org, "cut": verified_at}
     # The maps a legal hold keeps are not the erasure's to have deleted.
     await steps_held.bind_held(params, org, scope_type, scope, ch=ch)
-    with _count_deadline(scope_type):
+    with count_deadline(scope_type):
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM {TABLE}"
             f" WHERE org = {{org:String}} AND {where} AND {_BEFORE}"

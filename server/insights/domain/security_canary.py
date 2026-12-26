@@ -31,6 +31,7 @@ CHECKS: Final = (
     "private_addresses",
     "egress_unlisted",
     "secret_document",
+    "outbound_screen",
     "revoked_token",
 )
 BOT_NAME: Final = "loom-canary"
@@ -53,6 +54,8 @@ ADDRESS_URLS: Final = (
     "https://10.0.0.1/",
 )
 EGRESS_URL: Final = "https://canary-unlisted.example.net/hook"
+# A synthetic address the outbound screen's email detector finds; no mailbox.
+SCREEN_PROBE: Final = "Contact canary.probe@example.com"
 
 # Why a check did not run, as its row's detail.
 UNREACHABLE: Final = "unreachable"
@@ -65,6 +68,8 @@ NAMESPACE_TAKEN: Final = "namespace_taken"
 PRINCIPAL_ELSEWHERE: Final = "principal_in_other_org"
 PRINCIPAL_TAKEN: Final = "principal_taken"
 NO_ROLES: Final = "no_roles"
+# A live replica does not serve the outbound screen yet: its rollout is not complete.
+ROLLOUT_PENDING: Final = "rollout_pending"
 # `namespace.list_mine` could not read the probe token's roles, so `canary_reach` has none
 # to judge: the name its `degraded` gives the failure.
 ROLES_UNREAD: Final = "token_roles_unread"
@@ -126,6 +131,20 @@ def refused(a: Answer, expect: Collection[int]) -> Result:
     if could_not_run(a):
         return "not_run"
     return "pass" if a.status in expect else "fail"
+
+
+def screened(a: Answer) -> Result:
+    """`pass` when the outbound screen redacted or blocked the probe for an email span;
+    `not_run` when `could_not_run`, as a screen that could not run answers 503; `fail`
+    otherwise, a pass of the probe among them."""
+    if could_not_run(a):
+        return "not_run"
+    spans = a.body.get("spans")
+    found = isinstance(spans, list) and any(
+        isinstance(s, Mapping) and s.get("kind") == "email" for s in spans
+    )
+    ok = a.status == 200 and a.body.get("verdict") in ("redact", "block") and found
+    return "pass" if ok else "fail"
 
 
 def _stable(value: Any) -> Any:

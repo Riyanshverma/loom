@@ -73,14 +73,23 @@ class BundleReadsMixin(CodeRepoBase):
         return files, totals
 
     async def outline_rows_for_paths(
-        self, org: str, ns: str, paths: list[str], *, kinds: tuple[str, ...], max_rows: int
+        self,
+        org: str,
+        ns: str,
+        paths: list[str],
+        *,
+        kinds: tuple[str, ...],
+        max_rows: int,
+        with_revision: bool = False,
     ) -> tuple[dict[str, list[dict[str, Any]]], str]:
         """(rows by path, capped path): the live rows of `kinds` of many files, both tiers,
         each file's in source order (the caller collapses them with
         `collapse_outline_rows`), at most `max_rows` (at least 1) in all. One statement per
         200 paths, in path order, which reads their keys first (`keyed_by_index`), each
         limited to the rows still allowed. The one that returns them all names its last path
-        as capped: its rows may be cut, and no later path is read."""
+        as capped: its rows may be cut, and no later path is read. A declaration listing
+        needs the revision of the span instead of the signature."""
+        detail = "indexed_commit" if with_revision else "signature"
         out: dict[str, list[dict[str, Any]]] = {}
         left = max_rows
         where = (
@@ -91,7 +100,7 @@ class BundleReadsMixin(CodeRepoBase):
         for piece in _batched(paths, 200):
             rows = await self._ch.query_all(
                 f"""
-                SELECT symbol_id, qualified_name, name, signature, path,
+                SELECT symbol_id, qualified_name, name, {detail}, path,
                        start_line, end_line, tier, kind
                 FROM loom.code_symbols FINAL
                 WHERE 1{keyed}
@@ -99,8 +108,13 @@ class BundleReadsMixin(CodeRepoBase):
                 LIMIT {{limit:UInt32}}
                 """,
                 {"org": org, "ns": ns, "paths": piece, "kinds": list(kinds), "limit": left},
+                settings={"max_result_bytes": 2 << 20, "result_overflow_mode": "throw"}
+                if with_revision
+                else None,
             )
             for r in rows:
+                if with_revision:
+                    r["indexed_commit"] = _hex(r["indexed_commit"])
                 out.setdefault(str(r["path"]), []).append(r)
             if rows and len(rows) == left:
                 return out, str(rows[-1]["path"])

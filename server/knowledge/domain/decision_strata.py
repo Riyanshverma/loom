@@ -18,10 +18,12 @@ second mined decision on it is a split, counted wrong for precision. Gold on an 
 the `items` given counts nowhere and still joins its group, so two items a run scores join
 through one it does not load.
 
-Gold that no person checked, which `match` and `figures` take as `unchecked`, is evidence
-neither way: it counts in no recall figure, a mined decision whose quotes state only such
-gold counts in no precision or lineage figure, one whose quotes also state checked gold
-pairs with that first, and an item whose quotes state only such gold joins no lineage pair.
+Gold that `match` and `figures` take as `unchecked` is evidence neither way, because no
+person checked it or because its `same_as` names an item whose gold is not settled, so
+what it relates is not known: it counts in no recall figure, a mined decision whose quotes
+state only such gold counts in no precision or lineage figure, one whose quotes also state
+checked gold pairs with that first, and an item whose quotes state only such gold joins no
+lineage pair.
 `origin_problems` leaves out the gold it is passed as `unchecked`; `check_gold` passes none,
 so a set's coverage counts every gold decision.
 """
@@ -32,16 +34,19 @@ import hashlib
 import json
 import re
 import unicodedata
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from itertools import combinations
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from server.core.decision_origins import STRATUM_ORIGINS
-from server.knowledge.domain.discussion import Turn, normalize_name
+from server.knowledge.domain import hidden_text
+from server.knowledge.domain.discussion import Turn, TurnMap, normalize_name
+from server.memory.domain.review_state import ReviewOutcome
 from server.tracker.domain.test_signal import wilson_interval
 
 Origin = Literal["meeting", "chat", "email", "issue", "document"]  # == STRATUM_ORIGINS
@@ -572,12 +577,12 @@ def _people(
 ) -> None:
     """Attribution of one paired mined decision: precision under its origin against any gold
     decision it pairs with, owner recall under each gold decision's item origin."""
-    for key, stated, field in (
+    for key, stated, role in (
         ("maker_precision", m.maker, "maker"),
         ("owner_precision", m.owner, "owner"),
     ):
         if stated:
-            named = [person(g.item, s) for g in golds if (s := getattr(g, field)) is not None]
+            named = [person(g.item, s) for g in golds if (s := getattr(g, role)) is not None]
             t.add((m.origin,), key, any(same_person(n, stated) for n in named))
     if m.due is not None:
         t.add((m.origin,), "due_precision", any(g.due == m.due for g in golds))
@@ -636,11 +641,12 @@ def figures(
     """Every figure per origin (each of `STRATUM_ORIGINS`): precision figures under a mined
     decision's origin, recall figures under a gold decision's item origin, lineage figures
     under each item's origin. `person(item_id, span)` names the person a gold span names: a
-    whole turn's speaker, else the span's text. `unchecked` holds the refs of gold no person
-    checked: they count in no recall figure, attribution reads only checked gold, a mined
-    decision whose quotes state only unchecked gold counts in no precision or lineage figure,
-    and an item whose quotes state only unchecked gold joins no lineage pair. Gold on an item
-    outside `items` counts in no figure and still joins its group."""
+    whole turn's speaker, else the span's text. `unchecked` holds the refs of gold that is
+    evidence neither way, because no person checked it or its `same_as` is unresolved: they
+    count in no recall figure, attribution reads only checked gold, a mined decision whose
+    quotes state only unchecked gold counts in no precision or lineage figure, and an item
+    whose quotes state only unchecked gold joins no lineage pair. Gold on an item outside
+    `items` counts in no figure and still joins its group."""
     t = _Tally()
     skip = frozenset(unchecked)
     by_item = _by_item(items, gold)
@@ -679,12 +685,18 @@ def _state(f: Figure, min_n: int) -> FigureState:
     return "pass" if measured >= GATE[f.key] else "fail"
 
 
-def gate(figs: Mapping[str, Figure], *, min_n: int = 0) -> dict[str, Figure]:
-    """Each figure with its state: `too_few` below `min_n` items (0 included, only when
-    `min_n` is above 0), then over no items `not_measured` for an attribution or lineage
-    precision and `fail` for decision precision and a recall figure, then the comparison
-    with `GATE`."""
-    return {key: replace(f, state=_state(f, min_n)) for key, f in figs.items()}
+def gate(
+    figs: Mapping[str, Figure], *, min_n: int = 0, unmeasured: Collection[str] = ()
+) -> dict[str, Figure]:
+    """Each figure with its state: `not_measured` for a key of `unmeasured`, which nothing
+    measures yet, whatever its items; else `too_few` below `min_n` items (0 included, only
+    when `min_n` is above 0), then over no items `not_measured` for an attribution or
+    lineage precision and `fail` for decision precision and a recall figure, then the
+    comparison with `GATE`."""
+    return {
+        key: replace(f, state="not_measured" if key in unmeasured else _state(f, min_n))
+        for key, f in figs.items()
+    }
 
 
 def passes(figs: Mapping[str, Figure]) -> bool:
@@ -905,6 +917,87 @@ def effective_labels(seated: Sequence[str], labels: Mapping[str, Label]) -> list
     return [(who, labels[who]) for who in seated[: SEATS["labelling"]] if who in labels]
 
 
+# --- a set's rows --------------------------------------------------------------------------
+
+Address = tuple[str, str]  # (item_namespace, source_uri): where an item's document is stored
+# What a sampled document that moved from under its pinned revision needs (`SetRows.moved`).
+Moved = Literal["", "pinned_again", "drifted"]
+
+
+def item_address(row: Mapping[str, Any]) -> Address:
+    return str(row["item_namespace"]), str(row["source_uri"])
+
+
+def nobody(item: str, span: Span) -> str:
+    """A `person` that names no one, where no name is read."""
+    return ""
+
+
+def turns_of(turn_map: TurnMap | None) -> Sequence[Turn] | None:
+    return turn_map.turns if turn_map is not None else None
+
+
+@dataclass(slots=True)
+class SetRows:
+    """One set's rows: its items, and every claim, label and adjudication on them."""
+
+    set_id: str
+    kind: str
+    items: dict[str, dict[str, Any]] = field(default_factory=dict)
+    claims: list[ClaimRow] = field(default_factory=list)
+    # item id -> labeller -> their label, and their adjudication
+    labels: dict[str, dict[str, Label]] = field(default_factory=lambda: defaultdict(dict))
+    adjudications: dict[str, dict[str, Label]] = field(default_factory=lambda: defaultdict(dict))
+    # item id -> the labeller and the revision of each label and adjudication row on it
+    marked: dict[str, list[tuple[str, int]]] = field(default_factory=lambda: defaultdict(list))
+
+    def holds(self, labeller: str) -> bool:
+        return labeller in holders(self.claims)
+
+    def ordered(self) -> list[dict[str, Any]]:
+        """The items, the sampled document first, then by id."""
+        return [self.items[i] for i in sorted(self.items, key=lambda i: (i != self.set_id, i))]
+
+    def moved(self, item_id: str, live: int) -> Moved:
+        """What a sampled document needs with its document live at revision `live` (0 for
+        none): `drifted` once a holder of the set labelled or adjudicated it, if it moved
+        past its pinned revision or a holder marked it at another revision (a label written
+        while another call pinned it again); `pinned_again` when it moved past it while no
+        holder marked it; '' otherwise, for an item marked drifted already, and for a
+        sampled decision, which keeps the revision it was mined from."""
+        row = self.items[item_id]
+        if self.kind == "precision" or row["state"] == "drifted":
+            return ""
+        pinned = int(row["revision"])
+        held = set(holders(self.claims))
+        marked = {revision for who, revision in self.marked.get(item_id, ()) if who in held}
+        if marked and (live > pinned or marked != {pinned}):
+            return "drifted"
+        return "pinned_again" if live > pinned else ""
+
+
+def set_rows(rows: Iterable[dict[str, Any]]) -> dict[str, SetRows]:
+    """Item, claim, label and adjudication rows (each with its `ts`) by their set; an item
+    row is kept as the row itself."""
+    sets: dict[str, SetRows] = {}
+    for r in rows:
+        set_id, item_id, who = str(r["set_id"]), str(r["item_id"]), str(r["labeller"])
+        if (s := sets.get(set_id)) is None:
+            s = sets[set_id] = SetRows(set_id, str(r["item_kind"]))
+        match r["row_kind"]:
+            case "item":
+                s.items[item_id] = r
+            case "claim":
+                s.claims.append(ClaimRow.of(r))
+            case "label":
+                s.labels[item_id][who] = label_from_json(str(r["body"]))
+                s.marked[item_id].append((who, int(r["revision"])))
+            case "adjudication":
+                s.adjudications[item_id][who] = label_from_json(str(r["body"]))
+                s.marked[item_id].append((who, int(r["revision"])))
+    return sets
+
+
 def _same_named(
     x: GoldDecision,
     a: Span | None,
@@ -1050,6 +1143,45 @@ def progress_counts(marks: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, 
     return {origin: (c[0], c[1], c[2]) for origin, c in counts.items()}
 
 
+@dataclass(frozen=True, slots=True)
+class ItemText:
+    """An item's text as its spans count it: `served`, the text a read serves, without
+    the passages it leaves out, for a span of the whole text; `blanked`, the stored text
+    with those passages read as blanks, for a span in a turn, whose turn map's offsets
+    index the stored text. Both '' for a document gone, a copy the reads withhold, or a
+    document now at another revision than the one read for."""
+
+    served: str = ""
+    blanked: str = ""
+
+    def of(self, span: Span) -> str:
+        """The text `span` counts characters of."""
+        return self.blanked if span.turn else self.served
+
+
+NO_TEXT: Final = ItemText()
+
+
+def item_text(content: str, hidden_json: str, visible: Collection[str]) -> ItemText:
+    """A stored revision's text `content` as its spans count it, by its hidden passages
+    (`hidden_json`) and those a person shows (`visible`), as `hidden_text.served` reads
+    them."""
+    served = hidden_text.served(content, hidden_json, visible)
+    return ItemText(served.text, hidden_text.blank_ranges(content, served.cuts))
+
+
+def hides_passages(hidden_json: str) -> bool:
+    """Whether a revision's hidden spans list a detected passage (`hidden_text.DETECTED`),
+    which reads leave out while no person shows it. The miner stores the quotes of a
+    revision a read cut without offsets, and a span of its whole text counts the text a
+    read serves where a located quote counts the stored one: no gold of it is scored
+    against the mined. A list that does not parse lists no span here, as reads find none
+    in it (`hidden_text.served` serves the stored text), so a report scores it. The draw's
+    term (`documents.holds_hidden_sql`) reads each element's reason instead and can leave
+    such a document out, which only takes another in its place."""
+    return any(s.reason in hidden_text.DETECTED for s in hidden_text.spans_of(hidden_json))
+
+
 def person_named(span: Span, text: str, turns: Sequence[Turn] | None) -> str:
     """Who a gold span names in its item: a whole turn's speaker, else the span's text,
     counted in its turn's own text (in the item's whole text at turn 0). '' for a span
@@ -1078,3 +1210,239 @@ def label_item(
     its whole text's length when it has none."""
     chars = tuple(t.char_end - t.char_start for t in turns) if turns else (text_chars,)
     return Item(item_id, cast(Origin, origin), set_id, scope, chars, bool(turns))
+
+
+# --- a deployment stratum's report ----------------------------------------------------------
+
+# not a setting: the fewest items a deployment figure counts before it is compared with the
+# gate. Over fewer, none included, it reads `too_few` and never raises the alert, so a fresh
+# task raises nothing.
+ALERT_MIN_N: Final = 30
+# The figures each half of a deployment stratum gives. Precision comes from the reviewed
+# precision sample alone: a labelled document's mined decisions are not a random sample of
+# mined decisions. Recall comes from the labelled documents' settled gold, lineage from the
+# sets whose every item has it.
+REVIEWED_KEYS: Final = ("decision_precision", "maker_precision", "owner_precision", "due_precision")
+LABELLED_KEYS: Final = ("decision_recall", "owner_recall")
+LINEAGE_KEYS: Final = ("lineage_precision", "lineage_recall")
+SOURCE_KEYS: Final = ("decision_precision", "decision_recall")
+# A precision item's people fields, as its body names them, each with its figure.
+PEOPLE_PRECISION: Final[Mapping[str, str]] = {
+    "maker": "maker_precision",
+    "owner": "owner_precision",
+    "due": "due_precision",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Reviewed:
+    """A sampled mined decision as a person's standing review leaves it."""
+
+    origin: str
+    source: str  # the source of the item it was first said in
+    outcome: ReviewOutcome
+    stated: frozenset[str] = frozenset()  # the people fields its mined version stated
+    corrected: frozenset[str] = frozenset()  # of them, those a person's correction changed
+
+
+def precision_figures(
+    reviewed: Iterable[Reviewed], *, checked: Collection[str]
+) -> dict[str, dict[str, Figure]]:
+    """The precision sample's figures per origin of `STRATUM_ORIGINS` (`REVIEWED_KEYS`):
+    decision precision, correct / (correct + wrong), and each people field's precision over
+    the correct decisions whose mined version stated it, kept / (kept + corrected). A people
+    field outside `checked`, which no review can correct, counts nothing; a pending decision
+    counts nowhere."""
+    t = _Tally()
+    for r in reviewed:
+        if r.outcome == "pending":
+            continue
+        t.add((r.origin,), "decision_precision", r.outcome == "correct")
+        if r.outcome == "correct":
+            for name in r.stated:
+                if name in checked:
+                    t.add((r.origin,), PEOPLE_PRECISION[name], name not in r.corrected)
+    return {o: {k: figs[k] for k in REVIEWED_KEYS} for o, figs in t.figures().items()}
+
+
+def report_figures(
+    reviewed: Iterable[Reviewed],
+    labelled: Mapping[str, Mapping[str, Figure]],
+    lineage: Mapping[str, Mapping[str, Figure]],
+    origins: Sequence[str],
+    *,
+    checked: Collection[str],
+) -> dict[str, dict[str, Figure]]:
+    """Per origin of `origins`, every figure from the half that measures it, in
+    `FIGURE_KEYS` order, gated with `ALERT_MIN_N`: the precision figures of `reviewed`
+    (`precision_figures`), and the recall and lineage figures of `labelled` and `lineage`.
+    A people field outside `checked`, which no review can correct, reads `not_measured`
+    whatever its items, so it never fails."""
+    half = {
+        **dict.fromkeys(REVIEWED_KEYS, precision_figures(reviewed, checked=checked)),
+        **dict.fromkeys(LABELLED_KEYS, labelled),
+        **dict.fromkeys(LINEAGE_KEYS, lineage),
+    }
+    unmeasured = {k for name, k in PEOPLE_PRECISION.items() if name not in checked}
+    return {
+        o: gate({k: half[k][o][k] for k in FIGURE_KEYS}, min_n=ALERT_MIN_N, unmeasured=unmeasured)
+        for o in origins
+    }
+
+
+def below_gate(figures_by_origin: Mapping[str, Mapping[str, Figure]]) -> list[str]:
+    """The origins with a figure that fails the gate, in their order."""
+    return [
+        o for o, figs in figures_by_origin.items() if any(f.state == "fail" for f in figs.values())
+    ]
+
+
+def source_figures(
+    reviewed: Iterable[Reviewed], recalled: Iterable[tuple[str, bool]]
+) -> dict[str, dict[str, Figure]]:
+    """Decision precision per source a reviewed decision was first said in, and decision
+    recall per source of a settled gold decision's document (`recalled`: its source and
+    whether a mined decision pairs with it), each gated with `ALERT_MIN_N`, by source
+    name."""
+    counts: dict[str, dict[str, list[int]]] = defaultdict(
+        lambda: {key: [0, 0] for key in SOURCE_KEYS}
+    )
+    for r in reviewed:
+        if r.outcome != "pending":
+            cell = counts[r.source]["decision_precision"]
+            cell[0] += r.outcome == "correct"
+            cell[1] += 1
+    for source, hit in recalled:
+        cell = counts[source]["decision_recall"]
+        cell[0] += hit
+        cell[1] += 1
+    return {
+        source: gate({k: figure(k, h, n) for k, (h, n) in keys.items()}, min_n=ALERT_MIN_N)
+        for source, keys in sorted(counts.items())
+    }
+
+
+def recall_people(
+    gold: Sequence[GoldDecision], mined: Sequence[MinedDecision], m: Matching
+) -> set[tuple[str, Span]]:
+    """Every `(item, span)` that the recall figures of `figures(items, gold, mined, m,
+    ...)` ask `person` to name: the owner of each gold decision of `gold` paired with a
+    mined decision that states an owner. `m.pairs` may name gold left out of `gold`, the
+    unchecked gold of its unit, whose owner no figure reads. A caller that keeps no
+    precision figure of `figures` reads the names of those alone."""
+    owning = {d.id for d in mined if d.owner}
+    refs = {g.ref: g for g in gold}
+    return {
+        (g.item, owner)
+        for mined_id, ref in m.pairs
+        if mined_id in owning
+        and (g := refs.get(ref)) is not None
+        and (owner := g.owner) is not None
+    }
+
+
+def settling_people(
+    claims: Sequence[ClaimRow], labels: Mapping[str, Mapping[str, Label]]
+) -> set[tuple[str, Span]]:
+    """Every `(item, span)` that `settled_set(claims, labels, ...)` may ask `person` to
+    name, so a caller reads the names of those alone."""
+    seated = claimants(claims, kind="labelling")
+    asked: set[tuple[str, Span]] = set()
+    for by in labels.values():
+        effective = effective_labels(seated, by)
+        if len(effective) == 2:
+            asked |= compared_people(effective[0][1].decisions, effective[1][1].decisions)
+    return asked
+
+
+def settling_items(
+    claims: Sequence[ClaimRow],
+    labels: Mapping[str, Mapping[str, Label]],
+    adjudications: Mapping[str, Mapping[str, Label]],
+) -> set[str]:
+    """The items of one labelling set that `settled_set(claims, labels, adjudications,
+    ...)` may give gold: those both its labellers labelled, and those its third holder
+    adjudicated."""
+    seated = claimants(claims, kind="labelling", disputed=True)
+    out = {item for item, by in labels.items() if len(effective_labels(seated, by)) == 2}
+    if len(seated) > SEATS["labelling"]:
+        out |= {item for item, by in adjudications.items() if seated[-1] in by}
+    return out
+
+
+def settled_set(
+    claims: Sequence[ClaimRow],
+    labels: Mapping[str, Mapping[str, Label]],
+    adjudications: Mapping[str, Mapping[str, Label]],
+    *,
+    person: Callable[[str, Span], str],
+) -> dict[str, tuple[GoldDecision, ...]]:
+    """The settled gold of each item of one labelling set that has it (`settled_gold`):
+    its adjudication by the set's seated third, else the first of its two labellers'
+    labels when they agree. `labels` and `adjudications` map each item to its labels by
+    labeller."""
+    seated = claimants(claims, kind="labelling")
+    pairs = {item: effective_labels(seated, by) for item, by in labels.items()}
+    if any(disputed(effective, person=person) for effective in pairs.values()):
+        seated = claimants(claims, kind="labelling", disputed=True)
+    third = seated[2] if len(seated) > 2 else ""
+    out: dict[str, tuple[GoldDecision, ...]] = {}
+    for item in sorted(labels.keys() | adjudications.keys()):
+        adjudication = adjudications.get(item, {}).get(third) if third else None
+        gold = settled_gold(pairs.get(item, []), adjudication, person=person)
+        if gold is not None:
+            out[item] = gold
+    return out
+
+
+def revision_span(turns: Sequence[Turn] | None, char_start: int, char_end: int) -> Span | None:
+    """A lineage quote's offsets, which count in the whole text of its revision, as a span
+    of the item's own turns: within the turn holding `char_start`, clipped at that turn's
+    end, or of the whole text for an item with no turn map (turn 0). None for an empty
+    range or a start no turn holds."""
+    if not 0 <= char_start < char_end:
+        return None
+    if not turns:
+        return Span(0, char_start, char_end)
+    i = bisect_right(turns, char_start, key=lambda t: t.char_start) - 1
+    if i < 0 or char_start >= turns[i].char_end:
+        return None
+    turn = turns[i]
+    return Span(
+        turn.turn_id, char_start - turn.char_start, min(char_end, turn.char_end) - turn.char_start
+    )
+
+
+def figure_to_json(f: Figure) -> dict[str, Any]:
+    """A figure as a report stores and answers it: its counts, its value as computed, its
+    interval as `ci_low` and `ci_high`, and its state. The public stratum's results
+    (`bench/decision_strata.py`) store a figure in another shape: the interval as one `ci`
+    pair and the value rounded to four places."""
+    low, high = f.ci if f.ci is not None else (None, None)
+    return {
+        "hits": f.hits,
+        "n": f.n,
+        "value": f.value,
+        "ci_low": low,
+        "ci_high": high,
+        "state": f.state,
+    }
+
+
+def report_to_json(
+    figures_by_origin: Mapping[str, Mapping[str, Figure]],
+    by_source: Mapping[str, Mapping[str, Figure]],
+    below: Sequence[str],
+) -> str:
+    """A report row's body: every figure per origin and per source, and `below`, the
+    origins below the gate, which the alert's gauge reads."""
+
+    def side(figs: Mapping[str, Mapping[str, Figure]]) -> dict[str, dict[str, Any]]:
+        return {
+            name: {k: figure_to_json(f) for k, f in keyed.items()} for name, keyed in figs.items()
+        }
+
+    return json.dumps(
+        {"figures": side(figures_by_origin), "by_source": side(by_source), "below": list(below)},
+        separators=(",", ":"),
+    )

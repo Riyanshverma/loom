@@ -24,7 +24,11 @@ from typing import Any, Final
 from server.cli._client import print_notes, refuse_unapplied, unapplied
 from server.cli.knowledge_source import _call, _common
 from server.core.vectors.index.classes import VECTOR_CLASSES
-from server.knowledge.domain.vector_search_option import duration_text, size
+from server.knowledge.domain.vector_search_option import (
+    REASON_DEFAULT_NOT_BUILT,
+    duration_text,
+    size,
+)
 
 _OP_STATUS: Final = "knowledge.vector_search_status"
 _OP_SET: Final = "knowledge.vector_search_set"
@@ -112,14 +116,19 @@ def scope_name(scope: dict[str, Any]) -> str:
 
 
 def scope_line(scope: dict[str, Any]) -> str:
-    """`<scope>: configured <m>; serving <m>[, <n> clusters]; <phase>[ <p>%]`."""
+    """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]]`. A scope
+    that follows the class default gets no build until its method is set for it, so its
+    line names no phase: the server's sentence below it says why."""
     serving = scope["serving"]
     if scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"
+    line = f"{scope_name(scope)}: configured {scope['configured']}; serving {serving}"
+    if scope.get("reason") == REASON_DEFAULT_NOT_BUILT:
+        return line
     phase = PHASE_TEXT.get(scope["phase"], scope["phase"])
     if scope.get("progress") is not None:
         phase += f" {scope['progress']}%"
-    return f"{scope_name(scope)}: configured {scope['configured']}; serving {serving}; {phase}"
+    return f"{line}; {phase}"
 
 
 def _figures(scope: dict[str, Any]) -> list[str]:

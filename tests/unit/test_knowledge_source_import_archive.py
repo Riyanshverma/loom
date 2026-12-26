@@ -30,6 +30,8 @@ from server.core.errors import (
     PreconditionFailedError,
     SourceReplacedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.knowledge.api.models_archive_import import (
     KnowledgeSourceImportArchiveInput,
@@ -335,12 +337,20 @@ async def test_an_expired_upload_is_refused_with_its_index(w: World) -> None:
 async def test_an_older_fleet_refuses_every_call_before_any_read(
     w: World, mode: dict[str, Any]
 ) -> None:
+    """Fails when the op, which is not idempotent, answers the fleet gate as a call that
+    may have written (`retryable: false`): the gate is its first step in every mode. The
+    body is built as HTTP builds it."""
     w.fleet = False
 
     e = await _refused(**mode)
 
     assert isinstance(e, OverloadedError) and e.status_code == 503
-    assert e.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert e.extra == {"retry_after_s": 30, "reason": "rollout_incomplete", "retryable": True}
+    (op,) = OPERATIONS
+    body = classified(handler_failure_detail(e.to_detail(), 503, op.idempotent), 503)
+    assert (op.idempotent, body["code"]) == (False, "OVERLOADED")
+    assert (body["reason"], body["next_step"]) == ("rollout_incomplete", "Retry after 30 seconds.")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 30)
     assert w.order == ["fleet"] and not w.uploads.batches and not w.jobs.inserts
 
 

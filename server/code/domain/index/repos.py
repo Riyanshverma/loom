@@ -33,12 +33,13 @@ too is skipped (a configuration error, never a guess), and so is an entry whose
 remote is stored, shown to the namespace's viewers and logged, and a token has its own
 field, `github_token`. `classification: "restricted"`
 marks a private repository's index: it forces `org_readable` off, registers the
-directory row restricted, and every read of the namespace needs a token that names it
-plus a live direct grant. `indexer: "external"` marks an entry another Loom instance
-indexes: this deployment starts no git for it (`externally_indexed`). `trunk: true` counts
-the entry as its repository's trunk, as an entry on `master` or `main` is (`is_trunk`);
-`inherits_trunk_access` says whether a branch entry takes its trunk's readers, and an entry
-that leaves it out takes the rule of docs/architecture/branch-inheritance.md.
+directory row restricted, and every read of the namespace needs a token that names it,
+or the reader's own sign-in, plus a live direct grant. `indexer: "external"` marks an
+entry another Loom instance indexes: this deployment starts no git for it
+(`externally_indexed`). `trunk: true` counts the entry as its repository's trunk, as an
+entry on `master` or `main` is (`is_trunk`); `inherits_trunk_access` says whether a branch
+entry takes its trunk's readers, and an entry that leaves it out takes the rule of
+docs/architecture/branch-inheritance.md.
 `audience_grants` names the groups (`group:<id>`), or `public`, that read the repository
 under an audience (server/code/domain/audience.py); an entry that sets it owns the value,
 and an entry that leaves it out leaves it to the repository's maintainers. Every worker

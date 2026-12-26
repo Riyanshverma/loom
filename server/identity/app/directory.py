@@ -276,6 +276,12 @@ class IdentityDirectory:
             return live
         return namespace_kinds.keep_kinds(live, await namespace_kinds.kind_map(org), keep)
 
+    async def is_deleted(self, org: str, namespace: str) -> bool:
+        try:
+            return namespace in await namespace_kinds.deleted(org, fail_closed=True)
+        except BackendUnavailableError as e:
+            raise ClassificationUnavailable("the namespace directory could not be read") from e
+
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:
         visibility = await namespace_visibility.visibility_map(org, namespaces)
         return {ns for ns, vis in visibility.items() if vis == "public"}

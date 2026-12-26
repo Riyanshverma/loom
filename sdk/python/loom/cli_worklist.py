@@ -244,16 +244,18 @@ PAUSED_LINES: Mapping[str, str] = {
 PAUSED_ANY = "Suggestions are paused."
 
 
-def _between(low: int, high: int) -> Callable[[str], int]:
-    """An argparse type: a whole number from `low` to `high`, the operation's bounds."""
+def _between(low: int, high: int | None = None) -> Callable[[str], int]:
+    """An argparse type: a whole number from `low` to `high`, the operation's bounds, or
+    of `low` or more when the operation sets no `high`."""
 
     def whole(text: str) -> int:
         try:
             number = int(text)
         except ValueError:
             number = low - 1
-        if not low <= number <= high:
-            raise argparse.ArgumentTypeError(f"takes a whole number from {low} to {high}")
+        if number < low or (high is not None and number > high):
+            bounds = f"of {low} or more" if high is None else f"from {low} to {high}"
+            raise argparse.ArgumentTypeError(f"takes a whole number {bounds}")
         return number
 
     return whole

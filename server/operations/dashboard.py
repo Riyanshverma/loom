@@ -364,12 +364,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Documents page shows the copies as documents"
         ),
         "knowledge.suites.decision_label": (
-            f"{NOT_YET_IN_DASHBOARD}: Regression suites → Decision labelling; `loom call` "
-            "claims, labels and adjudicates sampled items meanwhile"
+            f"{NOT_YET_IN_DASHBOARD}: Regression suites → Decision labelling; `loom suites "
+            "decisions label` claims, labels and adjudicates sampled items meanwhile"
         ),
         "knowledge.suites.decision_sample": (
-            f"{NOT_YET_IN_DASHBOARD}: the Review queue's decision sample; `loom call` draws, "
-            "reads and closes a sample meanwhile"
+            f"{NOT_YET_IN_DASHBOARD}: the Review queue's decision sample; `loom suites "
+            "decisions sample` draws, reads and closes a sample meanwhile, and `loom suites "
+            "decisions report` reports on it"
         ),
     },
     {"live.query": AGENT_READ},
@@ -390,6 +391,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     {
         "identity.members_in": (
             f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
+        "content.screen": (
+            f"{CLIENT_CALL}: a host checks its text for a conversation before it posts it; "
+            "the Guardrails page manages the terms it screens for"
         ),
     },
     # ---- the coding sessions a person can see

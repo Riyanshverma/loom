@@ -10,6 +10,7 @@ from server.code.app.search.definitions import _definition_leg
 from server.code.app.search.history import _history_leg, _history_route_units
 from server.code.app.search.hyde import _hyde_config
 from server.code.app.search.lexical import _lexical_leg
+from server.code.app.search.preview_delegation import preview_terms
 from server.code.app.search.state import _SearchState
 from server.code.app.search.symbol import _fuzzy_symbol_vote
 from server.code.app.search.vector import _QueryVecMemo, _vector_leg_rows
@@ -61,6 +62,7 @@ async def _gather_legs(
     pr_leg_before: Any,
     llm_legs: str | None,
     location_mode: str = "",
+    preview_request: tuple[str, str] | None = None,
 ) -> None:
     """Route 2's evidence: plan the query, configure every leg, and run
     them beside each other; the legs' rows land on `st`. `query` is the text the
@@ -94,6 +96,18 @@ async def _gather_legs(
     )
     st.card_stats = {"files": 0, "top_similarity": None}
     st.concept_stats = {"terms": []}
+    # A deadline cannot absorb a second read. Otherwise wait for the page to
+    # identify an actual forwarding pair before asking for indexed source.
+    needs_wrapper = (
+        location_mode == "preview"
+        and preview_request is not None
+        and bool(preview_terms(st, *preview_request))
+    )
+    if needs_wrapper and st.result.budget is None:
+        st.result.preview_model = model
+    lexical_locations = location_mode in ("paths", "preview") and (
+        not needs_wrapper or st.result.preview_model is not None
+    )
     hyde_prose = embedder is not None and not constrained
     leg_ms, floor_ms, llm_legs = _leg_budget(st, llm_legs, prose=hyde_prose)
 
@@ -136,9 +150,7 @@ async def _gather_legs(
                     ns,
                     model,
                     run_lexical=run_lexical,
-                    # A preview can inspect a wrapper found by both legs.
-                    # Fusion takes the lexical row for every shared chunk.
-                    locations_only=location_mode == "paths",
+                    locations_only=lexical_locations,
                     tokens=tokens,
                     trim=trim,
                     work=work,

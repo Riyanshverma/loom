@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -73,7 +74,8 @@ class Turn:
     calls: list[ToolCall] = field(default_factory=list)
     usage: Usage | None = None
     stop: str = ""
-    sent: bool = False
+    # When the request was sent (`time.time_ns()`, the start of its span); 0 until then.
+    sent_ns: int = 0
     usage_complete: bool = False
     vertex_parts: list[dict[str, Any]] | None = None
     citations: list[CitationSpan] = field(default_factory=list)
@@ -102,6 +104,13 @@ class Turn:
         callback, self.on_stream = self.on_stream, None
         if callback is not None:
             callback()
+
+    @property
+    def sent(self) -> bool:
+        return self.sent_ns > 0
+
+    def mark_sent(self) -> None:
+        self.sent_ns = time.time_ns()
 
     def reported_usage(self) -> Usage | None:
         if self.usage_complete and self.usage is not None and self.usage.total_input > 0:
@@ -258,7 +267,7 @@ class FakeAgentModel:
         turn: Turn,
     ) -> AsyncGenerator[str]:
         del tools, max_tokens
-        turn.sent = True
+        turn.mark_sent()
         turn.text = FAKE_ANSWER
         turn.usage = Usage(input=len(json.dumps(messages).encode()), output=10)
         turn.usage_complete = True

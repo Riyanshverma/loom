@@ -380,8 +380,33 @@ class _QueryLLM:
         return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="t", model="t")
 
 
+class _TwoInflections(_QueryLLM):
+    """States one verb in two inflections, one query triple each, and counts the
+    verb-synonym calls."""
+
+    def __init__(self) -> None:
+        super().__init__("founded", ["established"])
+        self.synonym_calls = 0
+
+    async def complete(self, system: str = "", user: str = "", **more: Any) -> LLMResult:
+        if user.startswith("verb:"):
+            self.synonym_calls += 1
+            return await super().complete(system, user, **more)
+        stated = [{"s": "Acme", "v": "founded", "o": "?"}, {"s": "Beta", "v": "founds", "o": "?"}]
+        return LLMResult(
+            text=json.dumps(stated), tokens_in=1, tokens_out=1, provider="t", model="t"
+        )
+
+
 async def _asked(monkeypatch: pytest.MonkeyPatch, llm: _QueryLLM) -> tuple[str, list[str]]:
     """The subject and the relation set graph-mode triple matching asks for, with `llm`
+    as the model."""
+    params = await _match_params(monkeypatch, llm)
+    return params["sub0"], params["rels0"]
+
+
+async def _match_params(monkeypatch: pytest.MonkeyPatch, llm: _QueryLLM) -> dict[str, Any]:
+    """The parameters of the one triple match graph-mode triple matching sends, with `llm`
     as the model."""
     import server.core.ch as ch_mod
     import server.llm.client as llm_client
@@ -402,7 +427,7 @@ async def _asked(monkeypatch: pytest.MonkeyPatch, llm: _QueryLLM) -> tuple[str, 
     )
     await _run_triple_matching(ctx)  # type: ignore[arg-type]
     (match,) = [c for c in ch.calls if "rels0" in c.params]
-    return match.params["sub0"], match.params["rels0"]
+    return dict(match.params)
 
 
 @pytest.mark.asyncio
@@ -433,6 +458,18 @@ async def test_a_graph_query_asks_each_verb_synonym_once_as_triples_store_it(
     verbs = ("co-founded", "co-created", "started")
     rows = await _stored(_extracted(*(("acme", v, "ann") for v in verbs)), [None] * 3)
     assert await _asked(monkeypatch, llm) == ("acme", [row["relation"] for row in rows])
+
+
+@pytest.mark.asyncio
+async def test_a_graph_query_verb_in_two_inflections_is_expanded_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `founded` and `founds` stem to `found`: two calls run at once would each miss the
+    # per-org cache and pay for the same synonym set.
+    llm = _TwoInflections()
+    params = await _match_params(monkeypatch, llm)
+    assert llm.synonym_calls == 1
+    assert params["rels0"] == params["rels1"] and "found" in params["rels0"]
 
 
 @pytest.mark.parametrize(

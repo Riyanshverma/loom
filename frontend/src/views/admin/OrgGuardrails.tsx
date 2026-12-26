@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useId, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
@@ -23,6 +23,11 @@ import { ListState } from "../../components/ui/ListState";
 import { Alert, ListTime, LoadingSkeleton, Panel, SectionHeading } from "../../components/ui";
 import { SkeletonText } from "../../components/Skeleton";
 
+// Loaded when its panel is opened: the page's own chunk carries no part of it.
+const OutboundScreenTermsList = lazy(() =>
+  import("./OutboundScreenTerms").then((m) => ({ default: m.OutboundScreenTermsList })),
+);
+
 // The server's cap on one scope's rules (server/memory/domain/extraction_policy.py).
 const MAX_RULES_CHARS = 4096;
 // The server's cap on a model-call switch's reason (server/identity/api/models_model_calls.py).
@@ -30,8 +35,9 @@ const MAX_REASON_CHARS = 500;
 
 /**
  * The org admin's guardrails: the rules every extraction follows (the org's, and what this
- * namespace adds), and the switch that stops every model call for the org's content.
- * Both ops are ORG_ADMIN, so the page shows these panels to an org admin claim only. The
+ * namespace adds), the switch that stops every model call for the org's content, and the
+ * terms the outbound screen keeps out of answers for a wider audience.
+ * Their ops are ORG_ADMIN, so the page shows these panels to an org admin claim only. The
  * namespace's rules need a picked namespace; the org's panels do not.
  */
 export function OrgGuardrails() {
@@ -43,6 +49,7 @@ export function OrgGuardrails() {
       <ModelCallsPanel key={`calls/${identity.org}`} />
       <ExtractionRules key={`org/${identity.org}`} scope="org" />
       {identity.namespace && <ExtractionRules key={`ns/${identity.org}/${identity.namespace}`} scope="namespace" />}
+      <OutboundScreenTerms key={`screen/${identity.org}`} />
     </div>
   );
 }
@@ -256,6 +263,48 @@ function ModelCallsPanel() {
           )}
         </div>
       )}
+    </Panel>
+  );
+}
+
+function OutboundScreenTerms() {
+  const [open, setOpen] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const region = useId();
+  return (
+    <Panel>
+      <SectionHeading
+        label="Outbound screen terms"
+        level={2}
+        caption="Before an assistant answer reaches more people than the one who asked, the screen redacts these terms and the details below, or withholds the answer. An operator of this deployment turns the screen on."
+      />
+      <Button
+        type="empty"
+        htmlType="button"
+        className="mt-2"
+        iconLeft={open ? "chevron-down" : "chevron-right"}
+        aria-expanded={open}
+        aria-controls={region}
+        onClick={() => {
+          setOpen((v) => !v);
+          setOpened(true);
+        }}
+      >
+        {open ? "Hide the terms" : "Show the terms"}
+      </Button>
+      <div id={region} hidden={!open}>
+        {opened && (
+          <Suspense
+            fallback={
+              <LoadingSkeleton label="Loading outbound screen terms">
+                <SkeletonText lines={3} />
+              </LoadingSkeleton>
+            }
+          >
+            <OutboundScreenTermsList />
+          </Suspense>
+        )}
+      </div>
     </Panel>
   );
 }

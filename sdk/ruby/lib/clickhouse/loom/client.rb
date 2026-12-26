@@ -35,10 +35,10 @@ module ClickHouse
     Memory = Struct.new(:found, :memory_id, :value, :memory_type, :version, :tags, keyword_init: true)
 
     # One ranked memory of a search. On a decision, +origin+ says where it came from
-    # (meeting, chat, document or recorded), +confirmation+ whether a person stands behind
-    # it at its current content (a meeting or chat decision whose "state" is unconfirmed is
-    # a lead to check) and +check_flags+ the words to check against its recording; all nil
-    # on any other row.
+    # (meeting, chat, email, issue, document or recorded), +confirmation+ whether a person
+    # stands behind it at its current content (a decision from a meeting or a chat, email
+    # or issue thread whose "state" is unconfirmed is a lead to check) and +check_flags+
+    # the words to check against its recording; all nil on any other row.
     SearchHit = Struct.new(:memory_key, :memory_type, :content_excerpt, :similarity, :version,
                            :origin, :confirmation, :check_flags, keyword_init: true)
 

@@ -225,7 +225,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, tmp_path, codec: str, chain: str) 
     monkeypatch.setattr(mig, "_install_vector_width", lambda ch: 1024)
     monkeypatch.setattr(mig, "_dimensions_setting_known", lambda ch: False)
     monkeypatch.setattr(mig, "_sync_settings_accepted", lambda ch: frozenset())
-    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, **_: None)
     ch = _SettingsCH(codec_rows(codec, chain))
     files = sorted_migrations(journal.glob("*.sql"))
     assert mig._apply_pending(ch, files, dry=False, lease=None) == 0  # type: ignore[arg-type]
@@ -298,7 +298,7 @@ def test_a_fresh_install_codes_its_vectors_only_at_a_codable_width(
     monkeypatch.setattr(mig, "_dimensions_setting_known", lambda ch: False)
     monkeypatch.setattr(mig, "_sync_settings_accepted", lambda ch: frozenset())
     monkeypatch.setattr(mig, "_run_file", lambda ch, f, **kw: seen.append(kw["coded"]))
-    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, **_: None)
     files = sorted_migrations(tmp_path.glob("*.sql"))
     assert mig._apply_pending(object(), files, dry=False, lease=None) == 0  # type: ignore[arg-type]
     assert seen == [coded]
@@ -402,7 +402,7 @@ def test_an_install_with_plain_vector_tables_creates_new_ones_plain(
     monkeypatch.setattr(
         mig, "_run_file", lambda ch, f, **kw: seen.append((kw["coded"], kw["codec_dim"]))
     )
-    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, **_: None)
     files = sorted_migrations(tmp_path.glob("*.sql"))
     assert mig._apply_pending(object(), files, dry=False, lease=None) == 0  # type: ignore[arg-type]
     assert seen == [(coded, width or 0)]

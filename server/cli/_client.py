@@ -134,7 +134,7 @@ def agent_mode(env: Mapping[str, str] | None = None) -> bool:
 
 
 # What a call that declared no session protection says after an answer of `denied` or
-# `unavailable`.
+# `unavailable`, or a refusal with `SESSION_PROTECTION_REQUIRED`.
 UNDECLARED_HINT = (
     "This call declared no session protection (its output is not a terminal, it runs as a "
     "workload agent, or LOOM_SESSION_PROTECTION holds another value). A host that enforces "
@@ -573,6 +573,26 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+def refusal_detail(raw: bytes) -> dict[str, Any]:
+    """The `detail` object of Loom's error envelope; {} for any other body."""
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def refusal_code(raw: bytes) -> str:
+    """The `code` of Loom's error envelope; '' for any other body."""
+    return str(refusal_detail(raw).get("code") or "")
+
+
+def undeclared_hint(code: str) -> str:
+    """`UNDECLARED_HINT` for a refusal with `code` of a call that declared no session
+    protection and needed it; '' for any other code, and for a call that declared."""
+    return UNDECLARED_HINT if code == "SESSION_PROTECTION_REQUIRED" and not declares() else ""
+
+
 def shed_wait_s(status: int, raw: bytes) -> float | None:
     """The seconds to wait before sending once more a call the server's request pool
     refused before it ran: a 429 `SERVER_BUSY` that names the call's `criticality`, which
@@ -581,13 +601,8 @@ def shed_wait_s(status: int, raw: bytes) -> float | None:
     [1, 30], else 2; None for any other answer."""
     if status != 429:
         return None
-    try:
-        detail = json.loads(raw or b"{}").get("detail")
-    except (ValueError, AttributeError):
-        return None
-    if not isinstance(detail, dict) or detail.get("code") != "SERVER_BUSY":
-        return None
-    if not isinstance(detail.get("criticality"), str):
+    detail = refusal_detail(raw)
+    if detail.get("code") != "SERVER_BUSY" or not isinstance(detail.get("criticality"), str):
         return None
     s = detail.get("retry_after_s")
     if isinstance(s, bool) or not isinstance(s, int | float) or s <= 0:
@@ -1115,7 +1130,11 @@ def count_notes(answer: object) -> None:
 # never read as a successful op.
 
 
-def _headers(token: str) -> dict[str, str]:
+def json_headers(token: str) -> dict[str, str]:
+    """The headers of a client command's JSON request: the token's, and the session
+    protection when the call declares it. A command with an HTTP client of its own that may
+    declare starts from these; the ones that send no declaration are listed in
+    docs/architecture/document-sources.md."""
     h = {"Content-Type": "application/json"}
     if token:
         h["Authorization"] = f"Bearer {token}"
@@ -1252,21 +1271,21 @@ def _ask(
 
 def get_json(url: str, token: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
     """GET `url`. An error status still carries its JSON body."""
-    return _ask(url, _headers(token), None, timeout)
+    return _ask(url, json_headers(token), None, timeout)
 
 
 def post_json(
     url: str, body: dict[str, Any], token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `body` as JSON to `url`."""
-    return _ask(url, _headers(token), json.dumps(body).encode("utf-8"), timeout)
+    return _ask(url, json_headers(token), json.dumps(body).encode("utf-8"), timeout)
 
 
 def post_bytes(
     url: str, data: bytes, token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `data` as the raw body (`knowledge.upload`, which takes a file's bytes)."""
-    headers = {**_headers(token), "Content-Type": "application/octet-stream"}
+    headers = {**json_headers(token), "Content-Type": "application/octet-stream"}
     return _ask(url, headers, data, timeout)
 
 

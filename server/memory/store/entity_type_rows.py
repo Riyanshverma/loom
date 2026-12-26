@@ -307,10 +307,10 @@ def type_set_sql(
 
 
 def scope_where(search_input: Any) -> Scope:
-    """(clauses, params) bounding type rows to what a private memory search of
-    `search_input` reads, by the rules of `ask.identity.memory_identity_where`: its agent
-    (none for `*` or `-`, which read across agents), user, session and session set. No
-    run: type rows carry no `run_id`, so a run's search checks the types its session's
+    """(clauses, params) bounding type rows to what `search_input`'s search of the
+    namespace's own rows reads, by the rules of `ask.identity.memory_identity_where`: its
+    agent (none for `*` or `-`, which read across agents), user, session and session set.
+    No run: type rows carry no `run_id`, so a run's search checks the types its session's
     rows give, and its legs still read the run's rows alone."""
     clauses: list[str] = []
     params: dict[str, Any] = {}

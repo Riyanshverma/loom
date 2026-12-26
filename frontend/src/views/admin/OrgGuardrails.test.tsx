@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api/guardrails";
+import * as terms from "../../api/screenTerms";
 import type { ExtractionPolicy, OrgModelCalls } from "../../api/guardrails";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
@@ -21,6 +22,7 @@ vi.mock("../../api/guardrails", async (importOriginal) => {
     setOrgModelCalls: vi.fn(),
   };
 });
+vi.mock("../../api/screenTerms", () => ({ screenTermsList: vi.fn(), screenTermsSet: vi.fn() }));
 
 const policy = (text: string): ExtractionPolicy => ({
   policy: text,
@@ -101,6 +103,29 @@ describe("OrgGuardrails", () => {
     // The late answer names where it landed.
     expect(toast).toHaveBeenCalledWith("Rules saved for team", "ok");
     expect(screen.getByLabelText("Rules for other")).toHaveValue("Other team's rule.");
+  });
+
+  it("reads the outbound screen terms only when their panel is opened", async () => {
+    vi.mocked(terms.screenTermsList).mockResolvedValue({
+      terms: [{ term_id: "a".repeat(24), term: "Project Falcon", action: "block", author: "alice", created_at: "" }],
+      detectors: {},
+      count: 1,
+      revision: "0123456789ab",
+      next_after: "",
+    });
+    render(<OrgGuardrails />);
+    await screen.findAllByLabelText(/^Rules for/);
+    expect(terms.screenTermsList).not.toHaveBeenCalled();
+    const toggle = screen.getByRole("button", { name: "Show the terms" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAccessibleName("Hide the terms");
+    expect(await screen.findByText("Project Falcon")).toBeInTheDocument();
+    expect(terms.screenTermsList).toHaveBeenCalledTimes(1);
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAccessibleName("Show the terms");
   });
 
   it("switches the org's model calls off only after a confirmation", async () => {

@@ -28,6 +28,15 @@ Every edit is recorded against the text as received (`Edits`), so a hidden span 
 turn map of that text maps onto the stored one. Pure and deterministic: the same text,
 policy, allow patterns and decisions give the same bytes, and no step reads anything but
 the detector, so screening makes no outbound call.
+
+The outbound screen (`screen_outbound`) is the other direction: what an answer bound for
+an audience wider than its asker may carry. The email, phone and card detectors and an
+org's admin terms (literal, case-insensitive, word-bounded) each find spans whose action
+is `redact` or `block`; overlapping spans join, `block` wins, and a blocked text has no
+redacted form at all, so nothing of it leaves. An address a destination links by is read
+by the terms and the email detector alone (`ADDRESS_DETECTORS`), and a number an answer
+shows, such as a chart's value or a citation's page, by the terms and the card detector
+alone (`NUMBER_DETECTORS`).
 """
 
 from __future__ import annotations
@@ -35,8 +44,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+import time
+import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any, Final, Literal, NamedTuple
@@ -706,22 +717,267 @@ def _hidden_elements(text: str) -> list[tuple[int, int, str, str]]:
     return out
 
 
+# ---- The outbound screen ----
+
+Action = Literal["redact", "block"]
+ACTIONS: Final[tuple[Action, ...]] = ("redact", "block")
+DetectorKind = Literal["email", "phone", "card"]
+DETECTOR_KINDS: Final[tuple[DetectorKind, ...]] = ("email", "phone", "card")
+# The detectors that read an address a destination links by (a key, a link, a
+# namespace): the phone and card detectors match a long run of digits, which in an
+# address is most often an id.
+ADDRESS_DETECTORS: Final[tuple[DetectorKind, ...]] = ("email",)
+# The detectors that read a number an answer shows (a chart's value, a citation's page or
+# offset): the phone detector matches any run of 10 to 13 digits, which a byte count, a row
+# count or a timestamp often is.
+NUMBER_DETECTORS: Final[tuple[DetectorKind, ...]] = ("card",)
+_DETECTOR_SPANS: Final[Mapping[DetectorKind, Callable[[str], Iterable[tuple[int, int]]]]] = {
+    "email": sensitivity.email_spans,
+    "phone": sensitivity.phone_spans,
+    "card": sensitivity.card_spans,
+}
+SpanKind = Literal["email", "phone", "card", "term", "classifier"]
+Verdict = Literal["pass", "redact", "block"]
+OUTBOUND_MASK: Final = "[removed: {kind}]"
+# not a setting: the wire's bound on a term (`models_content_screen`); the matcher reads no
+# farther, so a lower value would leave longer stored terms unmatched
+TERM_MAX_CHARS: Final = 256
+# The migration that creates the terms table: no term is written, and no canary probe of
+# the screen sent, before every live process runs it (`machines.fleet_at`).
+SCREEN_TERMS_MIGRATION: Final = 455
+# A detector's action is stored as a term row with this id and no term.
+DETECTOR_ID_PREFIX: Final = "detector:"
+_DETECTOR_IDS: Final[Mapping[str, DetectorKind]] = {
+    DETECTOR_ID_PREFIX + k: k for k in DETECTOR_KINDS
+}
+_WORD = re.compile(r"\w+")
+_WORD_CHAR = re.compile(r"\w")
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenTerm:
+    term_id: str
+    term: str
+    action: Action
+
+
+@dataclass(frozen=True)
+class TermList:
+    """An org's terms and detector actions (`build_terms`). `detectors` holds every kind,
+    `redact` unless a row set another action. `revision` names the list a screen ran
+    under: the first 12 hex characters of SHA-256 over its sorted `<id>:<action>` lines,
+    a detector's included, so an equal list has an equal revision whatever order its rows
+    came in. `index` maps a term's first word, case-folded, to the case-folded text of
+    the terms that start with it, sorted, and `folded` maps that text to its term: a
+    word of a text that starts terms is read on, one word at a time, only while some of
+    them start with what was read, however many terms share the word, whatever their
+    lengths."""
+
+    terms: tuple[ScreenTerm, ...]
+    detectors: Mapping[DetectorKind, Action]
+    revision: str
+    index: Mapping[str, tuple[str, ...]]
+    folded: Mapping[str, ScreenTerm]
+
+
+@dataclass(frozen=True, slots=True)
+class OutboundVerdict:
+    """What the outbound screen found in one text: `block` when any span blocks, `redact`
+    when spans were found and none blocks, else `pass`; the (start, end, kind) of each
+    span once overlapping ones joined; and the text with each span masked
+    (`OUTBOUND_MASK`), '' under `block` and the text itself under `pass`."""
+
+    verdict: Verdict
+    spans: tuple[tuple[int, int, SpanKind], ...]
+    redacted: str
+
+
+def term_problem(term: str) -> str:
+    """'' for a term the screen takes once stripped, else why it is refused, which never
+    quotes the term: empty, over `TERM_MAX_CHARS`, holding a control character (a tab
+    included, which the term file's form reserves), or starting or ending with a
+    character that is no part of a word, since a term matches whole words only."""
+    term = term.strip()
+    if not term:
+        return "the term is empty"
+    if len(term) > TERM_MAX_CHARS:
+        return f"the term is longer than {TERM_MAX_CHARS} characters"
+    if any(unicodedata.category(c) == "Cc" for c in term):
+        return "the term holds a control character"
+    if not (_WORD_CHAR.match(term) and _WORD_CHAR.match(term[-1])):
+        return "the term must start and end with a letter, a digit or an underscore"
+    return ""
+
+
+def term_id(term: str) -> str:
+    """The id of `term`: the first 24 hex characters of SHA-256 over it stripped and
+    case-folded, so two spellings that match the same text are one term."""
+    return hashlib.sha256(term.strip().casefold().encode()).hexdigest()[:24]
+
+
+def build_terms(rows: Sequence[Mapping[str, Any]]) -> TermList:
+    """The term list of an org's live rows (`term_id`, `term`, `action`): a row whose id
+    is `detector:<kind>` sets that detector's action. An action this build does not know
+    reads as `block`, so a list a newer build wrote never screens less."""
+    detectors: dict[DetectorKind, Action] = dict.fromkeys(DETECTOR_KINDS, "redact")
+    terms: list[ScreenTerm] = []
+    for row in rows:
+        tid, raw = str(row["term_id"]), str(row["action"])
+        action: Action = "redact" if raw == "redact" else "block"
+        if tid.startswith(DETECTOR_ID_PREFIX):
+            if (kind := _DETECTOR_IDS.get(tid)) is not None:
+                detectors[kind] = action
+        elif term := str(row["term"]):
+            terms.append(ScreenTerm(tid, term, action))
+    folded = {t.term.casefold(): t for t in terms}
+    by_first: dict[str, list[str]] = {}
+    for fold, t in folded.items():
+        if first := _WORD.match(t.term):
+            by_first.setdefault(first.group().casefold(), []).append(fold)
+    index = {first: tuple(sorted(folds)) for first, folds in by_first.items()}
+    revision = term_revision(((t.term_id, t.action) for t in terms), detectors)
+    return TermList(tuple(terms), detectors, revision, index, folded)
+
+
+def term_revision(
+    terms: Iterable[tuple[str, Action]], detectors: Mapping[DetectorKind, Action]
+) -> str:
+    """The revision of a list of `terms`, each (term id, action), under `detectors`
+    (`TermList.revision`), without indexing it."""
+    lines = sorted(
+        [f"{tid}:{action}" for tid, action in terms]
+        + [f"{DETECTOR_ID_PREFIX}{k}:{a}" for k, a in detectors.items()]
+    )
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12]
+
+
+NO_TERMS: Final = build_terms(())
+
+
+def screen_outbound(
+    text: str,
+    terms: TermList,
+    *,
+    detectors: Collection[DetectorKind] = DETECTOR_KINDS,
+    deadline: float | None = None,
+) -> OutboundVerdict:
+    """What `text` may not carry to an audience wider than its asker: the spans of
+    `detectors` (`ADDRESS_DETECTORS` for an address, `NUMBER_DETECTORS` for a number),
+    then at each word one span over the longest of `terms` that starts there, which
+    blocks when any term matched there blocks. A term matches literally after case
+    folding and ends at a word boundary, so `secret` does not match `secretary`. A word
+    that starts no term costs one lookup, and one that does at most the words of the
+    longest term that starts with it (`TermList.index`). A term whose folding changes its
+    length (`ß`) matches only text of the same length. Raises `TimeoutError` once
+    `time.monotonic()` passes `deadline` (None: never), checked at each word that starts
+    a term, so a screen past its timeout stops instead of running on in its thread."""
+    spans: list[tuple[int, int, SpanKind, Action]] = [
+        (s, e, kind, terms.detectors[kind])
+        for kind in detectors
+        for s, e in _DETECTOR_SPANS[kind](text)
+    ]
+    if index := terms.index:
+        for m in _WORD.finditer(text):
+            if (folds := index.get(m.group().casefold())) is None:
+                continue
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("the outbound screen passed its deadline")
+            if (span := _term_span(text, m.start(), folds, terms.folded)) is not None:
+                spans.append(span)
+    merged = _merged(spans)
+    if not merged:
+        return OutboundVerdict("pass", (), text)
+    found = tuple((s, e, k) for s, e, k, _ in merged)
+    if any(a == "block" for *_, a in merged):
+        return OutboundVerdict("block", found, "")
+    parts, prev = [], 0
+    for s, e, kind, _ in merged:
+        parts += [text[prev:s], OUTBOUND_MASK.format(kind=kind)]
+        prev = e
+    parts.append(text[prev:])
+    return OutboundVerdict("redact", found, "".join(parts))
+
+
+def _term_span(
+    text: str, start: int, folds: Sequence[str], folded: Mapping[str, ScreenTerm]
+) -> tuple[int, int, SpanKind, Action] | None:
+    """The span of the longest term of `folds` (case-folded, sorted) that starts at `start`
+    in `text` and ends at a word end, blocking when any term matched there blocks, or
+    None. It reads one word more at a time and stops at the first word end where no term
+    starts with the text read: the first term not below that text (`folds[lo]`) does not."""
+    longest, lo = 0, 0
+    action: Action = "redact"
+    for word in _WORD.finditer(text, start):
+        end = word.end()
+        if end - start > TERM_MAX_CHARS:
+            break
+        read = text[start:end].casefold()
+        lo = bisect_left(folds, read, lo)
+        if lo == len(folds) or not folds[lo].startswith(read):
+            break
+        if folds[lo] == read and len((t := folded[read]).term) == end - start:
+            longest = end
+            action = "block" if t.action == "block" else action
+    return (start, longest, "term", action) if longest else None
+
+
+def classifier_block(text: str) -> OutboundVerdict:
+    """The verdict on `text` of a classifier that blocked its answer: one span over the
+    whole text, and nothing to send."""
+    return OutboundVerdict("block", ((0, len(text), "classifier"),), "")
+
+
+def _merged(
+    spans: list[tuple[int, int, SpanKind, Action]],
+) -> list[tuple[int, int, SpanKind, Action]]:
+    """`spans` in text order with overlapping ones joined: a joined span blocks when any
+    of its parts does, and takes the kind of its first part with that action."""
+    out: list[tuple[int, int, SpanKind, Action]] = []
+    for s, e, kind, action in sorted(spans, key=lambda x: (x[0], -x[1])):
+        if out and s < out[-1][1]:
+            ps, pe, pkind, paction = out[-1]
+            if action == "block" and paction != "block":
+                pkind, paction = kind, action
+            out[-1] = (ps, max(pe, e), pkind, paction)
+        else:
+            out.append((s, e, kind, action))
+    return out
+
+
 __all__ = [
+    "ACTIONS",
+    "ADDRESS_DETECTORS",
     "ALLOW_PATTERNS_MAX",
     "ALLOW_PATTERN_CHARS_MAX",
     "DETECTOR_ERROR",
+    "DETECTOR_ID_PREFIX",
+    "DETECTOR_KINDS",
     "HELD_TEMPLATE",
     "HELD_UNEMBEDDED",
     "MASK_TEMPLATE",
+    "NO_TERMS",
+    "NUMBER_DETECTORS",
+    "OUTBOUND_MASK",
     "POLICIES",
     "REF_CHARS",
+    "SCREEN_TERMS_MIGRATION",
+    "TERM_MAX_CHARS",
+    "Action",
     "Decisions",
     "Detected",
+    "DetectorKind",
     "Edit",
     "Edits",
+    "OutboundVerdict",
     "Policy",
     "ScreenResult",
+    "ScreenTerm",
     "SecretSpan",
+    "SpanKind",
+    "TermList",
+    "Verdict",
+    "build_terms",
+    "classifier_block",
     "detect",
     "document_key",
     "held_on_error",
@@ -733,6 +989,10 @@ __all__ = [
     "ref",
     "scan",
     "screened",
+    "screen_outbound",
     "span_key",
     "strip_link_signature",
+    "term_id",
+    "term_problem",
+    "term_revision",
 ]

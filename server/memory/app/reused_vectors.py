@@ -1,19 +1,35 @@
-"""An embedder that remembers each text's vector, for a write that starts over under
-the Postgres authority (`memory.set`, `memory.bulk_set`): no text is embedded twice."""
+"""An embedder that remembers each text's vector, for a write that starts over
+(`memory.set`, `memory.bulk_set`): no text is embedded twice."""
 
 from __future__ import annotations
+
+from collections.abc import Callable
+from functools import cached_property
 
 from server.embedding.documents import document_vectors
 from server.embedding.embedder import Embedder
 
 
 class ReusedVectors:
-    def __init__(self, embedder: Embedder) -> None:
-        self._embedder = embedder
+    """`build` runs at the first use: a write that embeds nothing needs no embedder, and one
+    that cannot be built must not answer before the write's own refusals."""
+
+    def __init__(self, build: Callable[[], Embedder]) -> None:
+        self._build = build
         self._queries: dict[str, list[float]] = {}
         self._documents: dict[str, list[float]] = {}
-        self.model_name = embedder.model_name
-        self.dim = embedder.dim
+
+    @cached_property
+    def _embedder(self) -> Embedder:
+        return self._build()
+
+    @property
+    def model_name(self) -> str:
+        return self._embedder.model_name
+
+    @property
+    def dim(self) -> int:
+        return self._embedder.dim
 
     @property
     def max_input_tokens(self) -> int | None:

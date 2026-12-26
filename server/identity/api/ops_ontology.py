@@ -1,8 +1,9 @@
 """Team vocabulary operations beside the registry's register and list
 (`ops_namespace.py`): the confirmation of a possibly stale entry, the try of what a prompt
 or a file read delivers to agents, the follow, hide, show and memory-facts use of a seed
-term, the verbs facts store outside the vocabulary, and the export of the vocabulary as a
-loom-ontology/1 document."""
+term, the verbs facts store outside the vocabulary, the export of the vocabulary as a
+loom-ontology/1 document, the plan and apply of one or of a starter vocabulary, and the
+list of the starter vocabularies."""
 
 from __future__ import annotations
 
@@ -11,8 +12,14 @@ from server.identity.api.models_ontology_confirm import (
     NamespaceConfirmOntologyOutput,
 )
 from server.identity.api.models_ontology_files import (
+    NamespaceApplyOntologyInput,
+    NamespaceApplyOntologyOutput,
     NamespaceExportOntologyInput,
     NamespaceExportOntologyOutput,
+    NamespaceListOntologyStartersInput,
+    NamespaceListOntologyStartersOutput,
+    NamespacePlanOntologyInput,
+    NamespacePlanOntologyOutput,
 )
 from server.identity.api.models_ontology_inherited import (
     NamespaceOntologyVerbsInput,
@@ -29,11 +36,19 @@ from server.identity.app.namespace_ontology_confirm import (
     handle_namespace_confirm_ontology,
 )
 from server.identity.app.namespace_ontology_try import handle_namespace_try_ontology
-from server.identity.app.ontology_files import handle_namespace_export_ontology
+from server.identity.app.ontology_files import (
+    handle_namespace_export_ontology,
+    handle_namespace_list_ontology_starters,
+)
 from server.identity.app.ontology_inherited import (
     handle_namespace_ontology_verbs,
     handle_namespace_set_inherited_ontology,
     set_inherited_audit_subject,
+)
+from server.identity.app.ontology_plan_apply import (
+    apply_audit_subject,
+    handle_namespace_apply_ontology,
+    handle_namespace_plan_ontology,
 )
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import OFFSET, ReplyShape
@@ -101,10 +116,57 @@ namespace_export_ontology = Operation(
     reply_shape=ReplyShape(kind="ranges", paths=("document",), resume=OFFSET),
 )
 
+namespace_plan_ontology = Operation(
+    name="namespace.plan_ontology",
+    maturity="experimental",
+    input_model=NamespacePlanOntologyInput,
+    output_model=NamespacePlanOntologyOutput,
+    handler=handle_namespace_plan_ontology,
+    idempotent=True,
+    # a plan writes nothing, so a viewer token previews a file
+    required_role=Role.VIEWER,
+    audit=False,
+    # An apply sent the plan's `expect` writes what the plan previewed: a cut plan would
+    # hide rows the apply then writes unseen, so one past the reply budget is refused,
+    # never cut.
+    reply_shape=ReplyShape(kind="whole", narrow=("only",)),
+)
+
+namespace_apply_ontology = Operation(
+    name="namespace.apply_ontology",
+    maturity="experimental",
+    input_model=NamespaceApplyOntologyInput,
+    output_model=NamespaceApplyOntologyOutput,
+    handler=handle_namespace_apply_ontology,
+    # an unchanged document writes no term row
+    idempotent=True,
+    required_role=Role.ADMIN,
+    # one row per written term from the handler, and this summary row
+    audit=True,
+    audit_subject=apply_audit_subject,
+)
+
+namespace_list_ontology_starters = Operation(
+    name="namespace.list_ontology_starters",
+    maturity="experimental",
+    input_model=NamespaceListOntologyStartersInput,
+    output_model=NamespaceListOntologyStartersOutput,
+    handler=handle_namespace_list_ontology_starters,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+    # Loom's own documents, the same for every caller: no namespace to check
+    skip_namespace_authz=True,
+    deployment_scoped=True,
+)
+
 OPERATIONS: list[Operation] = [
     namespace_confirm_ontology,
     namespace_try_ontology,
     namespace_set_inherited_ontology,
     namespace_ontology_verbs,
     namespace_export_ontology,
+    namespace_plan_ontology,
+    namespace_apply_ontology,
+    namespace_list_ontology_starters,
 ]

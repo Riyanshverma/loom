@@ -31,6 +31,7 @@ import { fmtInt } from "../lib/format";
 import { isRecord } from "../lib/guards";
 import { useMounted } from "../lib/hooks";
 import { NotAppliedError } from "../lib/notApplied";
+import { entriesMax } from "../lib/ontologyRefusals";
 import { isOpAbsent } from "../lib/opAbsent";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -44,6 +45,7 @@ import { CodeRefField, type RefRepo, refRepos } from "../views/structure/CodeRef
 import { LinePreview, type PreviewAsk, useLinePreview, whyWords } from "../views/structure/LinePreview";
 import { MovedNotice } from "../views/structure/MovedNotice";
 import { NOTE_MAX, NoteCount } from "../views/structure/NoteCount";
+import { liveChildren } from "../views/structure/SubtypesDialog";
 import { subtreeOf, treeOrder } from "../views/structure/treeOrder";
 
 const t = docsText;
@@ -62,6 +64,12 @@ export function statusWord(e: Pick<OntologyEntry, "status" | "rejected" | "hidde
 
 /** A term's key in the page: `<kind>/<name>`. */
 export const termKey = (e: Pick<OntologyEntry, "kind" | "name">) => `${e.kind}/${e.name}`;
+
+/** The live subtypes a `type_has_children` refusal names; none for any other failure. */
+const refusedChildren = (e: unknown): string[] =>
+  e instanceof ApiError && e.detail.reason === "type_has_children" && Array.isArray(e.detail.children)
+    ? (e.detail.children as string[])
+    : [];
 
 /** The register's limits (server/identity/domain/vocabulary.py, models_namespace_catalog.py). */
 const DESCRIPTION_MAX = 4000;
@@ -356,6 +364,7 @@ export function TermDialog({
   onClose,
   onSaved,
   onOpenOther,
+  onSubtypes,
   onCloseAutoFocus,
 }: {
   scope: { org: string; namespace: string };
@@ -374,6 +383,10 @@ export function TermDialog({
   /** Opens the term a new name already belongs to, or this term as read again after a
    *  change, in place of this dialog. */
   onOpenOther: (other: OntologyEntry) => void;
+  /** Retired on an entity type with live subtypes, by the list or by the server's refusal:
+   *  the page asks what becomes of them (`SubtypesDialog`) in place of this dialog, which
+   *  saves nothing. */
+  onSubtypes: (entry: OntologyEntry, children: string[]) => void;
   onCloseAutoFocus?: (e: Event) => void;
 }) {
   const id = useId();
@@ -591,10 +604,13 @@ export function TermDialog({
     const otherKind = KINDS.find((k) => k === d.other_kind);
     if (d.reason === "description_too_long")
       return { description: t("ui.structure.description_long", { n: str(d.count) }) };
-    // The server's words name the chain or the subtypes the parent type checks read.
+    // The server's words name the chain, or the subtypes a move to pending leaves above
+    // accepted ones (a retire asks what becomes of them instead).
     if (d.field === "parent_type") return { parent: refusalLine(e) };
     if (d.reason === "type_has_children") return { status: refusalLine(e) };
     if (d.reason === "code_refs_max") return { refs: refsMax(Number(d.hidden) || 0) };
+    const full = entriesMax(e, scope.namespace);
+    if (full) return { line: full };
     if (d.reason === "relation_fields_on_kind" && kind === "entity_type" && sent.aliases)
       return { aliases: t("ui.structure.aliases_older_server") };
     if ((d.reason === "alias_taken" || d.reason === "name_taken") && other && otherKind) {
@@ -702,6 +718,14 @@ export function TermDialog({
         if (mounted.current) setMoved((m) => m && { ...m, now });
       });
   };
+  // A retire of a type, which the page asks about when live types name it as their parent.
+  const retiring =
+    !creating && kind === "entity_type" && form.status === "tombstoned" && loaded.status !== "tombstoned";
+  const askSubtypes = (children: string[]) => {
+    if (!entry) return;
+    onSubtypes(entry, children);
+    onClose();
+  };
   const save = async (sent: TermChanges) => {
     setBusy(true);
     setRefused({});
@@ -732,6 +756,9 @@ export function TermDialog({
         if (creating) setOwnKey(termKey(term));
         onSaved();
         setRefused({ line: e.message });
+      } else if (retiring && refusedChildren(e).length > 0) {
+        // a list read before a subtype was added
+        askSubtypes(refusedChildren(e));
       } else refuse(refusalOf(e, sent, refKeys));
     } finally {
       if (mounted.current) setBusy(false);
@@ -739,6 +766,8 @@ export function TermDialog({
   };
   const submit = () => {
     if (busy || blocked || descriptionLong || missing >= 0) return;
+    const children = retiring ? liveChildren(entries, loaded.name) : [];
+    if (children.length > 0) return askSubtypes(children);
     const sent = changes();
     const blank = refs.find((r) => !r.text.trim());
     if (blank) return refuse({ ref: { [blank.key]: t("ui.structure.ref.empty") } });

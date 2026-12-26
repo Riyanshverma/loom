@@ -2,8 +2,9 @@
 a schema change since the merge base names each op it changes in the changelog entry, and
 a contract rise takes the Backward Incompatible Change category, says `contract N` and has
 its deprecation rows in the newest final release, which the gate reads at the tag and fails
-closed without. The rise of the stable ops that label what they store passes on the rows
-the release before carries, and fails without them."""
+closed without. With `--check-base-requests`, this build takes each base request of an op
+still at its contract. The rise of the stable ops that label what they store passes on the
+rows the release before carries, and fails without them."""
 
 from __future__ import annotations
 
@@ -15,17 +16,21 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from scripts.gates.stable_contract_changelog import (
     SNAPSHOT,
+    VECTORS,
     _Checkout,
+    base_request_errors,
     main,
     newest_final,
     read_rows,
 )
 from scripts.release.prepare import UNRELEASED
 from server.core.paths import REPO_ROOT
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.operations import registry
 from server.operations.deprecations import Deprecation
 from server.operations.stable_contracts import DEPRECATIONS_FILE, flatten
 
@@ -388,6 +393,122 @@ def test_rows_are_read_without_importing_them() -> None:
     # So does one with more arguments than a row holds, which is refused, not cut short.
     with pytest.raises(ValueError, match=r"'Read `total` instead.', 'extra'\) is not a"):
         read_rows(_rows(NOTE_ROW.replace("),", ', "extra"),')))
+
+
+def _vectors(*requests: tuple[str, str, dict[str, Any]], contract: int = 1) -> str:
+    """Vectors as the generator writes them: the client's identity, and each op the
+    identity keys its input takes (here `org` and `namespace`)."""
+    ops: dict[str, list[dict[str, Any]]] = {}
+    for op, field, body in requests:
+        ops.setdefault(op, []).append({"field": field, "body": body})
+    scope = {"org": "acme", "namespace": "team"}
+    vectors = [
+        {"op": op, "contract": contract, "identity": scope, "requests": rs}
+        for op, rs in ops.items()
+    ]
+    return json.dumps({"identity": {**scope, "agent": "vectors"}, "ops": vectors})
+
+
+def _pinned(contracts: dict[str, int]) -> str:
+    """A snapshot that pins each op at its contract."""
+    ops = {op: {"contract": c, "maturity": "stable"} for op, c in contracts.items()}
+    return json.dumps({"version": 1, "ops": ops, "routes": {}})
+
+
+def _base_requests(
+    capsys: pytest.CaptureFixture[str], vectors: str | None, snapshot: str
+) -> tuple[int, list[str]]:
+    git = _Git(_files(snapshot, snapshot))
+    if vectors is not None:
+        git.files[("base", VECTORS)] = vectors
+    code = main(["--base", "base", "--head", "head", "--check-base-requests"], "", git)
+    out = capsys.readouterr()
+    return code, (out.err or out.out).splitlines()
+
+
+def test_the_base_requests_this_build_takes_pass(capsys: pytest.CaptureFixture[str]) -> None:
+    committed = (REPO_ROOT / VECTORS).read_text(encoding="utf-8")
+    snapshot = (REPO_ROOT / SNAPSHOT).read_text(encoding="utf-8")
+    # Every op of the vectors is pinned at its contract, so every request is checked.
+    pinned = {op: entry["contract"] for op, entry in json.loads(snapshot)["ops"].items()}
+    assert all(pinned.get(v["op"]) == v["contract"] for v in json.loads(committed)["ops"])
+    assert _base_requests(capsys, committed, snapshot) == (0, ["no stable contract change"])
+    # A base from before the vectors existed has no request to check.
+    assert _base_requests(capsys, None, snapshot) == (0, ["no stable contract change"])
+
+
+def test_a_base_request_this_build_refuses_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    code, lines = _base_requests(
+        capsys,
+        _vectors(
+            ("search.query", "top_k", {"query": "x", "top_k": "many"}),
+            ("search.query", "query", {"query": "x"}),
+            ("x.read", "q", {"q": "a"}),
+        ),
+        _pinned({"search.query": 1, "x.read": 1}),
+    )
+    assert code == 1
+    assert len(lines) == 2
+    assert lines[0].startswith(
+        "base request of search.query (field top_k) is refused by this build: top_k: "
+    )
+    assert (
+        lines[1] == "base request of x.read (field q) is refused by this build: it serves no x.read"
+    )
+    # Without the flag the gate reads no vectors.
+    git = _Git(_files(_snap(), _snap()))
+    git.files[("base", VECTORS)] = _vectors(("x.read", "q", {"q": "a"}))
+    assert main(["--base", "base", "--head", "head"], "", git) == 0
+
+
+def test_the_base_requests_are_read_at_the_merge_base(capsys: pytest.CaptureFixture[str]) -> None:
+    """A request the base branch added since the fork is not the pull request's to take."""
+    snapshot = _pinned({"x.read": 1})
+    files = {("fork", SNAPSHOT): snapshot, ("head", SNAPSHOT): snapshot}
+    git = _Git({**files, ("head", DEPRECATIONS_FILE): _rows()}, fork="fork")
+    git.files[("base", VECTORS)] = _vectors(("x.read", "q", {"q": "a"}))
+    argv = ["--base", "base", "--head", "head", "--check-base-requests"]
+    assert main(argv, "", git) == 0
+    git.files[("fork", VECTORS)] = git.files[("base", VECTORS)]
+    assert main(argv, "", git) == 1
+    assert "it serves no x.read" in capsys.readouterr().err
+
+
+def test_a_raised_contract_may_refuse_a_base_request() -> None:
+    """A base request without a field the head requires, as when a contract rise makes
+    `query` required, is refused only while the op keeps the base's contract; an op that
+    left the stable set is not held to its base requests either."""
+    vectors = _vectors(
+        ("search.query", "snippet_chars", {"snippet_chars": 80}),
+        ("x.read", "q", {"q": "a"}),
+    )
+
+    def errors(contracts: dict[str, int]) -> list[str]:
+        git = _Git({("base", VECTORS): vectors, ("head", SNAPSHOT): _pinned(contracts)})
+        return base_request_errors("base", "head", git)
+
+    assert errors({"search.query": 2}) == []
+    assert errors({"search.query": 1}) == [
+        "base request of search.query (field snippet_chars) is refused by this build: "
+        "query: Field required"
+    ]
+
+
+def test_a_base_request_goes_beside_its_op_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request is validated beside the identity keys its op's input takes, as the
+    generator validated it: an input that refuses unknown keys and takes no `agent` takes
+    its requests, which the client's identity, `agent` among it, would refuse."""
+
+    class Closed(KnowledgeGetInput):
+        model_config = ConfigDict(extra="forbid")
+
+    op = dataclasses.replace(registry.OPERATIONS_BY_NAME["knowledge.get"], input_model=Closed)
+    monkeypatch.setattr(registry, "ALL_OPERATIONS", (op,))
+    vectors = _vectors(("knowledge.get", "source_uri", {"source_uri": "https://example.com/a"}))
+    git = _Git({("base", VECTORS): vectors, ("head", SNAPSHOT): _pinned({"knowledge.get": 1})})
+    assert base_request_errors("base", "head", git) == []
+    with pytest.raises(ValueError, match="agent"):
+        Closed.model_validate({**json.loads(vectors)["identity"], "source_uri": "a"})
 
 
 def _literal(row: Deprecation) -> str:

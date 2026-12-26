@@ -55,4 +55,5 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         namespaces_read=list(read.namespaces),
         namespaces_unread_count=read.unread_count,
         live=answer.live,
+        screen_withheld=answer.screen_withheld,
     )

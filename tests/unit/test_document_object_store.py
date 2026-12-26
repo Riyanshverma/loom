@@ -1902,11 +1902,15 @@ def test_an_evidence_census_keeps_the_table_counts_when_postgres_or_the_bucket_i
     async def none_named(*args: Any, **kw: Any) -> memory_names.Named:
         return memory_names.Named()
 
+    async def nothing(*args: Any, **kw: Any) -> dict[str, int]:
+        return {}
+
     pg_error = ConnectionError("the authority is unreachable")
     monkeypatch.setattr(memory_names, "named_memories", none_named)
     monkeypatch.setattr(erasure_census, "table_residue", tables)
     monkeypatch.setattr(erasure_census, "pg_residue", pg_down)
     monkeypatch.setattr(erasure_census, "object_residue", bucket_down)
+    monkeypatch.setattr(erasure_census, "_proven_residue", nothing)
     assert asyncio.run(erasure_census.evidence_census("o", "namespace", "a")) == (
         {"loom.chunks": 2},
         {"postgres": pg_error, "bucket": down},

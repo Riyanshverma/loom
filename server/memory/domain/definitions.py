@@ -24,9 +24,13 @@ CURATOR_DRAFT_KIND = "curator_draft"
 # draft from everyone but the namespace's administrators
 # (tests/unit/test_curator_draft_candidate.py ties it to the file).
 CURATOR_DRAFT_MIGRATION = 139
+# A named live operation proposed from the proven queries of one statement shape: a
+# review candidate only namespace administrators list or review, approved into a live
+# source's spec rather than written as a definition.
+LIVE_OPERATION_DRAFT_KIND = "live_operation"
 # The review candidates only a namespace administrator reads; every visibility filter,
 # the erasure fence and the redaction scrub take this tuple.
-PRIVATE_CANDIDATE_KINDS = (*DEFINITION_DRAFT_KINDS, CURATOR_DRAFT_KIND)
+PRIVATE_CANDIDATE_KINDS = (*DEFINITION_DRAFT_KINDS, CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND)
 
 
 def writer_fence(org: str, namespace: str | None = None) -> str:

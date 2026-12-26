@@ -656,7 +656,7 @@ def test_the_owed_purges_are_refused_before_one_is_settled_with_nothing_purged_w
     src, uri, version = _owed_at_2(w, chat, stored)
     read = _head_read(monkeypatch, uri, (ORG, NS))
     _, ctx = _pass()
-    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadMoved")]
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadUnpublished")]
     assert w.detail(src)["purge_owed"] == {uri: 2} and chat.purges == []
     assert read.reads == [{uri: version}]
 
@@ -672,7 +672,7 @@ def test_a_refused_visit_keeps_every_owed_purge_and_sends_none(
     before = copy.deepcopy(w.detail(src))
     read = _head_read(monkeypatch, below, (ORG, NS))
     _, ctx = _pass()
-    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadMoved")]
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadUnpublished")]
     assert w.detail(src) == before
     assert chat.purges == [] and chat.writes == []
     assert read.reads == [{below: 1}]

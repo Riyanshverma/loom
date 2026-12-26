@@ -44,6 +44,7 @@ from server.core import (
     ch_params,
     grant_cache,
     mode_steps,
+    namespace_creation,
     pg,
     pg_generations,
     pg_lease,
@@ -121,6 +122,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("facet_person_grouping", "LowCardinality(String)"),
     ("writer_proposals", "LowCardinality(String)"),
     ("assistant_default_namespaces", "Array(String)"),
+    ("decision_categories", "Array(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -623,9 +625,12 @@ async def put(
     every grant map of each org written; the deliveries' seqs by org. With `keep_date` (an
     erasure's rewrite) each takes a second above the row it replaces whatever the clock
     says, so `updated_at` still dates the row's last write by a writer, which the check
-    after a Postgres failover reads (`steps_pg._ACCESS_WRITES`)."""
+    after a Postgres failover reads (`steps_pg._ACCESS_WRITES`). The namespaces written go
+    to the creation hooks (`namespace_creation`), whose steps run once `w` commits
+    (`grant_cache.Writing.after`)."""
     heads = sorted((head_values(r) for r in rows), key=lambda h: (h["org"], h["namespace"]))
     owed: dict[str, list[int]] = {}
+    written: dict[str, list[str]] = {}
     for head in heads:
         head.pop(_VERSION, None)
         columns = list(head)
@@ -634,6 +639,9 @@ async def put(
         org, namespace = head["org"], head["namespace"]
         owed.setdefault(org, []).append(await pg_mirrors.owe(w.conn, org, TABLE, [namespace]))
         w.changing(org, kind=grant_cache.NAMESPACES, namespace=namespace)
+        written.setdefault(org, []).append(namespace)
+    for org, namespaces in written.items():
+        w.after += await namespace_creation.created(w.conn, org, namespaces)
     if grants:
         for org in owed:
             w.changing(org)
@@ -722,6 +730,8 @@ async def autoregister(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     heads = sorted((head_values(r) for r in rows), key=lambda h: (h["org"], h["namespace"]))
     written: list[str] = []
     named: list[str] = []
+    by_org: dict[str, list[str]] = {}
+    after: list[namespace_creation.After] = []
     async with pg.transaction() as conn:
         for head in heads:
             columns = list(head)
@@ -731,8 +741,12 @@ async def autoregister(rows: Sequence[Mapping[str, Any]]) -> list[str]:
             org, namespace = head["org"], head["namespace"]
             await pg_mirrors.owe(conn, org, TABLE, [namespace])
             written.append(namespace)
+            by_org.setdefault(org, []).append(namespace)
             if head.get("kind") == "bench":
                 named.append(pg_generations.notice(grant_cache.NAMESPACES, 0, org, namespace))
+        for org, namespaces in by_org.items():
+            after += await namespace_creation.created(conn, org, namespaces)
+    await namespace_creation.committed(after)
     await pg_generations.notify(named)
     return written
 

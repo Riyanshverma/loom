@@ -99,6 +99,7 @@ from server.memory.api.models_facts import TypeName
 from server.memory.api.models_search import (
     SEARCH_BODY_BUDGET_MAX,
     SEARCH_BODY_BUDGET_MIN,
+    TypeCheck,
     _MemorySearchHit,
 )
 from server.memory.domain.quote_turns import LinkKind
@@ -392,7 +393,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # matches none, though its hits name `imported`. Not with `as_of`. Empty = every
     # class.
     source_classes: list[str] = Field(
-        default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
+        default_factory=list, max_length=8, examples=[["asserted"]], json_schema_extra=MCP_HIDDEN
     )
     # Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with
     # none); the other sections are skipped (`filtered_out`). Not with `as_of`. Empty =
@@ -413,7 +414,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL). A skip is named in the knowledge leg's
     # `coverage.legs[].rerank`.
-    rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
+    rerank: RerankName = Field(default="", examples=["none"], json_schema_extra=MCP_HIDDEN)
     # What to add to each knowledge hit once the answer is ranked, which moves none:
     # `links` adds the links of its document you may read under `linked`. Refused with a
     # time field; unset adds nothing.
@@ -771,6 +772,10 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     # which holds each of its rows that names none: a cut parks such a row naming it when
     # it is not the request's (`parked.park`). "" on a page. Private, never on the wire.
     _memory_home: str = PrivateAttr(default="")
+    # Under `entity_type`, the check of the memory search's own pass
+    # (`MemorySearchOutput._pass_type_check`): a cut parks it with the memory rows it
+    # leaves out, which a page answers again (`parked.park`). Private, never on the wire.
+    _memory_type_check: TypeCheck | None = PrivateAttr(default=None)
     # Under `order: "recent"`, where the listing continues: a cut parks the hits it left
     # out with it (`parked.parker`). Private, never on the wire.
     _recent: RecentNote | None = PrivateAttr(default=None)

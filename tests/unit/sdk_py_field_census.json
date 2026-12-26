@@ -805,6 +805,7 @@
   "namespace.register::conversation_logging_enabled": 1,
   "namespace.register::daily_cost_cap_usd": 1,
   "namespace.register::daily_user_cost_cap_usd": 1,
+  "namespace.register::decision_categories": 1,
   "namespace.register::declassify_review": 1,
   "namespace.register::declassify_role": 1,
   "namespace.register::default_label": 1,

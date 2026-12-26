@@ -794,6 +794,31 @@ class FilesMixin(CodeRepoBase):
                 return True
         return False
 
+    async def chunk_tag_owners(
+        self, org: str, ns: str, ids: list[str], embedding_model: str
+    ) -> list[dict[str, Any]]:
+        """One witness per path and revision, including paths outside a listing.
+
+        The symbol table can collapse two owners with the same qualified name
+        and signature. The chunk key contains the path. One extra witness
+        suffices to reject a batch that cannot have one owner per id.
+        """
+        if not ids:
+            return []
+        return await self._ch.query_all(
+            f"""
+            SELECT arrayJoin(arrayIntersect(symbol_ids, {{ids:Array(String)}})) AS symbol_id,
+                   path, indexed_commit
+            FROM {_chunk_table(embedding_model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+              AND hasAny(symbol_ids, {{ids:Array(String)}})
+            GROUP BY symbol_id, path, indexed_commit
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "ns": ns, "ids": ids, "model": embedding_model, "limit": len(ids) + 1},
+        )
+
     async def definition_fingerprints(
         self, org: str, ns: str, paths: list[str], embedding_model: str
     ) -> dict[tuple[str, str], str]:

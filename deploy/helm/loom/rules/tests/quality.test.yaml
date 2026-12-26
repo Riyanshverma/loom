@@ -1,0 +1,52 @@
+# promtool tests for rules/quality.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: one namespace's chat decisions below the gate for 15 minutes
+    interval: 1m
+    input_series:
+      - series: loom_decision_stratum_below_gate{job="loom/loom.loom",instance="loom-workers-0:12",origin="chat"}
+        values: 1x30
+      - series: loom_decision_stratum_below_gate{job="loom/loom.loom",instance="loom-workers-0:12",origin="meeting"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomDecisionQualityBelowGate
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomDecisionQualityBelowGate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              origin: chat
+            exp_annotations:
+              summary: "A deployment decision stratum is below the quality gate for chat decisions"
+              description: "The latest report of an open decision stratum task has a figure below the gate for this origin. No default or setting changed: an admin decides whether to keep mining on. The runbook's first query lists the namespaces and tasks below the gate."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdecisionqualitybelowgate
+  - name: no stratum below the gate fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_decision_stratum_below_gate{job="loom/loom.loom",instance="loom-workers-0:12",origin="chat"}
+        values: 0x30
+      - series: loom_decision_stratum_below_gate{job="loom/loom.loom",instance="loom-workers-0:12",origin="meeting"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomDecisionQualityBelowGate
+        exp_alerts: []
+  - name: another release's stratum below the gate fires nothing here
+    interval: 1m
+    input_series:
+      - series: loom_decision_stratum_below_gate{job="loom/other",instance="loom-other-0:12",origin="chat"}
+        values: 1x30
+      - series: loom_decision_stratum_below_gate{job="loom/loom.loom",instance="loom-workers-0:12",origin="chat"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomDecisionQualityBelowGate
+        exp_alerts: []

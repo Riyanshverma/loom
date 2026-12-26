@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.handlers as hm
+from server.auth import machines
 from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory import store as memory_repo
@@ -233,23 +234,6 @@ async def test_a_write_drawn_after_the_delete_keeps_winning(ch: KeptCH) -> None:
     await set_commit._set_plain_insert(w, ch)
     got = await _read_back(ch)
     assert w.version == drawn and got is not None and got.value == "Fridays"
-
-
-@pytest.mark.asyncio
-async def test_a_blacklist_sweeps_tombstone_keeps_the_write_under_it(ch: KeptCH) -> None:
-    head = time.time_ns() - 10_000_000_000
-    await ch.insert("loom.memory", [_row("Tuesdays", head)])
-    w = _in_flight_set(head + 5_000_000)
-    swept = {
-        **_row("Tuesdays", time.time_ns()),
-        "tombstoned_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
-        "expire_reason": "blacklist.sweep:p1",
-        "status": "tombstoned",  # as the sweep writes it
-    }
-    await ch.insert("loom.memory", [swept])
-    drawn = w.version
-    await set_commit._set_plain_insert(w, ch)
-    assert w.version == drawn and await _read_back(ch) is None
 
 
 @pytest.mark.asyncio
@@ -2620,7 +2604,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.asked.append(migration)
         return bool(state.ready)
 
-    monkeypatch.setattr(hm.instances, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(machines.instances, "fleet_at_cached", fleet_at)
     return state
 
 

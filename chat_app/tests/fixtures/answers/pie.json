@@ -1,0 +1,55 @@
+{
+  "object": "loom.chart",
+  "id": "run-pie",
+  "choices": [],
+  "chart": {
+    "title": "Escalations by region",
+    "mark": "arc",
+    "x": "region",
+    "y": "count",
+    "color": null,
+    "receipt": "sha256:6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f/4",
+    "points": 4,
+    "lower_bound": false,
+    "spec": {
+      "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+      "title": "Escalations by region",
+      "data": {
+        "values": [
+          {
+            "x": "north",
+            "y": 5
+          },
+          {
+            "x": "south",
+            "y": 3
+          },
+          {
+            "x": "north",
+            "y": 2
+          },
+          {
+            "x": "west",
+            "y": 4
+          }
+        ]
+      },
+      "mark": {
+        "type": "arc"
+      },
+      "encoding": {
+        "theta": {
+          "field": "y",
+          "type": "quantitative",
+          "title": "count"
+        },
+        "color": {
+          "field": "x",
+          "type": "nominal",
+          "sort": null,
+          "title": "region"
+        }
+      }
+    }
+  }
+}

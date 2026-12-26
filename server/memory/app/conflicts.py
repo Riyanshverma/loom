@@ -125,8 +125,8 @@ _nearest: ContextVar[list[Any] | None] = ContextVar("conflict_nearest", default=
 @contextmanager
 def nearest_noted(near: list[Any] | None) -> Iterator[None]:
     """A verdict reached inside leaves the identity and similarity of its nearest candidates in
-    `near`, nearest first, whatever their distance and type. Each read replaces them: a commit
-    under Postgres can send the write back to its verdict. None notes nothing."""
+    `near`, nearest first, whatever their distance and type. Each read replaces them: a
+    write that starts over reaches its verdict again. None notes nothing."""
     token = _nearest.set(near)
     try:
         yield

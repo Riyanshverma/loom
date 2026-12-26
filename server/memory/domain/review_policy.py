@@ -599,6 +599,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         OTHER_RECORD,
         (
             "assistant.ask",
+            "assistant.feedback.close",
             "assistant.feedback.submit",
             "blacklist.remove",
             "code.calibrate",
@@ -723,6 +724,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.worker_link",
             "knowledge.source.worker_register",
             "knowledge.source.worker_unlink",
+            "knowledge.suites.decision_label",
             "knowledge.suites.decision_sample",
             "knowledge.suites.publish",
             "knowledge.suites.submit_results",
@@ -745,6 +747,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory.user_corrections.decline",
             "memory.user_corrections.dismiss",
             "memory.user_corrections.undecline",
+            "namespace.apply_ontology",
             "namespace.cancel_request",
             "namespace.confirm_ontology",
             "namespace.delete",

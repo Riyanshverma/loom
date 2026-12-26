@@ -12,12 +12,16 @@ from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
 from server.code.app import read
 from server.code.app.index.denylist import under_prefixes
-from server.code.app.search.preview_delegation import delegate_slot
-from server.code.app.search.state import CodeSearchResult
+from server.code.app.search.preview_delegation import delegate_slot, plain_preview
+from server.code.app.search.priors import is_generated_file, is_prose_path
+from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.deadline import Budget
 from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN, is_test_unit_path
+from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import CodeUnit, estimate_unit_tokens
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, is_noise_path
+from server.code.store.index import is_test_path as is_index_test_path
 from server.core import ch
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.observability import degradations
@@ -30,15 +34,88 @@ _MAX_SECONDS = 0.5  # not a setting: the optional verification's share of one se
 _PAGE_RESERVE_MS = 50  # not a setting: leave time for the freshness check
 _MAX_BYTES = 2_000_000  # not a setting: all three blob reads share this bound
 
+_WHERE = re.compile(r"\bwhere\s+(?:is|are|does|do)\b", re.I)
+# Test runners can use any source extension. Also protect mirrored test modules.
+_TEST_SUPPORT = re.compile(
+    r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
+)
+_OTHER_INTENT = re.compile(
+    r"\b(?:specs?|examples?|cases?|suites?|fixtures?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e|end[- ]to[- ]end|"
+    r"(?:re|unit|doc|py|g)?test\w*|"
+    r"docs?|document\w*|docstring\w*|guides?|tutorials?|manuals?|readmes?|changelogs?)\b",
+    re.I,
+)
 
-def _locations(
-    org: str, ns: str, units: list[CodeUnit], budget: int, result: CodeSearchResult, limit: int
-) -> tuple[list[CodeUnit], int]:
+
+def _location_questions(query: str) -> int:
+    """Count explicit requests for a location, without treating alternatives as two requests."""
+    # An explicit path can have an extension the file detector does not recognize.
+    if re.search(r"[\n\r/\\]|\.\w", query) or _OTHER_INTENT.search(query):
+        return 0
+    parts = _WHERE.split(query)
+    if len(parts) == 2:
+        return 1
+    if len(parts) == 3 and parts[1].rstrip().lower().endswith((" and", "?")):
+        return 2
+    return 0
+
+
+def set_preview_intent(
+    st: _SearchState,
+    query: str,
+    report: str,
+    extra_terms: list[str] | None,
+    kind_prior: str | None,
+    connectivity: str,
+) -> None:
+    # Long location questions can take the issue route. Only hybrid questions
+    # can use a wrapper's body to find its implementation.
+    locations = 0
+    if not (report or extra_terms or kind_prior) and connectivity == "off":
+        locations = _location_questions(query)
+    if st.shape == "hybrid" or locations:
+        terms = plain_preview(st, query, report)
+        st.result.preview_terms = terms if st.shape == "hybrid" else frozenset()
+        st.result.preview_locations = locations if terms else 0
+
+
+def preview_source_path(path: str) -> bool:
+    """A file eligible for promotion as implementation evidence in a preview."""
+    return not (
+        is_test_path(path)
+        or is_test_unit_path(path)
+        or is_index_test_path(path)
+        or _TEST_SUPPORT.search(path)
+        or re.search(TEST_PAYLOAD_PATH_PATTERN, path)
+        or is_noise_path(path)
+        or is_prose_path(path)
+        or path.endswith((".d.cts", ".d.mts"))
+        or is_generated_file(path)
+    )
+
+
+def _source_function(unit: CodeUnit) -> bool:
+    return unit.kind == "function" and unit.via == "both" and preview_source_path(unit.path)
+
+
+def _test_slots(
+    files: list[CodeUnit], others: list[CodeUnit], locations: int
+) -> list[tuple[int, CodeUnit]]:
+    """Keep the strongest test. Two tests can corroborate a single implementation."""
+    tests = [i for i, u in enumerate(files) if is_test_path(u.path)]
+    if not locations or len(tests) < 2:
+        return []
+    if len(tests) < len(files) and (locations < 2 or not any(_source_function(u) for u in files)):
+        return []
+    sources = [u for u in others if _source_function(u)]
+    return list(zip(reversed(tests[1:]), sources, strict=False))
+
+
+def _distinct_files(org: str, ns: str, units: list[CodeUnit], limit: int) -> list[CodeUnit]:
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg else ()
-    cards: list[CodeUnit] = []
     files: list[CodeUnit] = []
-    spent = 0
     for u in units:
         if (
             not 1 <= u.start_line <= u.end_line < 2**32
@@ -46,43 +123,79 @@ def _locations(
             or not _safe_path(u.path)
             or "\0" in u.path
             or not under_prefixes(prefixes, u.path)
-            or any(card.path == u.path for card in cards)
+            or any(f.path == u.path for f in files)
         ):
             continue
-        card = CodeUnit(
-            unit_id=u.unit_id,
-            path=u.path,
-            start_line=u.start_line,
-            end_line=u.end_line,
-            symbol=u.symbol,
-            kind=u.kind,
-            tier=u.tier,
-            score=u.score,
-            via=u.via,
-            lexical_rank=u.lexical_rank,
-            vector_rank=u.vector_rank,
-            elided=True,
-            granularity="card",
-            next="code.read",
-        )
-        cost = estimate_unit_tokens(card)
-        if len(cards) == limit:
-            slot = delegate_slot(files, u, result.preview_terms)
-            if slot is not None:
-                total = spent - estimate_unit_tokens(cards[slot]) + cost
-                if not budget or total <= budget:
-                    cards.pop(slot)
-                    cards.append(card)
-                    spent = total
-                    result.retrieval_work["preview_delegates"] = 1
-            break
-        if budget and spent + cost > budget:
-            break
-        cards.append(card)
         files.append(u)
-        spent += cost
-        if len(cards) == limit and not result.preview_terms:
+        if len(files) == limit:
             break
+    return files
+
+
+def _card(u: CodeUnit) -> CodeUnit:
+    return CodeUnit(
+        unit_id=u.unit_id,
+        path=u.path,
+        start_line=u.start_line,
+        end_line=u.end_line,
+        symbol=u.symbol,
+        kind=u.kind,
+        tier=u.tier,
+        score=u.score,
+        via=u.via,
+        lexical_rank=u.lexical_rank,
+        vector_rank=u.vector_rank,
+        elided=True,
+        granularity="card",
+        next="code.read",
+    )
+
+
+async def _locations(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    units: list[CodeUnit],
+    budget: int,
+    result: CodeSearchResult,
+    limit: int,
+) -> tuple[list[CodeUnit], int]:
+    extra = 2 if result.preview_locations else int(bool(result.preview_terms))
+    ranked = _distinct_files(org, ns, units, limit + extra)
+    files, others = ranked[:limit], ranked[limit:]
+    cards: list[CodeUnit] = []
+    spent = 0
+    for u in files:
+        card = _card(u)
+        cost = estimate_unit_tokens(card)
+        if budget and spent + cost > budget:
+            return cards, spent
+        cards.append(card)
+        spent += cost
+    if not others:
+        return cards, spent
+    delegate = (
+        await delegate_slot(
+            repo, org, ns, files, others[0], result.preview_terms, result.preview_model
+        )
+        if result.preview_terms
+        else None
+    )
+    swaps = (
+        [(delegate, others[0])]
+        if delegate is not None
+        else _test_slots(files, others, result.preview_locations)
+    )
+    for slot, replacement in swaps:
+        card = _card(replacement)
+        total = spent - estimate_unit_tokens(cards[slot]) + estimate_unit_tokens(card)
+        if budget and total > budget:
+            break
+        cards.pop(slot)
+        cards.append(card)
+        spent = total
+        if delegate is not None:
+            result.retrieval_work["preview_delegates"] = 1
     return cards, spent
 
 
@@ -159,10 +272,12 @@ async def serve_preview(
     paths_only: bool,
 ) -> None:
     # A file shortlist is not a contiguous page of the unit pool.
-    res.units, res.tokens_returned = _locations(
-        org, ns, ranked, token_budget, res, _MAX_PATHS if paths_only else _MAX_FILES
+    res.units, res.tokens_returned = await _locations(
+        repo, org, ns, ranked, token_budget, res, _MAX_PATHS if paths_only else _MAX_FILES
     )
     res.preview_terms = frozenset()
+    res.preview_model = None
+    res.preview_locations = 0
     if len(res.units) < max(len(ranked), len(res.pool)):
         res.retrieval_work["paths_omitted" if paths_only else "preview_omitted"] = 1
     res.pool = []

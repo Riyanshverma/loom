@@ -91,6 +91,59 @@
         "symbol": "cache::Cache::evict"
       }
     ],
+    "published": [
+      {
+        "path": "_site/readme/index.html",
+        "start_line": 10,
+        "end_line": 14,
+        "kind": "other"
+      },
+      {
+        "path": "help/_build/html/retry.HTM",
+        "start_line": 1,
+        "end_line": 8,
+        "kind": "other"
+      },
+      {
+        "path": "docs/_build/dirhtml/uploads/index.html",
+        "start_line": 1,
+        "end_line": 12,
+        "kind": "other"
+      },
+      {
+        "path": "src/uploads/retry.py",
+        "start_line": 6,
+        "end_line": 15,
+        "kind": "function",
+        "symbol": "uploads.retry::retry_upload"
+      },
+      {
+        "path": "templates/upload.html",
+        "start_line": 1,
+        "end_line": 9,
+        "kind": "other"
+      },
+      {
+        "path": "customer_site/retry.htm",
+        "start_line": 1,
+        "end_line": 8,
+        "kind": "other"
+      },
+      {
+        "path": "web/_site/upload.ts",
+        "start_line": 4,
+        "end_line": 10,
+        "kind": "function",
+        "symbol": "uploadFile"
+      },
+      {
+        "path": "docs/_build/html/upload.js",
+        "start_line": 6,
+        "end_line": 12,
+        "kind": "function",
+        "symbol": "onRetry"
+      }
+    ],
     "paths": [
       {
         "path": "lib/codec/external/zlib/inflate.h",
@@ -798,6 +851,44 @@
         ]
       },
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- docs/uploads.md:1-3\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
+    },
+    {
+      "name": "an implementation request skips published HTML and keeps templates and scripts",
+      "prompt": "Fix the retry delay when an upload times out",
+      "query": "Fix the retry delay when an upload times out",
+      "top_k": 5,
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "published"
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- templates/upload.html:1-9\n- customer_site/retry.htm:1-8\n- web/_site/upload.ts:4-10 uploadFile\n- docs/_build/html/upload.js:6-12 onRetry"
+    },
+    {
+      "name": "a documentation request keeps published HTML",
+      "prompt": "Update the documentation for the upload retry delay",
+      "query": "Update the documentation for the upload retry delay",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "published"
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- _site/readme/index.html:10-14\n- help/_build/html/retry.HTM:1-8\n- docs/_build/dirhtml/uploads/index.html:1-12"
+    },
+    {
+      "name": "a prompt can name one published page",
+      "prompt": "Fix the upload retry delay in help/_build/html/retry.HTM",
+      "query": "Fix the upload retry delay in help/_build/html/retry.HTM",
+      "top_k": 1,
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "published"
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- help/_build/html/retry.HTM:1-8"
     },
     {
       "name": "a document the prompt names by a tail of its path is a place",

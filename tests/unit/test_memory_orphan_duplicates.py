@@ -134,10 +134,10 @@ class FakeMemoryTable:
 
     async def mark_active_by_ids(
         self, org: str, memory_ids: list[str], *, namespace: str, ch: Any = None
-    ) -> None:
+    ) -> int:
         self.mark_active_calls.append((org, list(memory_ids)))
         if not memory_ids:
-            return
+            return 0
         ids = set(memory_ids)
         # Re-emit as a new active head version (models write_versions_by_ids).
         new_version = max((r["version"] for r in self.rows), default=0) + 1
@@ -147,6 +147,7 @@ class FakeMemoryTable:
             if r["memory_id"] in ids
         ]
         self.rows.extend(promotions)
+        return len(promotions)
 
 
 def _row(

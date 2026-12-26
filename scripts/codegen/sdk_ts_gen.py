@@ -318,6 +318,8 @@ def build() -> str:
         "  readonly idempotent: boolean;",
         "  readonly role: string;",
         '  readonly maturity: "stable" | "experimental" | "";',
+        "  /** The op's contract number (`Operation.contract`); absent while its schema is not pinned. */",  # noqa: E501
+        "  readonly contract?: number;",
         "  readonly budgetP99Ms: number;",
         "  readonly audit: boolean;",
         "  readonly readOnly: boolean;",
@@ -364,6 +366,7 @@ def build() -> str:
                 f"idempotent: {_ts_bool(f.idempotent)}",
                 f"role: {json.dumps(f.role)}",
                 f"maturity: {json.dumps(f.maturity)}",
+                *([f"contract: {f.contract}"] if f.contract else []),
                 f"budgetP99Ms: {f.budget_p99_ms}",
                 f"audit: {_ts_bool(f.audit)}",
                 f"readOnly: {_ts_bool(f.read_only)}",

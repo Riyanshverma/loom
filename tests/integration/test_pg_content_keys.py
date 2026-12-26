@@ -93,6 +93,7 @@ async def plain(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]
             PROCEDURE_ID,
             seq=4,
             memory_type="procedural",
+            value=PROCEDURE_BODY,
             value_json=PROCEDURE_BODY,
         )
         yield c
@@ -183,7 +184,7 @@ _CONTENT = {
     str(MEMORY_ID): {"value": "value of k", "evidence": "seen in the logs"},
     str(OTHER_ID): {"value": "x" * 50, "concepts": ["c"]},
     str(HIGH_ID): {"value": "value of h", "entities": ["Alice"]},
-    str(PROCEDURE_ID): {"value": "value of p", "value_json": PROCEDURE_BODY},
+    str(PROCEDURE_ID): {"value": PROCEDURE_BODY, "value_json": PROCEDURE_BODY},
 }
 # The content fields a reader serves where it serves fewer than a row's (a value read as
 # `value_text`); the others serve every one.

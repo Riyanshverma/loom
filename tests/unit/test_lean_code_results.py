@@ -292,6 +292,39 @@ def test_a_stale_index_keeps_every_staleness_field() -> None:
     assert out["as_of"]["stale_reason"] == "mirror_not_fetched" and out["as_of"]["fetched_at"]
 
 
+@pytest.mark.parametrize(
+    ("args", "warning"),
+    [
+        ({}, {"memo_stale": True, "memo_commit": "a" * 40, "memo_age_s": 30}),
+        ({"cursor": "page"}, {"page_stale": True, "page_commit": "b" * 40}),
+        ({"cursor": "page", "bodies": "auto"}, {"page_fallback": "pool_not_found"}),
+        ({"bodies": "preview"}, {"failing_tiers": [{"tier": "scip", "lag_commits": 5}]}),
+        ({"bodies": "paths"}, {"failing_tiers": [{"tier": "scip", "lag_commits": 5}]}),
+    ],
+)
+def test_a_fresh_head_keeps_warnings_about_the_search_results(
+    args: dict[str, Any], warning: dict[str, Any]
+) -> None:
+    source = {"results": [{"path": "a.py"}], "as_of": {**FRESH, **warning}, "trace_run_id": "run"}
+    out = lr.mcp_op_result("code.search", source, args, None)
+    assert out["as_of"]["commit"] == FRESH["commit"][:9]
+    for key, value in warning.items():
+        assert out["as_of"][key] == value
+    assert out["trace_run_id"] == "run" and out["results"][0]["path"] == "a.py"
+
+
+def test_a_current_memo_still_names_only_the_commit() -> None:
+    current = {**FRESH, "memo_stale": False, "memo_commit": FRESH["commit"], "memo_age_s": 30}
+    out = lr.mcp_op_result("code.search", {"results": [], "as_of": current}, {}, None)
+    assert out["as_of"] == {"commit": FRESH["commit"][:9]}
+
+
+def test_a_stale_grep_page_can_have_no_page_commit() -> None:
+    source = {"matches": [], "as_of": {**FRESH, "page_stale": True}}
+    out = lr.mcp_op_result("code.grep", source, {"cursor": "page"}, None)
+    assert out["as_of"]["page_stale"] is True
+
+
 def test_search_hits_drop_ranking_internals_and_keep_the_answer() -> None:
     out = lean_code(
         "code.search",

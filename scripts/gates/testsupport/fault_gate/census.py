@@ -17,15 +17,15 @@ Content shards add three triggers: every table the content-shard schema's migrat
 and no later one drops, every worker of server/workers/registry.py whose module is a content
 module or imports one, and every lease kind in a `LEASE_KINDS` tuple (content_mechanisms
 names the modules whose tuple is read and those that must assign one). A content module
-imports the content directory, which every path to a shard reads, or a content module of its
-own domain (its package under server/, such as server/knowledge/), since a worker or an app
-module sits a few imports above the store module that reads a shard. Each mechanism needs a
-fault case of the content profile that lists it (cases.py), or a row: one naming the change
-whose case will cover it (`owner`), or one saying why no case is needed (`reason`). A case
-of the owner replaces an owner row, and any case a reason row. A mechanism the plan gives to
-one owner (cases.OWNED) needs that owner's case or row, and other owners' cases may list it
-too. Several passes hold no lease of their own, so the worker list is what makes them
-visible.
+imports the content directory or the shard reader (server/core/content_placement.py), one of
+which every path to a shard reads, or a content module of its own domain (its package under
+server/, such as server/knowledge/), since a worker or an app module sits a few imports
+above the store module that reads a shard. Each mechanism needs a fault case of the content
+profile that lists it (cases.py), or a row: one naming the change whose case will cover it
+(`owner`), or one saying why no case is needed (`reason`). A case of the owner replaces an
+owner row, and any case a reason row. A mechanism the plan gives to one owner (cases.OWNED)
+needs that owner's case or row, and other owners' cases may list it too. Several passes hold
+no lease of their own, so the worker list is what makes them visible.
 """
 
 from __future__ import annotations
@@ -402,8 +402,8 @@ def scope_types(root: Path) -> set[str]:
 
 
 CONTENT_MIGRATIONS = "schemas/content_migrations"
-# The content directory, which every path to a shard reads.
-CONTENT_DIRECTORY = "server.core.content_directory"
+# The content directory and the shard reader: every path to a shard imports one of them.
+CONTENT_ROOTS = frozenset({"server.core.content_directory", "server.core.content_placement"})
 _LEASES = "server.core.leases"
 # A module the census reads lease kinds from assigns this name a tuple of the kinds it
 # takes, each a lease name's text before its first ':', written as a string or as the name
@@ -493,12 +493,13 @@ def _reach(start: Iterable[str], edges: Mapping[str, Iterable[str]]) -> set[str]
 
 def content_sources(root: Path) -> dict[str, _Source]:
     """Every module of each domain (a package of server/, such as server/knowledge/) where a
-    module imports the content directory, by dotted name."""
+    module imports the content directory or the shard reader, by dotted name."""
     domains: set[str] = set()
     for path in (root / "server").rglob("*.py"):
         text = path.read_text()
-        # Only a module that names the directory can import it; most are not parsed.
-        if "content_directory" in text and CONTENT_DIRECTORY in _source(path, text).imports:
+        # Only a module that names one can import it; most are not parsed.
+        named = "content_directory" in text or "content_placement" in text
+        if named and CONTENT_ROOTS & _source(path, text).imports:
             domains.add(_domain(_module(root, path)))
     sources: dict[str, _Source] = {}
     for domain in sorted(domains):
@@ -578,16 +579,16 @@ def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
     """The content mechanisms in the tree as (kind, name), and what is wrong with a module's
     lease kinds.
 
-    A content module imports the content directory, or a content module of its own domain: a
-    worker or an app module sits a few imports above the store module that reads a shard.
-    The closure stays within a domain, since across domains nearly every module reaches
-    every other. LEASE_KINDS is read from every content module, from every module of its
-    domain a content module imports at any depth (where a lease helper sits) and from the
-    content workers' own modules: reading more only adds kinds a module declares. A module
-    that imports the leases must assign it only near the directory: when it imports the
-    directory, is a module of its domain that a module importing the directory imports or is
-    a content worker's module. Other modules need not, since above a module much of its
-    domain imports sits most of the domain."""
+    A content module imports the content directory or the shard reader, or a content module
+    of its own domain: a worker or an app module sits a few imports above the store module
+    that reads a shard. The closure stays within a domain, since across domains nearly every
+    module reaches every other. LEASE_KINDS is read from every content module, from every
+    module of its domain a content module imports at any depth (where a lease helper sits)
+    and from the content workers' own modules: reading more only adds kinds a module
+    declares. A module that imports the leases must assign it only near the directory and
+    the reader: when it imports one of them, is a module of its domain that a module
+    importing one of them imports or is a content worker's module. Other modules need not,
+    since above a module much of its domain imports sits most of the domain."""
     sources = content_sources(root)
     # Each module's imports of its own domain's modules, and the reverse.
     below = {
@@ -598,7 +599,7 @@ def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
     for module, names in below.items():
         for name in names:
             above[name].add(module)
-    seeds = [m for m, s in sources.items() if CONTENT_DIRECTORY in s.imports]
+    seeds = [m for m, s in sources.items() if CONTENT_ROOTS & s.imports]
     modules = _reach(seeds, above)
     by_worker = content_workers(root, modules, sources)
     near = {n for m in seeds for n in (m, *below[m])}

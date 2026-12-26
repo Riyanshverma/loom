@@ -28,6 +28,7 @@ from server.assistant.app import (
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import context, corpus, corpus_context, instructions
 from server.assistant.domain.answer_set import AnswerSet
+from server.auth import reach
 from server.core import ttl_cache
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import LegCoverage, present_coverage
@@ -44,13 +45,15 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
-from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
+from tests.unit._assistant_script import Turn, passing_check, run_answer, tool_call, unlabelled
 from tests.unit.clock_fake import ManualClock
 
 SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "web"}
 REGISTRATION = {"type": "registration", "namespace": "handbook", "name": "tickets"}
 REPOSITORY_SET = {"type": "repository_set", "namespace": "handbook", "name": "acme/api"}
 QUESTION = "what is the refund policy?"
+# An audience that narrows what the asker reads, as a token bound to `group:g` carries it.
+AUDIENCE = reach.Audience("group", name="g", sent="group:g")
 # Who an answer reads as (`runtime.Ticket.reader_digest`).
 READER = "reader-a"
 # What a call is sent as its reply budget.
@@ -159,7 +162,8 @@ class Replay:
         self.offered.append(descriptors)
         self.system.append(messages[0]["content"] if messages[0]["role"] == "system" else "")
         self.sent.append(list(messages))
-        turn.sent = turn.usage_complete = True
+        turn.mark_sent()
+        turn.usage_complete = True
         turn.usage = Usage(100, 10)
         step = len(self.offered) - 1
         if step < len(self.calls):
@@ -184,7 +188,14 @@ def _run(
         history = [{"role": "user", "content": question}]
         keywords = {"reader_digest": READER, **run}
         async for _ in agent.run(
-            "acme", "handbook", "answer-token", "viewer", history, state, **keywords
+            "acme",
+            "handbook",
+            "answer-token",
+            "viewer",
+            history,
+            state,
+            check=passing_check,
+            **keywords,
         ):
             pass
         return state
@@ -198,6 +209,13 @@ def _names(descriptors: list[dict[str, Any]]) -> set[str]:
 
 def _tool_names(ops: frozenset[str]) -> set[str]:
     return {OPERATIONS_BY_NAME[op].mcp_tool_name for op in ops}
+
+
+def _instructed(replay: Replay) -> str:
+    """The instructions sent with the tools `replay`'s first turn was offered."""
+    ops = {op.mcp_tool_name: name for name, op in OPERATIONS_BY_NAME.items()}
+    offered = _names(replay.offered[0]) & ops.keys()
+    return instructions.for_tools({ops[tool]: tool for tool in offered})
 
 
 @pytest.mark.parametrize(
@@ -293,19 +311,31 @@ def test_the_tools_offered_in_and_outside_corpus_mode(
     )
 
 
+@pytest.mark.parametrize("destination", [reach.SELF, AUDIENCE], ids=["asker", "audience"])
 @pytest.mark.parametrize("sql", [True, False])
 @pytest.mark.parametrize("cards", [[SOURCE], [REGISTRATION]], ids=["corpus", "default"])
 def test_the_system_block_names_only_tools_the_answer_is_offered(
-    offline: Seam, monkeypatch: pytest.MonkeyPatch, sql: bool, cards: list[dict[str, Any]]
+    offline: Seam,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: bool,
+    cards: list[dict[str, Any]],
+    destination: reach.Audience,
 ) -> None:
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
     offline.catalogue = {"sources": cards, "truncated": False}
     replay = Replay()
-    _run(monkeypatch, QUESTION, replay)
+    _run(monkeypatch, QUESTION, replay, destination=destination)
     named = set(re.findall(r"\bloom_[a-z_]+", replay.system[0]))
     offered = _names(replay.offered[0])
     assert "loom_namespace_inventory" in named
     assert named <= offered, named - offered
+    # The SQL sentence and the worklist paragraph come with their tool, which a narrowed
+    # audience's gate refuses (`tools.Tools`).
+    for tool, sent in (
+        ("loom_insights_query", sql and destination == reach.SELF),
+        ("loom_namespace_worklist", destination == reach.SELF),
+    ):
+        assert (tool in offered, tool in named) == (sent, sent), tool
 
 
 @pytest.mark.parametrize(
@@ -713,7 +743,7 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
     }
     assert system == "\n\n".join(
         [
-            service.current_definition().instructions,
+            _instructed(replay),
             instructions.corpus_block(named),
             corpus_context.render_catalogue(
                 [DESCRIBED],
@@ -840,8 +870,7 @@ def test_failed_reads_leave_lines(offline: Seam, monkeypatch: pytest.MonkeyPatch
     )
     replay = Replay()
     assert not _run(monkeypatch, QUESTION, replay).corpus
-    instructed = service.current_definition().instructions
-    assert _opening(replay)[0] == f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}"
+    assert _opening(replay)[0] == f"{_instructed(replay)}\n\n{corpus_context.CATALOGUE_UNREAD}"
     # An answer outside corpus mode reads no guide.
     assert offline.guides == []
 
@@ -913,7 +942,7 @@ def test_a_non_corpus_answer_gets_only_the_time_line(
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
     system, question = _opening(replay)
-    assert system == service.current_definition().instructions
+    assert system == _instructed(replay)
     assert question == f"Caller context: viewer\n\n{QUESTION}\n\nCurrent time: 2026-12-17T10:31:07Z"
     assert offline.guides == []
 

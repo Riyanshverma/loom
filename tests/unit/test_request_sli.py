@@ -1331,6 +1331,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.
         ("server/live/app/reach.py", "_read", never),
+        # A cited statement's proven-query record, kept after the answer: an unread writer
+        # check keeps none, and the answer is served whole either way.
+        ("server/live/app/proven.py", "_record", never),
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
         # (the trunk a cached answer came from, which files its read receipts when the caller
@@ -1601,6 +1604,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
         ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        # An ontology file's plan is served either way; this picks whether it checks the
+        # live bindings its rows set, which only an admin is told and the apply checks again.
+        ("server/identity/app/ontology_plan_apply.py", "_first", never),
         # The vocabulary a pack or a try delivers is served either way; this picks whether
         # a pack reports its count of possibly stale entries, which only an admin is told.
         ("server/identity/app/vocabulary.py", "reader_view", never),

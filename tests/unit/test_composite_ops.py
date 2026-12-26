@@ -24,6 +24,8 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.core.input_bounds import ClosedModel
 from server.core.listed_names import KEY_NOT_SHOWN
@@ -48,6 +50,8 @@ from tests.fixtures.composite_decl import composite_decl
 
 PERSON, AGENT = "human:dana", "process:ci-bot"
 ORG, NS = "acme", "eng"
+# The detail of a held lease: every taker holds it before it writes, so it says so.
+BUSY = {"retry_after_s": 1, "reason": "composite_busy", "retryable": True}
 
 
 @dataclass
@@ -667,9 +671,30 @@ async def test_a_busy_name_answers_503(world: _World) -> None:
     world.busy = "composite:"
     with pytest.raises(OverloadedError) as refused:
         await h.handle_set(_set())
-    assert refused.value.extra == {"retry_after_s": 1, "reason": "composite_busy"}
+    assert refused.value.extra == BUSY
     assert refused.value.message == mark_notes.refusal_text("composite_busy")
     assert world.written == []
+
+
+async def test_a_remove_of_a_busy_name_is_answered_retryable(world: _World) -> None:
+    """Fails when the remove, which is not idempotent, answers a busy name as a call that
+    may have written (`retryable: false`): the lease is its first step, and the refused
+    call read and stored nothing. The body is built as HTTP builds it."""
+    digest = await _stored(world)
+    reads, written = world.reads, len(world.written)
+    world.busy = "composite:"
+    with pytest.raises(OverloadedError) as refused:
+        await h.handle_remove(CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes"))
+    op = next(op for op in OPERATIONS if op.name == "knowledge.composite.remove")
+    status = refused.value.status_code
+    body = classified(
+        handler_failure_detail(refused.value.to_detail(), status, op.idempotent), status
+    )
+    assert (status, op.idempotent) == (503, False)
+    assert (body["code"], body["reason"]) == ("OVERLOADED", "composite_busy")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 1)
+    assert (world.reads, len(world.written)) == (reads, written)
+    assert world.state() == {digest: "pending"} and world.refreshed == []
 
 
 async def test_a_namespace_holds_at_most_its_limit_of_names(
@@ -696,7 +721,7 @@ async def test_a_new_name_is_counted_under_the_namespaces_lease(world: _World) -
     assert world.leased == [f"composite:{ORG}:{NS}:blocker_fixes"]
     with pytest.raises(OverloadedError) as refused:
         await h.handle_set(_set(name="another_one"))
-    assert refused.value.extra == {"retry_after_s": 1, "reason": "composite_busy"}
+    assert refused.value.extra == BUSY
     assert {r.name for r in world.written} == {"blocker_fixes"}
 
 

@@ -478,10 +478,10 @@ _TEST_PATH = _js(
     r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
 )
-# A document: the index's document suffixes, a change log, release notes or a README by
-# its name, and a text file of a documentation directory that is not a build file.
+# HTML outside a published documentation tree can be a template or an application page.
 _DOCUMENTS = (
     _js(r"\.(?:md|mdx|markdown|rst|adoc)$", re.I),
+    _js(r"(?:^|/)(?:_site|_build/(?:dir)?html)/.+\.html?$", re.I),
     _js(r"(?:^|/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$"),
     _js(r"(?:^|/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$", re.I),
     _js(

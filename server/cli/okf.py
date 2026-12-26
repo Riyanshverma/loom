@@ -66,14 +66,18 @@ from server.cli._client import (
     connect,
     count_notes,
     error_line,
+    json_headers,
     jwt_claims,
     not_signed_in,
     printed_command,
+    refusal_code,
+    refusal_detail,
     refused_for_agent,
     renewed,
     run_notes,
     sdk_words,
     shed_wait_s,
+    undeclared_hint,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
@@ -170,11 +174,7 @@ class _OpRefused(RuntimeError):
 
     def __init__(self, line: str, raw: bytes) -> None:
         super().__init__(line)
-        try:
-            detail = json.loads(raw or b"{}").get("detail")
-        except (ValueError, AttributeError):
-            detail = None
-        self.detail: dict[str, Any] = detail if isinstance(detail, dict) else {}
+        self.detail = refusal_detail(raw)
         self.code = str(self.detail.get("code") or "")
 
 
@@ -203,13 +203,11 @@ class _Client:
         self._base, self._token = args.server_url.rstrip("/"), token
         # What a 401 to a call sent without a token adds to its line.
         self._signed_out = "" if token else not_signed_in(args)
-        headers = {"Content-Type": "application/json"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        self._hinted = False
         self._c = httpx.AsyncClient(
             base_url=self._base,
             timeout=60.0,
-            headers=headers,
+            headers=json_headers(token),
             event_hooks={"response": [drop_location]},
         )
 
@@ -221,7 +219,8 @@ class _Client:
         a `loom login` session's token is answered by one refresh and one resend, and a
         call the server's request pool refused before it ran (`shed_wait_s`) by one
         resend after the wait it names: `memory.import_evidence` is a batch op, which
-        the pool refuses before it is full."""
+        the pool refuses before it is full. The client's first refusal for a missing
+        session protection says how a call declares it."""
         import httpx
 
         try:
@@ -242,6 +241,9 @@ class _Client:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
             if r.status_code == 401 and self._signed_out:
                 line += f"; {self._signed_out}"
+            if not self._hinted and (hint := undeclared_hint(refusal_code(r.content))):
+                self._hinted = True
+                line += f"; {hint}"
             raise _OpRefused(line, r.content)
         try:
             data = r.json()

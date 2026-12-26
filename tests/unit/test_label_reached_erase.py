@@ -38,6 +38,7 @@ from server.erasure.store.steps_labels import ReachedDocument
 from server.knowledge.app import legal_holds
 from server.memory.app import labels
 from server.memory.app.labels import Reached
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import label_sets
 from server.operations.base import Role
 from tests.unit import clickhouse_local
@@ -345,6 +346,7 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "waits": [],
         "outside": [],
         "purged": [],
+        "chunks_purged": [],
         "order": [],
         "held": {"doc-held": (3,)},
         "hold_reads": [],
@@ -396,7 +398,12 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return 0 if admitted is None else 2
 
     async def request_purge(spec: Any, org: str, ns: str, **_: Any) -> None:
-        seen["purged"].append(ns)
+        # Both memory indexes hold copies of the reached rows: each takes one request.
+        if spec is MEMORY_CHUNK_INDEX:
+            seen["chunks_purged"].append(ns)
+        else:
+            assert spec is MEMORY_INDEX
+            seen["purged"].append(ns)
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
@@ -450,7 +457,7 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
             "req-made-up-1",
         )
     ]
-    assert sorted(erased["purged"]) == ["c~derived", "d"]
+    assert sorted(erased["purged"]) == sorted(erased["chunks_purged"]) == ["c~derived", "d"]
     assert erased["outside"] == [("c~derived", None, {"doc-held": (4,)}), ("d", None, {})]
     # doc-1 and doc-old's version; a held document stays, so it is not counted erased.
     assert n == 2 * len(steps_labels.REACH_TABLES) + 2
@@ -471,7 +478,7 @@ async def test_a_scoped_plan_erases_only_what_it_admits_and_counts_the_rest(
     # The held document's versions its release takes are not counted outside.
     assert erased["outside"] == [("c~derived", [7], {"doc-held": (4,)}), ("d", [], {})]
     assert {p["ns"] for _sql, p in erased["keys"].sent} == {"c~derived"}
-    assert erased["purged"] == ["c~derived"]
+    assert erased["purged"] == erased["chunks_purged"] == ["c~derived"]
     assert detail["label_outside"] == 4
 
 

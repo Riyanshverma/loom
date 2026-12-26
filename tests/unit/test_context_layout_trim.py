@@ -11,7 +11,7 @@ from server.memory.domain.context_layout import trim_kept
 NONCE = "0" * prompt_fence.NONCE_CHARS
 CLOSE = f"\n<</data {NONCE}>>"
 MARK = "\n...[truncated]"
-# What a cut past 20 characters leaves its mark.
+# The room trim_kept keeps for its mark past a budget of 20 characters.
 MARK_ROOM = 16
 
 

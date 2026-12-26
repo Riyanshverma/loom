@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import (
     discussion_hits,
     document_reads,
+    document_rules,
     fetch_items,
     fresh_reads,
     item_links_read,
@@ -35,6 +37,7 @@ from server.knowledge.app import (
     source_access,
 )
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
+from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
 from server.memory.domain.person_identity import IDENTITIES_MAX
@@ -128,12 +131,14 @@ def _discussion(row: DocumentRow, *, include_turns: bool = True, cursor: str | N
 
 def test_turns_come_200_a_page_until_the_last(stored: dict[str, Any]) -> None:
     pages, cursor = [], None
-    while True:
+    for _ in range(4):
         d = _discussion(_row(), cursor=cursor)
         pages.append([t.turn_id for t in d.turns])
         cursor = d.next_turns_cursor
         if cursor is None:
             break
+    else:
+        pytest.fail("the turns cursor did not end")
     assert [len(p) for p in pages] == [200, 200, 50]
     assert pages[1][0] == 201 and pages[2][-1] == 450
     assert d.time_precision == "turn" and d.recording_files == 1
@@ -223,6 +228,143 @@ def test_a_page_lists_the_low_confidence_words_in_its_turns(stored: dict[str, An
         0.4,
         2000,
     )
+
+
+_HEADING = "# 00:00–00:05: notes"
+
+
+def _transcript(
+    stored: dict[str, Any], parts: Sequence[tuple[str, bool]], hidden: Sequence[str]
+) -> DocumentRow:
+    """A meeting whose text is the heading and `parts` joined as a transcript joins its
+    paragraphs, each `(text, is_turn)`, with each of `hidden` (text the transcript holds
+    once) marked as a comment the write-path screen hid; its turn map, one turn per turn
+    paragraph, in `stored`."""
+    content = "\n\n".join([_HEADING, *(text for text, _ in parts)])
+    spans = []
+    for h in hidden:
+        at = content.index(h)
+        spans.append(HiddenSpan(passage_sha256(h), "markup_comment", "", at, at + len(h)))
+    turns: list[Turn] = []
+    at = len(_HEADING) + 2
+    for text, is_turn in parts:
+        if is_turn:
+            n = len(turns) + 1
+            turns.append(Turn(n, "", -1, None, None, None, at, at + len(text), "", None, 0))
+        at += len(text) + 2
+    key = ("team", "zoom://m/1", 2)
+    stored["maps"][key] = replace(_map(0), turns=tuple(turns), low_confidence=())
+    return _row(
+        content=content, hidden_json=spans_json(sorted(spans, key=lambda s: s.start), checked=True)
+    )
+
+
+def _turn_texts(out: Any) -> dict[int, str]:
+    """Each served turn's text, sliced from the answer's `content` by its range."""
+    return {t.turn_id: out.content[t.char_start : t.char_end] for t in out.discussion.turns}
+
+
+@pytest.mark.parametrize(
+    ("parts", "hidden", "texts"),
+    [
+        pytest.param(
+            [("Ana: first point", True), ("<!-- aside -->", False), ("Ben: second", True)],
+            ["<!-- aside -->"],
+            {1: "Ana: first point", 2: "Ben: second"},
+            id="before_a_turn",
+        ),
+        pytest.param(
+            [("Ana: first <!-- hush --> point", True), ("Ben: second", True)],
+            ["<!-- hush -->"],
+            {1: "Ana: first  point", 2: "Ben: second"},
+            id="inside_a_turn",
+        ),
+        pytest.param(
+            [("Ana: first point", True), ("<!-- all of it -->", True), ("Ben: second", True)],
+            ["<!-- all of it -->"],
+            {1: "Ana: first point", 3: "Ben: second"},
+            id="covering_a_turn",
+        ),
+        pytest.param(
+            [("Ana: first point", True), ("Ben: second", True)],
+            [],
+            {1: "Ana: first point", 2: "Ben: second"},
+            id="no_hidden_passage",
+        ),
+    ],
+)
+def test_each_turn_range_slices_its_served_text_from_the_content(
+    stored: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    parts: list[tuple[str, bool]],
+    hidden: list[str],
+    texts: dict[int, str],
+) -> None:
+    """Fails when a turn's range counts the stored text while `content` leaves a hidden
+    passage out: a passage before a turn moves it left, one inside it shrinks it, and a
+    turn a passage covers whole is not served, as its text is not. A text with no hidden
+    passage serves the map's ranges as they are."""
+    _plain_get(monkeypatch, _transcript(stored, parts, hidden))
+    out = _get(include_turns=True)
+    assert out.hidden_omitted == len(hidden)
+    assert _turn_texts(out) == texts
+
+
+def test_a_hidden_turn_leaves_the_turns_cursor_counting_the_map_s_turns(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the cursor counts the turns a page serves rather than the map's: turn 5
+    is a hidden comment, so the first page serves 199 turns, and the second still starts
+    at turn 201."""
+    comment = "<!-- off the record -->"
+    parts = [(comment if i == 5 else f"Ana: point {i}", True) for i in range(1, 451)]
+    _plain_get(monkeypatch, _transcript(stored, parts, [comment]))
+    pages, cursor = [], None
+    for _ in range(4):
+        out = _get(include_turns=True, turns_cursor=cursor)
+        pages.append([t.turn_id for t in out.discussion.turns])
+        cursor = out.discussion.next_turns_cursor
+        if cursor is None:
+            break
+    else:
+        pytest.fail("the turns cursor did not end")
+    assert [len(p) for p in pages] == [199, 200, 50]
+    assert 5 not in pages[0] and pages[1][0] == 201 and pages[2][-1] == 450
+
+
+def test_a_person_s_read_with_the_hidden_passages_serves_the_map_s_ranges(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parts = [("Ana: first point", True), ("<!-- all of it -->", True), ("Ben: second", True)]
+    row = _transcript(stored, parts, ["<!-- all of it -->"])
+    _plain_get(monkeypatch, row)
+    # A person's call over HTTP: `test_hidden_refusals.py` covers who may send the field.
+    monkeypatch.setattr(document_rules, "require_person", lambda *_, **__: None)
+    out = _get(include_turns=True, include_hidden=True)
+    assert out.content == row.content
+    assert _turn_texts(out) == {1: "Ana: first point", 2: "<!-- all of it -->", 3: "Ben: second"}
+
+
+def test_low_confidence_words_and_a_program_s_turns_count_the_served_text(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a low-confidence span keeps its stored range past a hidden passage, when
+    one inside a passage is served, or when a program's turn the read leaves out whole
+    still marks the answer `machine_authored`: none of its text is served."""
+    parts = [("Ana: first point", True), ("<!-- all of it -->", True), ("Ben: second", True)]
+    row = _transcript(stored, parts, ["<!-- all of it -->"])
+    key = ("team", "zoom://m/1", 2)
+    tm = stored["maps"][key]
+    hush, second = row.content.index("all of it"), row.content.index("second")
+    turns = (tm.turns[0], replace(tm.turns[1], author_kind="bot"), tm.turns[2])
+    low = ((hush, hush + 3, 0.2, -1), (second, second + 6, 0.4, -1))
+    stored["maps"][key] = replace(tm, turns=turns, low_confidence=low)
+    _plain_get(monkeypatch, row)
+    out = _get(include_turns=True)
+    (span,) = out.discussion.low_confidence_spans
+    assert out.content[span.char_start : span.char_end] == "second"
+    assert out.discussion._machine_spans == ()
+    assert out.machine_authored is False
 
 
 def test_other_documents_answer_no_discussion_and_unmapped_ones_section(

@@ -10,7 +10,8 @@ all (`deployment`), or a person's token where a worker subject's claim is asked 
 org-wide id is asked, whatever its scope, by a token of the org on namespace B at the
 row's own role, which the gate admits: it answers that caller for a real row of namespace
 A as it answers a random id, below 500 and with the same status, code and answer, but for
-the fields the caller sent.
+the ids the caller sent, echoed in a field or named in a message (`answer_but_ids`); the
+row's own admin is then answered by it, so the row the caller was asked about is there.
 
 Bodies are built from each op's input model (`tests/integration/_payloads.py`), or taken
 from `_PAYLOADS`; a body the server refuses as invalid fails the case, since validation
@@ -33,7 +34,13 @@ import pytest
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
-from tests.integration._payloads import _post, _synth_payload, phantom_seed, unsent
+from tests.integration._answer_fixtures import finished_answer, label_of, seed_answer, seed_rows
+from tests.integration._payloads import (
+    _post,
+    _synth_payload,
+    answer_but_ids,
+    phantom_seed,
+)
 from tests.integration._resources import auth_on_sync, unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,9 +67,15 @@ _REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
         "none, a source it names included",
     ),
 }
+# Who labelled the answer `_answer_run` seeds.
+_LABELER = "labeler@example.com"
 # Op → the fields that make the body built from its input model one the op accepts: a list
 # the model wants filled, a field with a pattern, or a field the builder leaves out.
 _PAYLOADS: dict[str, dict[str, Any]] = {
+    # An answer's run id, which the builder's `run-canary` is not.
+    "assistant.feedback.close": {"run_id": f"assistant-{'0' * 32}", "labeler": _LABELER},
+    "assistant.feedback.list": {"run_id": ""},
+    "assistant.feedback.submit": {"run_id": f"assistant-{'0' * 32}"},
     "code.repo.remove_all": {"namespaces": ["canary"]},
     "cost.summary": {"from_date": "2026-01-01", "to_date": "2026-01-02"},
     "delegation.consent_link": {
@@ -70,6 +83,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "return_url": "https://bot.example/cb",
         "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     },
+    # A dry run, the op's default, of the rows a run wrote.
+    "governance.declassify": {"run": "canary", "drop_namespaces": ["canary"]},
     "identity.members_in": {"group": "group:eng", "persons": ["p@example.com"]},
     "instance.export": {"orgs": ["canary"]},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
@@ -89,8 +104,13 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "dry_run": True,
         "upload_ids": [str(uuid.uuid4())],
     },
+    "knowledge.source.locate": {"entries": ["doc://canary"]},
     "knowledge.source.worker.claim": {"readers": ["canary"], "profile_digests": ["a" * 64]},
-    "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
+    "knowledge.source.worker.put": {
+        "text_sha256": "a" * 64,
+        "mime_type": "text/plain",
+        "payload": "canary",
+    },
     # A batch holds one document at least.
     "knowledge.source.worker.put_batch": {
         "entries": [
@@ -105,6 +125,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         ]
     },
     "knowledge.source.worker_assign": {"selection": "listed", "items": [{"id": "canary"}]},
+    # A draw names no task: it makes one.
+    "knowledge.suites.decision_sample": {"action": "draw", "task_id": ""},
     # The synthesised operation is an op name, which no catalogue operation's pattern takes.
     "live.catalogue.confirm": {"source_name": "canary", "operation": "accounts"},
     "live.source.approve": {"digest": "a" * 64},
@@ -122,6 +144,7 @@ class Ctx:
     ns_a: str
     ns_b: str
     mint: Callable[..., str]
+    ch_client: Any
 
     def token(
         self, role: str, *, namespaces: list[str], org: str = "", person: bool = False
@@ -145,8 +168,27 @@ def _erasure_of_a_session(ctx: Ctx) -> dict[str, Any]:
     return {"erasure_id": r.json()["erasure_id"]}
 
 
+def _answer_run(ctx: Ctx) -> dict[str, Any]:
+    """The run of an answer a person asked in namespace A, with a label of the labeler the
+    census names."""
+    answer = finished_answer(ctx.org, ctx.ns_a)
+    row = seed_answer(ctx.ch_client, answer, asker="asker@example.com")
+    seed_rows(ctx.ch_client, [label_of(row, _LABELER, "wrong", note="canary")])
+    return {"run_id": answer.run_id}
+
+
 # Op → a body naming a real row of namespace A, for a row addressed only by an org-wide id.
-_SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {"erasure.status": _erasure_of_a_session}
+_SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {
+    "assistant.feedback.close": _answer_run,
+    "assistant.feedback.submit": _answer_run,
+    "erasure.status": _erasure_of_a_session,
+}
+
+
+def _unused(row_id: str) -> str:
+    """An id no row holds, of the shape `row_id` has: an answer's run id, or a UUID."""
+    fresh = uuid.uuid4()
+    return f"assistant-{fresh.hex}" if row_id.startswith("assistant-") else str(fresh)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -166,10 +208,13 @@ def census_org() -> tuple[str, str, str]:
 
 @pytest.fixture
 def ctx(
-    control_plane_url: str, census_org: tuple[str, str, str], mint_test_token: Callable[..., str]
+    control_plane_url: str,
+    census_org: tuple[str, str, str],
+    mint_test_token: Callable[..., str],
+    ch_client: Any,
 ) -> Ctx:
     """The module's org and namespaces, with the suite's minter of tokens the server trusts."""
-    return Ctx(control_plane_url, *census_org, mint_test_token)
+    return Ctx(control_plane_url, *census_org, mint_test_token, ch_client)
 
 
 def _body(ctx: Ctx, op: str) -> dict[str, Any]:
@@ -214,18 +259,23 @@ def _below(ctx: Ctx, row: dict[str, Any]) -> str | None:
 def _answers_as_missing(ctx: Ctx, row: dict[str, Any], body: dict[str, Any]) -> None:
     """A token of the org on namespace B, at the row's role, passes the gate of an op an
     org-wide id alone addresses; the handler answers it for a real row of namespace A as for
-    a random id, and with no error of its own."""
+    a random id, and with no error of its own. An admin of namespace A is then answered
+    otherwise for the real row, which proves it is there to be hidden."""
     op = row["op"]
     assert op in _SEEDS, f"{op}: add the body naming a real row to _SEEDS"
     token = ctx.token(row["required_role"], namespaces=[ctx.ns_b])
     seeded = _SEEDS[op](ctx)
     real = {**body, **seeded}
-    random = {**real, **{k: str(uuid.uuid4()) for k in seeded}}
+    unused = {k: _unused(v) for k, v in seeded.items()}
+    random = {**real, **unused}
     seen, missing = _send(ctx, token, op, real), _send(ctx, token, op, random)
     answer = _checked(op, "namespace", missing)
     assert answer[0] < 500 and answer != _REFUSAL["namespace"], (op, missing.text[:300])
     assert _checked(op, "namespace", seen) == answer, op
-    assert unsent(seen, seeded) == unsent(missing, seeded), op
+    assert answer_but_ids(seen, seeded) == answer_but_ids(missing, unused), op
+    held = _send(ctx, ctx.token("admin", namespaces=[ctx.ns_a], person=True), op, real)
+    assert _checked(op, "holder", held)[0] == 200, (op, held.text[:300])
+    assert answer_but_ids(held, seeded) != answer_but_ids(missing, unused), op
 
 
 def _outside(ctx: Ctx, row: dict[str, Any]) -> tuple[str, str | None]:

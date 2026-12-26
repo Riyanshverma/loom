@@ -19,8 +19,6 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from scripts.gates.testsupport.fault_gate import cases as content_cases
-
 PROFILES = ("postgres", "clickhouse", "lite", "content")
 # The gate's cases: the faults, the invariants (I4 on content shards alone) and the
 # two-store reconciliation.
@@ -322,6 +320,9 @@ def _content(_: int) -> tuple[Phase, ...]:
     """The registered content cases on the Postgres deployment with content shards, whose
     containers setup starts too, then the leakage file against the shards the cases left.
     The gate's own faults run in the postgres profile, and none reaches a shard."""
+    # Here, not at the top: cases.py builds its phases from this module's Phase and Step.
+    from scripts.gates.testsupport.fault_gate import cases as content_cases
+
     return (
         Phase("setup", 22),
         Phase("preload", 8, (Step("preload"), Step("workload_start"))),

@@ -397,12 +397,28 @@ class _XAxis:
     band: float  # an ordinal band's width; 0 on a time or number scale
 
 
-def _thinned(labels: list[tuple[float, str]], width: float) -> tuple[tuple[float, str], ...]:
-    """Every k-th label, so at most `MAX_X_LABELS` show and they fit side by side."""
-    longest = max((min(len(t), LABEL_CHARS) for _, t in labels), default=1)
-    fit = max(1, int(width // (longest * CHAR_W + 8)))
-    k = math.ceil(len(labels) / min(MAX_X_LABELS, fit))
-    return tuple((at, _cut(t, LABEL_CHARS)) for i, (at, t) in enumerate(labels) if i % k == 0)
+def _placed(at: Sequence[float], texts: Sequence[str]) -> tuple[tuple[float, str], ...]:
+    """The labels to show of `texts` at the ascending x positions `at`. Walking from the
+    left, a label shows when it starts 8 px past the end of the last one shown, so no two
+    overlap however the positions bunch. Past `MAX_X_LABELS` positions, it must also lie
+    1/(MAX_X_LABELS - 1) of the span past the last one shown, so at most `MAX_X_LABELS`
+    show. A label that would cross the image's right edge moves inside it; the left margin
+    already holds the widest. The dashboard places its labels the same way."""
+    # Less a hair, so labels a whole step apart are not lost to float error.
+    step = (at[-1] - at[0]) / (MAX_X_LABELS - 1) - 1e-9 if len(at) > MAX_X_LABELS else 0.0
+    shown: list[tuple[float, str]] = []
+    last = end = -math.inf
+    for x, text in zip(at, texts, strict=True):
+        label = _cut(text, LABEL_CHARS)
+        half = len(label) * CHAR_W / 2
+        centre = min(x, WIDTH - half)
+        # The step is measured between the labels' own positions, so moving one in from
+        # the edge cannot drop it.
+        if centre - half < end + 8 or x - last < step:
+            continue
+        shown.append((centre, label))
+        last, end = x, centre + half
+    return tuple(shown)
 
 
 def _x_axis(model: Checked, left: float, right: float) -> _XAxis:
@@ -419,7 +435,7 @@ def _x_axis(model: Checked, left: float, right: float) -> _XAxis:
         band = width / max(1, len(names))
         centre = [left + band * (i + 0.5) for i in range(len(names))]
         at = tuple(centre[index[key]] for key in keys)
-        return _XAxis(at, _thinned(list(zip(centre, names, strict=True)), width), band)
+        return _XAxis(at, _placed(centre, names), band)
     read = _time if model.x_type == "temporal" else _number
     values = [read(p.x) for p in model.points]
     placed = sorted({v for v in values if v is not None})
@@ -436,8 +452,8 @@ def _x_axis(model: Checked, left: float, right: float) -> _XAxis:
     times = [datetime.fromtimestamp(t, UTC) for t in placed]
     monthly = all((t.day, t.hour, t.minute, t.second) == (1, 0, 0, 0) for t in times)
     label = sources.month_label if monthly else sources.day_label
-    shown = [(scale(t.timestamp()), label(t)) for t in times]
-    return _XAxis(tuple(None if v is None else scale(v) for v in values), _thinned(shown, width), 0)
+    labels = _placed([scale(t.timestamp()) for t in times], [label(t) for t in times])
+    return _XAxis(tuple(None if v is None else scale(v) for v in values), labels, 0)
 
 
 def _shape(k: int) -> Shape:

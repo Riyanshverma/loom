@@ -24,6 +24,12 @@ Whether every person in a list is a member of `group`, one of this bot's audienc
 | `group` | `str` | required | The group, as `group:<id>`: one of the bot's registered audience groups. |
 | `persons` | `list[str]` | required | The conversation's members, each an email, a Loom subject, a provisioned `user:<id>` or a person's verified alias. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `all` | `loom_identity_members_in` | `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |

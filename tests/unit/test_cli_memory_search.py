@@ -11,6 +11,10 @@ from typing import Any
 import pytest
 
 from server.cli import _client, shell
+from server.core.errors import ValidationError
+from server.identity.domain import type_tree
+from server.identity.domain.type_tree import TypeEntry
+from server.memory.app import type_filter
 from tests.unit.login_session import empty_home, refreshes, sign_in
 
 
@@ -427,6 +431,66 @@ def test_an_entity_type_is_sent_and_its_type_check_printed(
     assert "entity_type" not in sent[2]
     parsed = _parser().parse_args([*_SEARCH, "--entity-type", "account"])
     assert parsed.entity_type == "account"
+
+
+# The commands the refusals below name, as `loom memory-search` prints them.
+_ON = "--org o --server http://x --namespace n"
+_TYPES = type_tree.build(
+    [
+        TypeEntry("account", "accepted"),
+        TypeEntry("invoice", "accepted"),
+        TypeEntry("vendor", "pending"),
+    ]
+)
+
+
+@pytest.mark.parametrize(
+    ("types", "spelling", "line"),
+    [
+        (
+            _TYPES,
+            "acount",
+            "No entity type acount in 'n'. Accepted types: account, invoice; `loom ontology "
+            f"list --kind entity_type {_ON}` lists them all.",
+        ),
+        (
+            type_tree.EMPTY,
+            "acount",
+            "'n' has no accepted entity types; an admin adds them with `loom ontology set NAME "
+            f"--kind entity_type {_ON} --apply`.",
+        ),
+        (
+            _TYPES,
+            "vendor",
+            "vendor is pending in 'n'; an admin accepts it with `loom ontology accept vendor "
+            f"--kind entity_type {_ON} --apply` before it can filter. Accepted types: account, "
+            f"invoice; `loom ontology list --kind entity_type {_ON}` lists them all.",
+        ),
+    ],
+)
+def test_an_entity_type_refusal_names_the_loom_ontology_commands(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    types: type_tree.TypeTree,
+    spelling: str,
+    line: str,
+) -> None:
+    """Fails when an `--entity-type` that names no accepted type prints the ops the
+    server's text names in place of the CLI's commands, or drops the rest of that text:
+    the accepted types that fix a typo, and who accepts or adds a type."""
+    import httpx
+
+    with pytest.raises(ValidationError) as refused:
+        type_filter.resolve(types, "n", spelling)
+
+    async def _post(self: Any, url: str, json: dict[str, Any], headers: Any) -> httpx.Response:
+        return httpx.Response(422, json={"detail": refused.value.to_detail()})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _post)
+    assert shell._cmd_memory_search(_search_args(entity_type=spelling)) == 1
+    printed = capsys.readouterr()
+    assert printed.err == f"  ✗ memory.search: {line}\n"
+    assert printed.out == ""
 
 
 def test_an_ignored_entity_type_prints_no_hit_and_exits_1(

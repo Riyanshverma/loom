@@ -288,6 +288,12 @@ export function Sources({
                   {!c.verified && (
                     <span className="text-text-muted">{` · not confirmed${c.reason ? ` (${c.reason})` : ""}`}</span>
                   )}
+                  {/* A verified quote: words the answer's own read returned. */}
+                  {c.verified && c.quote && (
+                    <span className="block text-text-muted" data-testid="assistant-source-quote">
+                      “{c.quote}”
+                    </span>
+                  )}
                 </li>
               );
             })}
@@ -298,6 +304,10 @@ export function Sources({
     </div>
   );
 }
+
+// The `| "<quote>"` a doc, memory or live marker may end with: apart by spaces or tabs, and
+// 1 to 2,000 characters holding no double quote or square bracket, as the server parses it.
+const QUOTE_SUFFIX = /[ \t]*\|[ \t]*"[^"[\]\n]{1,2000}"[ \t]*$/;
 
 const KINDS: Record<string, string> = {
   memory: "Memory",
@@ -317,10 +327,11 @@ function liveFacts(c: Citation): string {
 
 /** A citation as the reader knows it: a memory's key, a document's address and section, a
  *  docs page, a code path, a SQL query by its first line, a live call by its operation's
- *  title (its operation when it has none). `detail` (its tooltip) adds the kind and a
- *  memory's version, null where it would add nothing; `versioned`, a memory's key with its
- *  version, tells two rows of one memory apart; `section`, a document's section, tells two
- *  rows of one document apart when they read as its title. */
+ *  title (its operation when it has none); a quote the marker ends with is left out of the
+ *  name. `detail` (its tooltip) adds the kind and a memory's version, null where it would
+ *  add nothing; `versioned`, a memory's key with its version, tells two rows of one memory
+ *  apart; `section`, a document's section, tells two rows of one document apart when they
+ *  read as its title. */
 export function sourceName(c: Citation): {
   name: string;
   detail: string | null;
@@ -340,7 +351,7 @@ export function sourceName(c: Citation): {
     return { name, detail: null };
   }
   if (!new RegExp(`^${CITATION.source}$`).test(c.text)) return { name: c.text, detail: null };
-  const body = c.text.slice(1, -1);
+  const body = c.text.slice(1, -1).replace(QUOTE_SUFFIX, "");
   const kind = body.slice(0, body.indexOf(":"));
   const unkinded = body.slice(kind.length + 1);
   const version = kind === "memory" ? /@v(\d+)$/.exec(unkinded)?.[1] : undefined;

@@ -136,8 +136,8 @@ See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 `POST /v1/assistant/chat/completions` is a [stable route](./operations.md#stable-contracts)
 at contract 1. Its contract pins the body keys it reads (`messages`, `stream` and the
 `loom` options), the whole answer, and the `{"mirrored": true}` head frame and the
-`loom.step`, `loom.text_done`, `loom.chart`, `loom.citations` and `loom.done` events of a
-streamed one.
+`loom.step`, `loom.text_retry`, `loom.text_done`, `loom.chart`, `loom.citations` and
+`loom.done` events of a streamed one.
 Only `user` and `assistant` messages are read: any other role (`system`, `developer`,
 `tool`) is accepted and its message dropped. A message's `content` is text or a list of
 parts, whose `text` parts are read. Any other key of a chat-completions body is accepted
@@ -145,6 +145,9 @@ and not read, and the traffic-class hint (`traffic_class`, `tags`, `consumer`) i
 on every op, outside the contract. `mirrored`, `audience`, `live` and `ignored_args` are
 sent only when set. A client skips a `loom.*` event it does not know, so a new event is
 an additive change ([assistant surfaces](../architecture/assistant.md#surfaces)).
+`loom.text_retry` voids the text streamed before it, which a client that skips it would
+keep, so it is sent only to a request that sets `loom.citation_retry` to true
+([the correction turn](../architecture/assistant.md#the-correction-turn)).
 
 `GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
 `403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
@@ -897,7 +900,7 @@ however often it is sent with its key:
   holds the full list, and the admissions a handler decides itself and records.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
-  `decision.review`) records the namespace that held the row. A retry gets it once
+  `decision.review`, `assistant.feedback.close`) records the namespace that held the row. A retry gets it once
   its caller holds the op's role on that namespace, wherever the row is by then.
   Otherwise the call runs as one sent with no key: the handler answers, as for an
   id no namespace holds where the caller does not reach the row, with no

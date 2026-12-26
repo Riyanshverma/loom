@@ -15,9 +15,9 @@ import pytest
 from loom.ops import APPLIED_FIELDS as SDK_APPLIED_FIELDS
 from pydantic import BaseModel
 
-from scripts.codegen.common import applied_fields
+from scripts.codegen.common import applied_fields, contract_fields
 from server.operations import applied_fields as table
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = "expected_revision"
@@ -59,15 +59,25 @@ def test_every_entry_names_real_fields() -> None:
     op's input (or each of its entries) does not have, or a proof its output does not
     answer: the SDKs would then check a field nobody sends, or raise on every answer.
     The generators' table is the server's with the continuation field of every op that
-    takes `ReplyResume`, and the audience echo of every content read, after it."""
+    takes `ReplyResume`, the audience echo of every content read, and the fields of every
+    op with a contract (`contract_fields`), after it."""
     generated = applied_fields()
     added = {
         name: fields
         for name, fields in generated.items()
         if fields != table.APPLIED_FIELDS.get(name)
     }
+
+    def appended(name: str) -> set[str]:
+        op = OPERATIONS_BY_NAME[name]
+        return {"reply_offset", "audience", *(contract_fields(op) if op.contract else ())}
+
     assert {name: dict(table.APPLIED_FIELDS.get(name, {})) for name in added} == {
-        name: {k: v for k, v in fields.items() if k not in {"reply_offset", "audience"}}
+        name: {
+            k: v
+            for k, v in fields.items()
+            if k in table.APPLIED_FIELDS.get(name, {}) or k not in appended(name)
+        }
         for name, fields in added.items()
     }
     assert all(fields.get("reply_offset", "") == "" for fields in added.values())

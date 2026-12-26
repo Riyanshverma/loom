@@ -106,12 +106,14 @@ FIELD_NAMES = {
 # the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "AssistantAskOutputScreenWithheld",
         "CatalogCardState",
         "CatalogCardType",
         "CatalogSearchHitState",
         "CatalogSearchHitType",
         "ChainNodeDirection",
         "ChainSuggestionWhat",
+        "ChartDroppedReason",
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",

@@ -49,13 +49,12 @@ from server.knowledge.domain import reports as rules
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import reports as reports_store
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The origins of a decision mined from a meeting or a chat.
-_DISCUSSION_ORIGINS = ("meeting", "chat")
 # The document actions a removal record settles.
 _RECORD_KINDS = ("rule_added", "deleted_for_good")
 _GONE = ("removed", "purged")
@@ -218,7 +217,7 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
     )
     if not got.found:
         raise NotFoundError(f"memory {memory_id[:64]!r} was not found")
-    if got.memory_type != "decision" or got.origin not in _DISCUSSION_ORIGINS:
+    if got.memory_type != "decision" or got.origin not in DISCUSSION_ORIGINS:
         raise _not_discussion()
     return {
         "agent": got.agent,

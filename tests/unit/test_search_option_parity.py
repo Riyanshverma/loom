@@ -19,8 +19,9 @@ from server.memory.api.models_loom_search import SearchInput
 ROOT = Path(__file__).resolve().parents[2]
 # The address every op takes from the transport.
 ADDRESS = {"org", "namespace"}
-# The schema keys that carry wording or the MCP listing, not what the option accepts.
-WORDING = {"description", "title", "x-mcp-hidden"}
+# The schema keys that carry wording or the MCP listing, not what the option accepts: an
+# example is printed in the listing and fills the SDKs' contract vectors.
+WORDING = {"description", "examples", "title", "x-mcp-hidden"}
 MODELS: tuple[type[BaseModel], type[BaseModel]] = (SearchInput, KnowledgeSearchInput)
 
 

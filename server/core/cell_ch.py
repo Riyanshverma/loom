@@ -33,6 +33,9 @@ LOG_TABLES = frozenset(
         # A model call's spend is metered under the org a `loom` command's --org names,
         # which no check may have placed: a typo would pin its name to this cell.
         "loom.usage_meter",
+        # context.pack's advice, stored under the org a `loom mentor` command's --org names
+        # as well, which no check may have placed.
+        "loom.stored_advice",
         # Refreshable views reading loom.agent_events.
         "loom.agent_cost_rollup_daily",
         "loom.agent_spend_hourly",

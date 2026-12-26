@@ -64,6 +64,7 @@ class Record:
         self.marker_reads = 0
         self.reads = 0  # statements that read record rows
         self.limits: list[int] = []  # the rows each of them asked for
+        self.bound: list[tuple[str, ...] | None] = []  # the namespaces each was bound to
         # The person row: the identifiers the preview was asked for, hashed.
         self.person: speaker_added.PersonRecord | None = speaker_added.PersonRecord(
             at=SAID,
@@ -82,16 +83,17 @@ class Record:
     def put(self, kind: str, ns: str, key: str, value: dict[str, Any]) -> None:
         self.rows.setdefault((kind, ns), {})[key] = json.dumps(value)
 
-    async def items(self, org, preview_id, kind, after, limit, *, namespaces=(), **_k):
-        """The rows of `kind` of every namespace, or of those of `namespaces`, in
+    async def items(self, org, preview_id, kind, after, limit, *, namespaces=None, **_k):
+        """The rows of `kind` of every namespace (None), or of those of `namespaces`, in
         (namespace, key) order after `after`."""
         assert (org, preview_id) == (ORG, PREVIEW)
         self.reads += 1
         self.limits.append(limit)
+        self.bound.append(None if namespaces is None else tuple(namespaces))
         rows = sorted(
             (ns, key, value)
             for (k, ns), held in self.rows.items()
-            if k == kind and (not namespaces or ns in namespaces)
+            if k == kind and (namespaces is None or ns in namespaces)
             for key, value in held.items()
         )
         return [(kind, *r) for r in rows if after is None or r[:2] > after][:limit]
@@ -333,7 +335,7 @@ async def test_a_page_that_fills_before_rows_that_serve_nothing_is_the_last(
         wants.append(want)
         return [r for r in recorded if after is None or (r[0], r[1]) > after][:want]
 
-    async def serve(rows: Any) -> pe.Served:
+    async def serve(rows: Any, room: int) -> pe.Served:
         for i, (_ns, key, v) in enumerate(rows):
             if not v.get("left_out"):
                 yield i, {"key": key, "text": ""}
@@ -364,7 +366,7 @@ async def test_rows_that_serve_nothing_are_read_a_batch_at_a_time(look_ahead: bo
         asked.append(want)
         return [r for r in recorded if after is None or (r[0], r[1]) > after][:want]
 
-    async def serve(rows: Any) -> pe.Served:
+    async def serve(rows: Any, room: int) -> pe.Served:
         for i, (_ns, key, v) in enumerate(rows):
             if not v.get("left_out"):
                 yield i, {"key": key, "text": ""}
@@ -372,6 +374,84 @@ async def test_rows_that_serve_nothing_are_read_a_batch_at_a_time(look_ahead: bo
     rows, after = await pe._walk(read, serve, None, 1, look_ahead=look_ahead)
     assert [r["key"] for r in rows] == ["z"] and after is None
     assert asked == [2, pe._BATCH + 1]
+
+
+@pytest.mark.parametrize("section", ["derived_rows", "decisions"])
+async def test_a_page_loads_no_more_text_at_once_than_it_has_room_for(
+    record: Record, monkeypatch: pytest.MonkeyPatch, section: str
+) -> None:
+    """After a read whose rows all served nothing, the next read takes a batch of record
+    rows, but loads the text of no more rows at once than the page still takes: here its
+    one row and the one past it that names the next page."""
+    kind = "decision" if section == "decisions" else "memory"
+    outside = {"kind": kind, "basis": "quotes", "namespace": "vault"}
+    record.put(speaker_items.PREVIEW_DERIVED, "sales", "k00", outside)
+    quoted = {"kind": kind, "basis": "quotes", "namespace": "sales"}
+    for n in range(1, 30):
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", f"k{n:02d}", quoted)
+    loaded: list[list[str]] = []
+
+    async def _rows(p, reached, *_shadows):
+        loaded.append([key for _i, key, _v in reached])
+        return [(i, {"key": key, "text": ""}) for i, key, _v in reached]
+
+    async def _admin(org, ns, role):
+        return ns != "vault"
+
+    monkeypatch.setattr(pe, "_derived_rows", _rows)
+    monkeypatch.setattr(pe, "_decision_rows", _rows)
+    monkeypatch.setattr(pe, "key_of", lambda key: ("vault" if key == "k00" else "sales",))
+    monkeypatch.setattr(pe.authz, "row_in_scope", _admin)
+    p = await pe.person(ORG, _scope(), _auth(Role.ORG_ADMIN))
+    rows, after = await pe.page(p, section, None, 1)
+    assert [r["key"] for r in rows] == ["k01"] and after == {"ns": "sales", "key": "k01"}
+    assert record.limits == [2, pe._BATCH + 1]
+    assert loaded == [["k01", "k02"]]
+
+
+@pytest.mark.parametrize("section", ["derived_rows", "decisions"])
+async def test_rows_that_drop_once_loaded_grow_the_next_load(
+    record: Record, monkeypatch: pytest.MonkeyPatch, section: str
+) -> None:
+    """Past a full page the look-ahead has room for one row; rows that drop once loaded
+    (heads gone or withheld) double each next load up to `speaker_added.PAGE`, so the
+    page loads in a few calls, not one a row. Fails when the loads stay one row each, or
+    when they grow past `speaker_added.PAGE`: 60 rows that drop reach a load of 20 where
+    doubling alone would load 32."""
+    kind = "decision" if section == "decisions" else "memory"
+    quoted = {"kind": kind, "basis": "quotes", "namespace": "sales"}
+    for n in range(1, 63):
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", f"k{n:02d}", quoted)
+    loaded: list[int] = []
+
+    async def _rows(p, reached, *_shadows):
+        loaded.append(len(reached))
+        return [(i, {"key": key, "text": ""}) for i, key, _v in reached if key in ("k01", "k62")]
+
+    monkeypatch.setattr(pe, "_derived_rows", _rows)
+    monkeypatch.setattr(pe, "_decision_rows", _rows)
+    monkeypatch.setattr(pe, "key_of", lambda key: ("sales",))
+    p = await pe.person(ORG, _scope(), _auth(Role.ORG_ADMIN))
+    rows, after = await pe.page(p, section, None, 1)
+    assert [r["key"] for r in rows] == ["k01"] and after == {"ns": "sales", "key": "k01"}
+    assert speaker_added.PAGE == 20
+    assert loaded == [1, 1, 2, 4, 8, 16, 20, 10]
+
+
+async def test_the_matched_ids_are_read_from_the_exported_namespaces_alone(
+    record: Record,
+) -> None:
+    """One id each, from the record rows of the namespaces exported: the read is bound to
+    them, so a namespace the export leaves is never read."""
+    ids = [{"kind": "slack", "id_sha256": "a1", "step": "directory"}]
+    record.put(speaker_items.PREVIEW_IDS, "sales", "ids", {"ids": ids})
+    record.put(speaker_items.PREVIEW_IDS, "support", "ids", {"ids": ids})
+    other = [{"kind": "email", "id_sha256": "b2", "step": "search"}]
+    record.put(speaker_items.PREVIEW_IDS, "legal", "ids", {"ids": other})
+    p = await pe.person(ORG, _scope(), None)
+    matched = await pe.matched_ids(p)
+    assert [(m.kind, m.id_sha256, m.step) for m in matched] == [("slack", "a1", "directory")]
+    assert record.bound[-1] == ("sales", "support")
 
 
 async def test_a_derived_row_found_in_two_namespaces_is_served_once(

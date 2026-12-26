@@ -22,7 +22,7 @@ from server.knowledge.app import document_removals, legal_holds, speaker_documen
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.knowledge.store.document_purge import PurgeResult
-from server.knowledge.store.pg_documents import HeadMoved
+from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
 from tests.unit.test_document_removals import DOC_A, DOC_B, _head, _World
 from tests.unit.test_document_removals import world as world  # the fixture
 
@@ -50,6 +50,10 @@ class _Reads:
     async def unpublished_head(self, org: str, namespace: str, read: dict[str, int]) -> str | None:
         return self.kept if self.kept in read else None
 
+    async def head_refusal(self, org: str, namespace: str, uri: str) -> HeadMoved:
+        """`writes.head_refusal` of a head the facts read leaves out."""
+        return HeadUnpublished(uri)
+
     async def unpublished_heads(self, org: str, ns: str, uris: Sequence[str]) -> list[str]:
         self.asked.append((org, ns, list(uris)))
         return [u for u in self.waiting if u in uris]
@@ -63,6 +67,7 @@ def reads(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Reads:
         return None
 
     monkeypatch.setattr(document_removals.writes, "unpublished_head", r.unpublished_head)
+    monkeypatch.setattr(document_removals.writes, "head_refusal", r.head_refusal)
     monkeypatch.setattr(speaker_documents, "unpublished_heads", r.unpublished_heads)
     monkeypatch.setattr(speaker_documents.sources_store, "get_source", no_source)
     return r

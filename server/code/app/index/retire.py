@@ -28,7 +28,9 @@ logger = logging.getLogger("loom.code_index.retire")
 
 # Not purged here: search and hook telemetry and the answer cache (`code_answers`) are
 # deleted by their own saga steps, and so are run links (`code_run_links`), whose
-# `namespace` is the run's, not a code namespace (`run_ledger.delete`).
+# `namespace` is the run's, not a code namespace (`run_ledger.delete`), and the code
+# class's vector index (`code_hnsw`, its staging table and its state), whose partitions
+# `class_vectors.drop` drops: a row delete would stop ClickHouse searching a part's graph.
 KEEP_TABLES: frozenset[str] = frozenset(
     {
         "loom.code_search_trace",
@@ -36,6 +38,9 @@ KEEP_TABLES: frozenset[str] = frozenset(
         "loom.code_hook_events",
         "loom.code_answers",
         "loom.code_run_links",
+        "loom.code_hnsw",
+        "loom.code_hnsw_staging",
+        "loom.code_vector_state",
     }
 )
 

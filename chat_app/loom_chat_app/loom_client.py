@@ -103,6 +103,9 @@ class AnswerResult:
     # Loom that predates labels, never read as False; and how long a label's note may be.
     feedback_recorded: bool | None = None
     feedback_note_chars: int = 0
+    # Why Loom's outbound screen held the answer back from the audience: block or
+    # unavailable; '' when it did not.
+    screen_withheld: str = ""
 
 
 @dataclass(frozen=True)
@@ -375,8 +378,9 @@ class LoomClient:
         """The events of the answer to `req`: a `Step` at each progress event, a
         `TextRetry` when the answer writes its text again, then `Final` once the stream
         ended. Text pieces never surface: nothing is posted before the answer is whole
-        and its citations are checked. A cancelled caller closes the stream, and Loom
-        then releases the turn key. Every SDK error is raised as a `LoomFailure`; the bot
+        and its citations are checked, so the answer asks for the correction turn, whose
+        voided text is never shown. A cancelled caller closes the stream, and Loom then
+        releases the turn key. Every SDK error is raised as a `LoomFailure`; the bot
         login's agent is built, and refused, when the client is."""
         asker = req.asker
         unmapped = {UNMAPPED_HEADER: asker.platform_user} if asker.kind == "unmapped" else {}
@@ -391,6 +395,7 @@ class LoomClient:
                     on_behalf_of=asker.subject if asker.kind == "person" else None,
                     extra_headers=unmapped,
                     progress=True,
+                    citation_retry=True,
                     **req.options,
                 ):
                     if isinstance(event, AssistantProgress):
@@ -525,4 +530,5 @@ def _result(answer: AssistantAnswer) -> AnswerResult:
         answer.charts_dropped,
         done.feedback_recorded if done else None,
         done.feedback_note_chars if done else 0,
+        answer.screen_withheld,
     )

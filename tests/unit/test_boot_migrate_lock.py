@@ -151,7 +151,7 @@ def booting(monkeypatch, tmp_path):
     monkeypatch.setattr(mig, "_dimensions_setting_known", lambda ch: False)
     monkeypatch.setattr(mig, "ledger_uses_replicated_mergetree", lambda ch, configured: False)
     monkeypatch.setattr(mig, "_run_file", statements)
-    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, **_: None)
 
     async def unfenced(ch, migrate, *, enabled, pending):
         # The provider fence has its own tests (test_boot_provider_fence.py).

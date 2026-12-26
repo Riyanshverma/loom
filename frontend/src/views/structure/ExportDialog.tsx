@@ -9,20 +9,30 @@ import { docsCount, docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { mibUp, PLAN_LIMIT_MIB, PLAN_MAX_BYTES } from "./planLimit";
 
 const FORMATS: ChoiceOption<OntologyFileFormat>[] = [
   { value: "yaml", label: docsText("ui.structure.export.yaml") },
   { value: "json", label: docsText("ui.structure.export.json") },
 ];
 
-/** What an export wrote, for the page's status line: how many terms the file holds, then
- *  what it left out. */
-export function exportedWords({ terms, partial }: Pick<OntologyExport, "terms" | "partial">): string {
+/** What an export wrote, for the page's status line: how many terms the file holds, what
+ *  it left out, then, for a file past the UTF-8 bytes a plan reads, that it applies in
+ *  parts. */
+export function exportedWords({
+  document,
+  terms,
+  partial,
+}: Pick<OntologyExport, "document" | "terms" | "partial">): string {
   const said = [docsCount("ui.structure.export.done", terms)];
   if (partial.code_refs_hidden > 0) said.push(docsCount("ui.structure.export.refs_hidden", partial.code_refs_hidden));
   if (partial.unreadable.length > 0) {
     const names = partial.unreadable.join(", ");
     said.push(docsCount("ui.structure.export.unreadable", partial.unreadable.length, { names }));
+  }
+  const bytes = new TextEncoder().encode(document).length;
+  if (bytes > PLAN_MAX_BYTES) {
+    said.push(docsText("ui.structure.export.past_plan", { size: mibUp(bytes), limit: PLAN_LIMIT_MIB }));
   }
   return said.join(" ");
 }

@@ -472,7 +472,7 @@ def namespaces(monkeypatch: pytest.MonkeyPatch) -> _Namespaces:
         return identity
 
     monkeypatch.setattr(login, "verify_password_off_loop", verify)
-    monkeypatch.setattr(login, "_with_restricted_grants", as_is)
+    monkeypatch.setattr(login, "_with_org_admin", as_is)
     return fake
 
 

@@ -13,7 +13,7 @@ from server.clients._retry import call_budget, unavailable_after_retries
 from server.llm import customer, traits
 from server.llm.client import LLMResult
 from server.llm.json_text import strip_code_fence
-from server.observability.genai import generation_span
+from server.observability.genai import ProviderCall, provider_call
 from server.observability.provider_health import recording
 from server.settings import settings
 
@@ -42,27 +42,28 @@ def _result(model: str, data: dict[str, Any], *, json_mode: bool) -> LLMResult:
     )
 
 
-def _record(span: Any, result: LLMResult, system: str, user: str) -> None:
+def _record(gen: ProviderCall, result: LLMResult, system: str, user: str) -> None:
     try:
         from server.observability.cost_accumulator import is_priced, named_price, report_llm
 
         read, written = result.cached_input_tokens, result.cache_write_input_tokens
         price = named_price("bedrock", result.model)
-        report_llm(
+        cost = report_llm(
             price,
             result.tokens_in - read - written,
             result.tokens_out,
             cache_read=read,
             cache_write_5m=written,
         )
-        span.record_usage(
+        gen.record_usage(
             result.tokens_in,
             result.tokens_out,
             priced=is_priced(price),
             cached_input_tokens=read,
             cache_write_5m_tokens=written,
+            cost_usd=cost,
         )
-        span.record_content(system=system, user=user, output=result.text)
+        gen.record_content(system=system, user=user, output=result.text)
     except Exception:  # noqa: BLE001 — telemetry must not fail a completion
         pass
 
@@ -98,7 +99,7 @@ class BedrockLLMClient:
         }
         if system:
             payload["system"] = [{"text": system}]
-        with generation_span(provider=self.provider, model=self.model) as span:
+        with provider_call(provider=self.provider, model=self.model) as gen:
             # One retry budget for both sends: a refused-field resend gets no second one.
             with (
                 unavailable_after_retries(self.provider, self.model),
@@ -113,7 +114,7 @@ class BedrockLLMClient:
                     request_timeout_s=settings.llm_request_timeout_s,
                     total_s=settings.llm_retry_total_s,
                     upstream=self.provider,
-                    on_attempt=span.note_attempt,
+                    send=gen.send,
                 )
                 async with asyncio.timeout(settings.llm_request_timeout_s):
                     try:
@@ -128,5 +129,5 @@ class BedrockLLMClient:
                         config.pop(name)
                         data = await send()
                 result = _result(self.model, data, json_mode=json_mode)
-            _record(span, result, system, user)
+            _record(gen, result, system, user)
         return result

@@ -26,7 +26,7 @@ from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import STRATA_PERSON_UP_TO
 from server.knowledge.app import decision_strata as app
 from server.knowledge.app.copy_freshness import Withheld
-from server.knowledge.domain import addresses
+from server.knowledge.domain import addresses, hidden_text
 from server.knowledge.domain.decision_strata import SampleRule
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store import documents
@@ -358,6 +358,45 @@ async def test_a_draw_takes_no_document_the_readers_label_condition_leaves_out(
     linked = ["doc://open", "doc://held", "doc://derived"]
     at = await store.documents_at(ORG, NS, ["wiki"], linked)
     assert [r["source_uri"] for r in at] == ["doc://open"]
+
+
+def _marked(uri: str, reason: str) -> str:
+    """A live document of the source `wiki` at `uri` whose text holds one passage hidden
+    for `reason`."""
+    text, passage = "Ship it <!-- x --> now.", "<!-- x -->"
+    start = text.index(passage)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(passage), reason, "", start, start + len(passage)
+    )
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, metadata,"
+        f" version, hidden_checked, hidden_json) VALUES ('{ORG}', '{NS}', {_quoted(uri)},"
+        f" {_quoted(text)}, [], {_quoted(json.dumps({'source_name': 'wiki'}))}, 1, 1,"
+        f" {_quoted(hidden_text.spans_json([span], checked=True))})"
+    )
+
+
+async def test_a_draw_takes_no_document_holding_a_detected_hidden_passage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a draw samples, or joins to a set, a document a report never scores: one
+    holding a passage reads leave out (an HTML comment, a held secret). A hidden slide is
+    served, so its document is drawn."""
+    local = LocalCH(
+        ddl("documents"),
+        _docs_of(2, "doc://plain"),
+        _marked("doc://comment", hidden_text.COMMENT),
+        _marked("doc://held", hidden_text.HELD),
+        _marked("doc://slide", "hidden_slide"),
+    )
+    monkeypatch.setattr(store.ch, "get_client", lambda: local)
+    found = await store.document_candidates(
+        ORG, [NS], ["wiki"], seed=1, per=10, since=EVER[0], until=EVER[1]
+    )
+    drawn = ["doc://plain0", "doc://plain1", "doc://slide"]
+    assert sorted(r["source_uri"] for r in found) == drawn
+    at = await store.documents_at(ORG, NS, ["wiki"], ["doc://comment", "doc://held", *drawn])
+    assert sorted(r["source_uri"] for r in at) == drawn
 
 
 def _end(

@@ -153,6 +153,7 @@ async def _edge_from(
     stored = doc.metadata if isinstance(doc.metadata, dict) else json_object(doc.metadata or "")
     metadata = {**stored, "_tags": doc.tags or [], "_user_id": uploader}
     if not timed:
+        metadata.pop("source_created_at", None)
         metadata.pop("source_modified_at", None)
     await lineage.record_mined(org, ns, key, ns, uri, SECTION, quote, metadata)
 

@@ -27,9 +27,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   the request's, else the code plane's for code.*, else the verified token's own
   org. A namespace is never authorized without an org:
   that is a refusal (IDENTITY_INCOMPLETE), not a flat-role pass.
-- `with_branch_name`: a code op's `namespace` spelled `<repository>@<branch>` becomes
-  the namespace of that branch, before validation, so the gate below authorizes the
-  namespace it names exactly as it does any other.
+- `with_branch_name`: a code op's `namespace` spelled `<repository>@<branch>`, or a
+  vector search op's (`namespace_resolve.BRANCH_NAMED_OPS`), becomes the namespace of
+  that branch, before validation, so the gate below authorizes the namespace it names
+  exactly as it does any other.
 - `with_single_user_identity`: on a single-user server, a call with no token
   gets the install's org, and on the everyday memory and search ops
   (SINGLE_USER_FILLED_OPS) its namespace and the op's agent, where it left
@@ -364,8 +365,9 @@ async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool
 async def with_branch_name(
     op: Operation, args: dict[str, Any], auth: AuthInfo | None
 ) -> dict[str, Any]:
-    """The arguments with a code op's `namespace` spelled `<repository or
-    namespace>@<branch>` replaced by the namespace that indexes that branch
+    """The arguments with the `namespace` of an op that may name a branch
+    (`namespace_resolve.names_branch`) spelled `<repository or namespace>@<branch>`
+    replaced by the namespace that indexes that branch
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
     that is not that form, or names no repository, is left for the gate to refuse; a
@@ -373,13 +375,14 @@ async def with_branch_name(
     counts as none.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
+    from server.transport import namespace_resolve as nr
+
     name = args.get("namespace")
-    if not (isinstance(name, str) and "@" in name and op.name.startswith("code.")):
+    if not (isinstance(name, str) and "@" in name and nr.names_branch(op.name)):
         return args
     org = resolve_org(op, args.get("org"), auth)
     if org is None:
         return args
-    from server.transport import namespace_resolve as nr
 
     async def readable(ns: str) -> tuple[bool, bool]:
         return (True, False) if auth is None else await may_read(auth, org, ns)

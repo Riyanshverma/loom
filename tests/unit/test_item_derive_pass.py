@@ -34,6 +34,7 @@ import contextlib
 import json
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -493,7 +494,16 @@ class _World:
             src = next(s for s in self.sources if s.org == org)
             self.record(src, uri, {}, state="pending", namespace=ns)
 
-    async def defer_links(self, org: str, ns: str, rows: Sequence[DocumentRow]) -> None:
+    async def defer_links(
+        self,
+        org: str,
+        ns: str,
+        rows: Sequence[DocumentRow],
+        *,
+        charged: AbstractSet[str] = frozenset(),
+    ) -> None:
+        # A copy `charged` holds is marked pending too; only the catch-up's retry delay
+        # reads that it failed alone.
         for r in rows:
             self._pending(org, ns, r.source_uri)
 

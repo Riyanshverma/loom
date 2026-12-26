@@ -6057,6 +6057,68 @@ def test_a_default_answer_set_waits_for_the_fleet(
     assert sent == []
 
 
+_VECTORS = "sdk/testdata/stable_op_vectors.json"
+
+
+@pytest.mark.parametrize(
+    ("ignored", "raised", "checked", "failures"),
+    [
+        pytest.param("snippet_chars", True, ["snippet_chars"], 0, id="raised"),
+        pytest.param("snippet_chars", False, ["snippet_chars"], 1, id="not-raised"),
+        pytest.param(None, False, [], 0, id="base-knows-every-field"),
+    ],
+)
+def test_a_search_field_the_base_build_ignores_makes_the_sdk_raise(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ignored: str | None,
+    raised: bool,
+    checked: list[str],
+    failures: int,
+) -> None:
+    """Fails when the case passes an SDK that does not raise for a field N-1 named, or
+    checks one N-1 applied."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[assignment]
+        "N-1": SimpleNamespace(tree=tmp_path, url="http://base.invalid"),
+        "N": SimpleNamespace(tree=mixed_version.ROOT, url="http://head.invalid"),
+    }
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.token, scenario.failures = "token", []
+    posted: list[dict[str, Any]] = []
+
+    def post(url: str, json: dict[str, Any], **_: Any) -> SimpleNamespace:
+        assert url == "http://base.invalid/v1/search.query"
+        posted.append(json)
+        named = [ignored] if ignored in json else []
+        return SimpleNamespace(status_code=200, json=lambda: {"ignored_args": named})
+
+    sent: list[str] = []
+
+    async def not_applied(field: str, _send: Callable[[Any], Awaitable[object]]) -> bool:
+        sent.append(field)
+        return raised
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.pinned_fields_across()
+    assert (sent, len(scenario.failures)) == (checked, failures)
+    assert posted and all(body["org"] == "org" for body in posted)
+
+
+def test_no_search_field_is_sent_to_a_base_build_whose_vectors_hold_them_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / _VECTORS).parent.mkdir(parents=True)
+    (tmp_path / _VECTORS).write_bytes((mixed_version.ROOT / _VECTORS).read_bytes())
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path, url="http://base.invalid")}  # type: ignore[assignment]
+    scenario.failures = []
+    monkeypatch.setattr(mixed_version.httpx, "post", lambda *a, **k: pytest.fail("sent"))
+    scenario.pinned_fields_across()
+    assert scenario.failures == []
+
+
 _METHOD_HITS: Final = [{"source_uri": "gate://methods/3", "distance": 0.56}]
 _STRAY_HITS: Final = [{"source_uri": "gate://methods/1", "distance": 0.61}]
 

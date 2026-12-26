@@ -17,6 +17,7 @@ import httpx
 import pytest
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api import ops as assistant_ops
 from server.assistant.app import outcomes as app_outcomes
 from server.assistant.app import routes, runtime, tools
 from server.assistant.domain import outcomes
@@ -573,6 +574,12 @@ def test_every_raise_names_a_known_reason() -> None:
         "org_wide",
         "no_read",
     }
+    # `assistant.feedback.close`'s refusal of an admin who does not read every namespace
+    # the answer read. The feedback ops take no outcome, so the table never reads it.
+    unannotated = {"note_unreadable"}
+    assert all(
+        op.error_detail is None for op in assistant_ops.OPERATIONS if op.name != "assistant.ask"
+    )
     for path in assistant:
         for call in _calls_of(ast.parse(path.read_text()), "AuthInsufficientError"):
             reasons = _reasons_of(call)
@@ -580,8 +587,9 @@ def test_every_raise_names_a_known_reason() -> None:
                 # A check that could not run (row 13) names no reason.
                 assert reasons == {None}, f"{path}:{call.lineno}"
                 continue
-            assert reasons <= access, f"{path}:{call.lineno}"
-            for reason in reasons:
+            allowed = access | (unannotated if path.name == "feedback.py" else set())
+            assert reasons <= allowed, f"{path}:{call.lineno}"
+            for reason in reasons - unannotated:
                 row = outcomes.outcome_row("AUTH_INSUFFICIENT", reason)
                 assert row.outcome in ("refused", "misconfigured")
     assert {

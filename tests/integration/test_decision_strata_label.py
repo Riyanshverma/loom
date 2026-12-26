@@ -159,7 +159,7 @@ async def _add_item(
     from server.knowledge.store import decision_strata as store
 
     (template,) = await store.items_page(org, namespace, task_id, after="", limit=1)
-    heads = await live_heads(org, [{"namespace": item_namespace, "source_uri": source_uri}])
+    heads = await live_heads(org, [(item_namespace, source_uri)])
     kind = str(columns.get("item_kind", template["item_kind"]))
     item_id = sampled_id(task_id, kind, item_namespace, key or source_uri)
     row = template | {

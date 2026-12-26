@@ -481,6 +481,7 @@ async def test_findings_carry_the_contract_and_cite_the_live_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     revision = {
+        "namespace": "ns",
         "memory_key": "k1",
         "id": "00000000-0000-0000-0000-000000000001",
         "version": 7,

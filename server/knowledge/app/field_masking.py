@@ -502,20 +502,26 @@ def _record(counts: Counter[str], surface: str) -> None:
 
 
 def _moved_turns[D: (DiscussionHit, DiscussionDocument)](d: D, text: MaskedText) -> D:
-    """`d` with its turns' and low-confidence spans' offsets moved into the masked `text`
-    they point into."""
+    """`d` with the offsets of its turns, its low-confidence spans and a document's
+    program turns (`_machine_spans`) moved into the masked `text` they point into, which
+    the answer's `range` counts."""
+
+    def at(start: int, end: int) -> tuple[int, int]:
+        return text.at(start), text.at(end, end=True)
 
     def moved[S: (Turn, LowConfidenceSpan)](s: S) -> S:
-        return s.model_copy(
-            update={"char_start": text.at(s.char_start), "char_end": text.at(s.char_end, end=True)}
-        )
+        start, end = at(s.char_start, s.char_end)
+        return s.model_copy(update={"char_start": start, "char_end": end})
 
-    return d.model_copy(
+    out = d.model_copy(
         update={
             "turns": [moved(t) for t in d.turns],
             "low_confidence_spans": [moved(s) for s in d.low_confidence_spans],
         }
     )
+    if isinstance(out, DiscussionDocument):
+        out._machine_spans = tuple(at(start, end) for start, end in out._machine_spans)
+    return out
 
 
 # ------------------------------------------------------------------ search
@@ -624,7 +630,7 @@ def mask_entity(
     if not hidden:
         return
     unknown = columns is None and catalogue_of(entity.origin) is not None
-    first = min(hidden.values()) if unknown else ""
+    first = min(hidden.values())
 
     def class_of(*names: str) -> str | None:
         """The class of the first of `names` hidden: `first` when the columns are unknown."""

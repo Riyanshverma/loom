@@ -355,6 +355,11 @@ def test_shape_masks_literals() -> None:
     assert corpus.masked_head("SELECT 'x', 42") == "SELECT ?, ?"
 
 
+def test_a_comment_with_an_apostrophe_leaves_the_head() -> None:
+    sql = "SELECT k -- the row's key\nFROM t WHERE v = 'x'"
+    assert corpus.masked_head(sql) == "SELECT k FROM t WHERE v = ?"
+
+
 def test_drive_defects_are_moved_symbols_not_stub_rows() -> None:
     assert corpus.is_drive_defect(AttributeError("module 'server.x' has no attribute 'f'"))
     assert corpus.is_drive_defect(TypeError("f() got an unexpected keyword argument 'y'"))

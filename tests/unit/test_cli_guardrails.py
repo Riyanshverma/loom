@@ -220,7 +220,7 @@ def test_the_constants_are_the_servers() -> None:
         for group, parser in _subcommands(family).items()
         for action in _subcommands(parser)
     }
-    assert set(cli_guardrails.NEEDS) == registered and len(registered) == 7
+    assert set(cli_guardrails.NEEDS) == registered and len(registered) == 12
 
 
 def test_rules_show_with_a_namespace_reads_its_scope_and_prints_three_blocks(
@@ -676,7 +676,8 @@ def test_a_403_names_the_role_needed(
         ("never-save", "remove"): (REMOVE, named),
         ("never-save", "sweep"): (SWEEP, named),
     }
-    assert set(runs) == set(cli_guardrails.NEEDS)
+    # The screen-terms group's are tests/unit/test_cli_screen_terms.py's.
+    assert set(runs) == {k for k in cli_guardrails.NEEDS if k[0] != "screen-terms"}
     refusal = {"code": "AUTH_INSUFFICIENT", "message": "this call needs a higher role"}
     for (group, action), (op, flags) in runs.items():
         server.refusals = {op: (403, refusal)}

@@ -88,6 +88,8 @@ CORE_IO = (
     "server.core.audit_keys",
     "server.core.pg_audit_keys",
     "server.core.vectors.index.staging",
+    "server.core.vectors.index.class_store",
+    "server.core.vectors.index.class_index",
 )
 # Core modules a CORE_IO prefix names by spelling alone, which do no I/O: the bound
 # parameter renderers a domain's SQL builder binds a list with.
