@@ -1304,6 +1304,33 @@ def test_an_event_counts_the_members_its_readers_may_not_see(
     assert not {f for _, f in journal_widening._NAMED} & {"namespaces", "ns_roles"}
 
 
+def test_the_label_settings_report_names_the_changes_an_admin_can_redo(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table = "loom.namespace_label_settings"
+    old = {
+        "org": "acme",
+        "namespace": "team",
+        "default_label": ["vault", "staff"],
+        "working_for": [],
+    }
+    new = {**old, "default_label": ["staff"], "working_for": ["triage"]}
+    rows = _records(table, old, new, T0 + timedelta(minutes=1))
+    store = _Store(monkeypatch, (table, old))
+    run = _run(_journal(ring, rows))
+
+    assert _reconciled(run) == 0
+    [event] = store.events
+    assert event["subject"]["ids"] == {"default_label": "1 removed", "working_for": "1 added"}
+    subject = json.dumps(event["subject"])
+    assert [m for m in ("vault", "triage") if m in subject] == []
+    # The operator's report names them, for the operator to put back.
+    [change] = run.report.widening
+    assert change.members == {"default_label": ["vault"], "working_for": ["triage"]}
+    assert "`namespace.register`" in change.redo and "`collection.settings_set`" in change.redo
+    assert "Governance tab" in change.redo
+
+
 def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> None:
     """Fails when a field rule adds a set the report neither names nor holds back as
     values: name it here, or add it to `_VALUES` when its members are values."""
@@ -1311,6 +1338,8 @@ def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> N
     assert journal_widening._VALUES <= sets
     assert sets - journal_widening._VALUES == {
         ("loom.namespaces", "released_aliases"),
+        ("loom.namespace_label_settings", "default_label"),
+        ("loom.namespace_label_settings", "working_for"),
         ("loom.namespace_grants", "field_classes"),
         ("loom.legal_holds", "targets"),
         ("loom.principal_groups", "members"),

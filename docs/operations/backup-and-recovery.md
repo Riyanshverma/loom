@@ -2113,17 +2113,18 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   directory user's subjects and a service account's roles. A list of them longer than 300
   characters names its first members and counts the rest. Any other set's members are
   counted (`2 removed`): a bot's, service account's or consent's namespaces, a bot's
-  audience groups and companion writer, a consent's audiences, a hold's targets, a
-  repository's audience grants, a repository group's members, a source group's members, a
-  namespace's released aliases, a bot's keys, return URIs and label mappings, a source's
-  label mappings and a keep-out entry's document digests. The report names every member an
-  event counts under `members` for the operator to put back, except keys, URIs, label
-  mappings and document digests, which are values. It names the change in plain words
-  (`label`), the dashboard control that makes it again (`control`, `—` where none does) and
-  how (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how
-  to redo it. A change whose restored row cannot be read by its key (a Postgres head keyed
-  apart from its record) has `checked` false, and both say "not checked: confirm before
-  redoing": the restored store may hold it.
+  audience groups and companion writer, a consent's audiences, a grant's field classes, a
+  hold's targets, a repository's audience grants, a repository group's members, a source
+  group's members, a namespace's released aliases, its default label and the bots it works
+  for, a bot's keys, return URIs and label mappings, a source's label mappings and a
+  keep-out entry's document digests. The report names every member an event counts under
+  `members` for the operator to put back, except keys, URIs, label mappings and document
+  digests, which are values. It names the change in plain words (`label`), the dashboard
+  control that makes it again (`control`, `—` where none does) and how (`redo`). Audit log
+  → Events prints it as "Not re-applied after a restore", with how to redo it. A change
+  whose restored row cannot be read by its key (a Postgres head keyed apart from its
+  record) has `checked` false, and both say "not checked: confirm before redoing": the
+  restored store may hold it.
 - A change is one write: its records share the write's id (`write_id` in each body). The
   widening part of a change that also restricted is `widening part`: a bot whose ceiling
   lost one namespace and gained another has its loss made again and its gain listed, and a
