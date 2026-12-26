@@ -49,8 +49,9 @@ def _offline_assistant(control_plane_url: str) -> None:
 
 
 def _session(mint: Callable[..., str], org: str, subject: str, *roles: str) -> str:
-    """A signed-in session of the person `subject`, pinned to no user, so an audience may
-    narrow its reads, and long enough for an answer."""
+    """A signed-in session of the person `subject`: pinned to no user, so an audience may
+    narrow its reads, first-party, so an org admin's own authority holds on it
+    (`authz.org_wide_admin`), and long enough for an answer."""
     return mint(
         org=org,
         namespaces=["*"],
@@ -58,6 +59,7 @@ def _session(mint: Callable[..., str], org: str, subject: str, *roles: str) -> s
         subject=subject,
         is_service_account=False,
         session_id=uuid.uuid4().hex,
+        first_party=True,
         ttl_seconds=1800,
     )
 

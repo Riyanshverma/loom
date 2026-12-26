@@ -297,7 +297,7 @@ async def test_two_hundred_deliveries_in_ten_minutes_start_at_most_six_turns(
     gap_s = settings.knowledge_source_sync_request_gap_seconds
     assert gap_s == 120  # ten minutes hold five gaps: six turns at most
     async with _push_app(mint_test_token, monkeypatch, org=org, namespace=NS) as admin:
-        await admin.post("namespace.register", owner_email="owner@example.com")
+        await admin.post("namespace.register", owner_email="test-suite")
         await admin.post(
             "knowledge.source.add",
             name=name,

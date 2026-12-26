@@ -76,7 +76,7 @@ async def test_adding_a_source_leaves_every_listing_byte_identical(
         served,
         admin,
         "namespace.register",
-        {"org": org, "namespace": ns, "owner_email": "o@example.com"},
+        {"org": org, "namespace": ns, "owner_email": "test-suite"},  # the admin's subject
     )
     assert r.status_code == 200, r.text[:300]
     before = await _listings(served, viewer, monkeypatch)

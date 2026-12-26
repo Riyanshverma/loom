@@ -153,8 +153,7 @@ def _spied(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 async def fetched(
     monkeypatch: pytest.MonkeyPatch, live_targets: LiveTargets, mint_test_token: Any, ch_client: Any
 ) -> AsyncIterator[Fetched]:
-    from server.auth import machines
-    from server.core import keyed_hash
+    from server.core import instances, keyed_hash
     from server.knowledge.app import item_links_read, item_links_write
     from server.memory.app import entity_read, entity_records
     from server.memory.domain.entity_kinds import EntitySpec, LiveBinding, record_input
@@ -164,7 +163,7 @@ async def fetched(
         return True
 
     # The gates are their own tests'; a test key keeps the deployment's out of this one.
-    for module in (machines, entity_read, item_links_read):
+    for module in (instances, entity_read, item_links_read):
         monkeypatch.setattr(module, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})

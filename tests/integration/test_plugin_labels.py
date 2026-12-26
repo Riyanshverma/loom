@@ -83,21 +83,24 @@ def world(control_plane_url: str) -> dict[str, str]:
         pytest.skip("the stored note is read from ClickHouse")
     url, org, tag = control_plane_url, unique_org("plugin-labels"), uuid.uuid4().hex[:6]
     person, teammate = f"maya-{tag}", f"sam-{tag}"
+    # The admin owns each namespace it registers: an owner is the caller or a person of
+    # the org.
+    owner = "ci-admin"
     admin = mint_token(
-        subject="ci-admin",
+        subject=owner,
         org=org,
         namespaces=["*"],
         roles=["org_admin", "admin", "writer"],
         ttl_seconds=900,
     )
     for namespace in (NOTES, RESTRICTED, LABELLED):
-        register = {"org": org, "namespace": namespace, "owner_email": "owner@example.com"}
+        register = {"org": org, "namespace": namespace, "owner_email": owner}
         _ok(url, admin, "namespace.register", register)
     turned = _ok(
         url,
         admin,
         "namespace.register",
-        {"org": org, "namespace": LABELLED, "owner_email": "owner@example.com", SETTING: True},
+        {"org": org, "namespace": LABELLED, "owner_email": owner, SETTING: True},
     )
     assert turned[SETTING] is True, turned
     held = (
