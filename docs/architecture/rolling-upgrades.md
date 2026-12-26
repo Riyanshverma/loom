@@ -22497,6 +22497,17 @@ in ClickHouse as before.
      `tests/integration/test_mixed_version_decision_lineage.py` checks the gate and an
      older rewrite; the mixed-version gate does not check this rule.
 
+924. **A label or adjudication with a pointer to an item whose document is gone answers
+     409 `item_changed`** (no migration, nothing stored, no wire field added or removed):
+     nothing is gated. N names each such item in `items`, as it names a drifted one. N-1
+     answers a pointer to a gone plain document 422 `invalid_labels`, its span outside
+     the item, and accepts one to a gone meeting or chat by its pinned turn map, so the
+     label it stores can leave that gold out of every figure while the item stays gone. A
+     client that points to another item of the set that states the decision is answered
+     the same by both builds. A rollback needs no step.
+     `tests/unit/test_decision_strata_label.py` checks N; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

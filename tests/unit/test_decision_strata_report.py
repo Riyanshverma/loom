@@ -797,11 +797,13 @@ async def test_a_unit_of_counted_and_unknown_gold_counts_and_names_only_the_coun
     # A set of a2, a meeting; b2, a chat with one label; and c2, a document. a2's gold
     # points to b2, still being labelled, and to c2's, so it is unknown while c2's counts,
     # and the two form one unit. A mined decision naming Ana its owner quotes a2 and c2:
-    # it pairs with both, c2's gold is recalled with its owner, and a2's counts nowhere.
+    # it pairs with both, c2's gold is recalled with its owner, and a2's counts nowhere,
+    # so its owner is never read.
     ad = ds.GoldDecision(
         "ad",
         "a2",
         (ds.Span(0, 0, 9),),
+        owner=ds.Span(0, 0, 3),
         same_as=(ds.Pointer("b2", ds.Span(0, 0, 9)), ds.Pointer("c2", ds.Span(0, 0, 9))),
     )
     cd = ds.GoldDecision("cd", "c2", (ds.Span(0, 0, 9),), owner=ds.Span(0, 0, 3))
@@ -815,7 +817,7 @@ async def test_a_unit_of_counted_and_unknown_gold_counts_and_names_only_the_coun
     for item_id, row in rows.items():
         world.add(row)
         world.rows += _labelled(row, labels[item_id])
-    world.texts[(NS, "doc://c2")] = "Ana ships it."
+    world.texts[(NS, "doc://a2")] = world.texts[(NS, "doc://c2")] = "Ana ships it."
     quotes = tuple((NS, f"doc://{i}", 2, 6) for i in ("a2", "c2"))
     world.mined = [MinedOn(NS, "decision:k1", quotes, owner="Ana")]
 
@@ -824,8 +826,29 @@ async def test_a_unit_of_counted_and_unknown_gold_counts_and_names_only_the_coun
     assert (document.decision_recall.hits, document.decision_recall.n) == (1, 1)
     assert (document.owner_recall.hits, document.owner_recall.n) == (1, 1)
     assert (meeting.decision_recall.hits, meeting.decision_recall.n) == (0, 0)
+    assert meeting.owner_recall.n == 0
     assert out.figures["chat"].decision_recall.n == 0
     assert [u for uris in world.texts_read for u in uris] == ["doc://c2"]
+
+
+async def test_a_settled_item_with_no_item_row_counts_in_no_figure(world: World) -> None:
+    # b3's labels agree, but its item row is gone, as a privacy removal leaves a set it
+    # took one item of: its gold counts nowhere, and a3 and c3, the rest of its set, count
+    # in every figure, c3's gold stating a3's.
+    golds = {
+        "a3": _gold("ad", "a3"),
+        "b3": _gold("bd", "b3"),
+        "c3": ds.GoldDecision("cd", "c3", (SUPPORT,), same_as=(ds.Pointer("a3", SUPPORT),)),
+    }
+    for item_id, gold in golds.items():
+        row = _row("item", item_id, set_id="a3")
+        if item_id != "b3":
+            world.add(row)
+        world.rows += _labelled(row, dict.fromkeys((ANA, BO), [gold]))
+
+    meeting = (await app.handle_decision_sample(_input("report"))).figures["meeting"]
+    assert (meeting.decision_recall.hits, meeting.decision_recall.n) == (0, 2)
+    assert (meeting.lineage_recall.hits, meeting.lineage_recall.n) == (0, 1)
 
 
 @pytest.mark.parametrize(

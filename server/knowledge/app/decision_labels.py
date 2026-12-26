@@ -31,10 +31,10 @@ later read pins its item again, so a partial privacy removal of the revision tak
 Every row an action writes names its item's address, so none is written while an
 erasure that may have taken a row it names runs (`_insert`). A label or adjudication
 names the revision it read each item at; one of an item now pinned at another, whoever
-pinned it again, answers `item_changed`, as does one pointing to a drifted item. An item
-the caller holds no claim on, or no longer reads, answers `not_assigned`, so the refusal
-says nothing of its access list. A label holds spans, pointers and dates, never an item's
-words.
+pinned it again, answers `item_changed`, as does one pointing to a drifted or gone item.
+An item the caller holds no claim on, or no longer reads, answers `not_assigned`, so the
+refusal says nothing of its access list. A label holds spans, pointers and dates, never
+an item's words.
 
 Every action waits until every live process runs `DECISION_STRATA_MIGRATION`, since each
 can write through that recheck.
@@ -76,6 +76,7 @@ from server.knowledge.app.decision_strata import (
     item_out,
     item_texts,
     require_fleet,
+    review_ref,
     written_by,
 )
 from server.knowledge.app.people import PersonUnresolved, folded_person
@@ -92,11 +93,6 @@ from server.memory.domain.trust import subject_of
 # before it answers where it stopped
 CLAIM_BATCH: Final = 64
 CLAIM_READ: Final = 256
-
-
-def _review_ref(row: Mapping[str, Any]) -> tuple[str, str]:
-    """Where a sampled decision's review is read: its storing namespace and memory id."""
-    return str(row["item_namespace"]), str(row["memory_id"])
 
 
 def _not_assigned(message: str = "you hold no claim on this item") -> AuthInsufficientError:
@@ -423,7 +419,7 @@ async def _standing(
     pairs = {item_id: pair for s in sets.values() for item_id, pair in _pairs(s).items()}
     asked = _asked(pairs.values())
     mapped = items.keys() if turns else {i for i, span in asked if span.turn}
-    precision = [_review_ref(r) for r in items.values() if r["item_kind"] == "precision"]
+    precision = [review_ref(r) for r in items.values() if r["item_kind"] == "precision"]
     maps_by_key, texts, reviews = await asyncio.gather(
         turn_maps_many(
             call.org, [(*ds.item_address(items[i]), int(items[i]["revision"])) for i in mapped]
@@ -469,7 +465,7 @@ def _item(
         turns=len(tm.turns) if tm is not None else 0,
     )
     if s.kind == "precision":
-        review = standing.reviews.get(_review_ref(row))
+        review = standing.reviews.get(review_ref(row))
         out.state = "reviewed" if review is not None and review.outcome != "pending" else "claimed"
         return out
     seated = standing.seated(s)
@@ -586,12 +582,12 @@ async def _with_room(call: _Call, scan: _Scan, part: Sequence[str]) -> list[str]
     if call.input.item_kind == "precision":
         free = [s for s in part if not scan.holders(s)]
         reviews = await decision_sample.reviews(
-            call.org, [_review_ref(r) for s in free for r in scan.items[s]]
+            call.org, [review_ref(r) for s in free for r in scan.items[s]]
         )
         return [
             s
             for s in free
-            if all(reviews[_review_ref(r)].outcome == "pending" for r in scan.items[s])
+            if all(reviews[review_ref(r)].outcome == "pending" for r in scan.items[s])
         ]
     full = [
         s
@@ -783,25 +779,32 @@ def _writing(call: _Call, row_kind: str) -> AbstractAsyncContextManager[bool]:
     return record_writes.claim(f"decision-strata-{row_kind}:" + json.dumps(key))
 
 
-def _unchanged(call: _Call, s: ds.SetRows, row: Mapping[str, Any]) -> None:
-    """409 `item_changed` for a drifted item; for a pointer to one, of any origin, naming
-    each such item in `items`, since no read serves its pinned revision for a span to be
-    checked in; and for an item of the set the decisions are read from (the labelled one,
-    or one a pointer names) pinned now at another revision than the one `revisions` says
-    it was read at, whoever pinned it again: its spans were read in other text. The
-    refusal names each such item's pinned revision in `revisions`. An item of them
-    `revisions` does not name is 422 `invalid_labels`."""
+def _unchanged(
+    call: _Call, s: ds.SetRows, row: Mapping[str, Any], heads: Mapping[ds.Address, RevisionHead]
+) -> None:
+    """409 `item_changed` for a drifted item; for a pointer to one, or to one whose
+    document is gone (not in `heads`), of any origin, naming each such item in `items`,
+    since no read serves its pinned revision for a span to be checked in; and for an item
+    of the set the decisions are read from (the labelled one, or one a pointer names)
+    pinned now at another revision than the one `revisions` says it was read at, whoever
+    pinned it again: its spans were read in other text. The refusal names each such
+    item's pinned revision in `revisions`. An item of them `revisions` does not name is
+    422 `invalid_labels`."""
     if row["state"] == "drifted":
         raise PreconditionFailedError(
             "the item's document changed after it was labelled", reason="item_changed"
         )
     named = {call.input.item_id, *(p.item_id for d in call.input.decisions for p in d.same_as)}
-    if drifted := sorted(i for i in named & s.items.keys() if s.items[i]["state"] == "drifted"):
+    if changed := sorted(
+        i
+        for i in named & s.items.keys()
+        if s.items[i]["state"] == "drifted" or ds.item_address(s.items[i]) not in heads
+    ):
         raise PreconditionFailedError(
-            "an item a pointer names changed after it was labelled: point to another item"
-            " of the set that states the decision",
+            "an item a pointer names changed after it was labelled, or is gone: point to"
+            " another item of the set that states the decision",
             reason="item_changed",
-            items=drifted,
+            items=changed,
         )
     pinned = {item: int(s.items[item]["revision"]) for item in sorted(named & s.items.keys())}
     read = call.input.revisions
@@ -865,7 +868,7 @@ async def _write(call: _Call, row_kind: str) -> DecisionLabelOutput:
                 "a sampled decision is reviewed with decision.review, not labelled",
                 reason="review_in_queue",
             )
-        _unchanged(call, s, row)
+        _unchanged(call, s, row, heads)
         standing = await _standing(call, {s.set_id: s})
         _seat(call, s, standing, row_kind)
         gold = await _checked(call, s, standing)
