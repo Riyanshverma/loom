@@ -6,8 +6,10 @@ first. A field named by a string (the worker registry builds its specs once, at
 start) is read where the test cannot follow, except as the argument of
 `settings_overrides.row`, which reads the field's row when it is called, as the
 name `readiness.register` gives a check, as the `setting` an answer's `Applied`
-or a `ValidationError` names, or as a key or a value of a module-level census in
-`_CENSUSES`, on the side where that census names settings, which read no setting. A field
+or a `ValidationError` names, as the model setting of a job in `job_models.JOBS`, which
+`job_problems` reads with `getattr` each time it runs, or as a key or a value of a
+module-level census in `_CENSUSES`, on the side where that census names settings, which
+read no setting. A field
 passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
 replaced by the calibrated value whenever there is one. A field with any of these
 is not LIVE.
@@ -81,18 +83,21 @@ def _row_lookup(node: ast.AST) -> ast.Constant | None:
 
 def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[str, int, str]]:
     """(field, line, where) for every `x.<field>` and every string naming a field but
-    four: the key of a dict whose value there is `settings.<the same field>` (an answer
+    five: the key of a dict whose value there is `settings.<the same field>` (an answer
     that names a setting by its own name, `/v1/health`, whose read the attribute is
     checked as), the name a readiness check is registered under
     (`readiness.register("<name>", check)`), the setting an answer's `Applied` names as
     the bound of an option (`Applied(..., setting="<name>")`) or a refusal names as the
     bound it hit (`ValidationError(..., setting="<name>")`,
-    `LimitExceededError(..., setting="<name>")`), and a key or a value of a module-level
+    `LimitExceededError(..., setting="<name>")`), the model setting of a job in
+    `server/llm/job_models.py` (`Job("<name>", ...)`), which `job_problems` reads with
+    `getattr` each time it runs, and a key or a value of a module-level
     census that `_CENSUSES` names for `path`, the module's path from the repository root,
     on the side `_CENSUSES` gives for it (the governance inventory's `GOVERNED_SETTINGS`,
     which names a setting whose override it classifies, `job_models.NOT_JOBS`, which says
     why a model setting has no job, and `archive_jobs.ARCHIVE_SETTINGS`, the setting
-    behind an archive import's count): the last three read no setting.
+    behind an archive import's count): the second, the third and the last read no
+    setting.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     not_reads = (
@@ -119,6 +124,14 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
             and ast.unparse(node.func) in ("Applied", "ValidationError", "LimitExceededError")
             for keyword in node.keywords
             if keyword.arg == "setting"
+        }
+        | {
+            id(node.args[0])
+            for node in ast.walk(tree)
+            if path == "server/llm/job_models.py"
+            and isinstance(node, ast.Call)
+            and ast.unparse(node.func) == "Job"
+            and node.args
         }
         | {
             id(named)
@@ -216,6 +229,15 @@ def test_a_census_names_settings_only_on_its_listed_side() -> None:
     ):
         tree = ast.parse(f'{census}: Final = {{"a": "b"}}\n')
         assert {(f, w) for f, _, w in _reads(tree, fields, path)} == {(counted, "a string")}
+
+
+def test_a_jobs_model_setting_counts_as_no_read_only_in_job_models() -> None:
+    """`Job("<name>", ...)` in `server/llm/job_models.py` names the setting `job_problems`
+    reads at call time; the same string in another module still counts."""
+    tree = ast.parse('JOBS = (Job("a", "The job"),)\n')
+    fields = frozenset("a")
+    assert _reads(tree, fields, "server/llm/job_models.py") == []
+    assert [(f, w) for f, _, w in _reads(tree, fields, "server/llm/x.py")] == [("a", "a string")]
 
 
 def test_no_secret_is_live() -> None:

@@ -25,10 +25,9 @@ async def test_a_rejected_head_is_reopened_with_its_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _CH(emb_status="rejected")
-    rejected = _existing("rejected")
     # A reject's version keeps the head's review flag: no proposal, which only a
     # reviewer's permit serves.
-    rejected.requires_review = False
+    rejected = _existing("rejected").model_copy(update={"requires_review": False})
     _wire(monkeypatch, ch, rejected)
     (head,) = ch.heads.values()
 
