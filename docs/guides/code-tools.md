@@ -374,8 +374,14 @@ to its signature and call site. Names alone cannot establish a call
 relationship. Pass `compress_callers=False` to keep more of the caller.
 
 Pass `compact=True` to omit weak matches for a second method or a called
-helper. In a long body, repeated words in the question can narrow the
-window around matching identifiers. This can hide useful context, and
+helper. When you describe a class in prose, the helper can pick a single
+method whose docstring agrees with the code. It looks for a repeated term
+in the method name and a value the method reads, or a phrase from the
+question in an error the method raises. If several methods match, it keeps
+the usual ranking.
+
+In a long body, repeated words in the question can narrow the window
+around matching identifiers. This can hide useful context, and
 reallocating space between methods can yield a longer excerpt. Leave
 `compact` off for the usual selection. The `compress_callers` option
 works independently.
