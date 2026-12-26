@@ -3281,7 +3281,8 @@
         ],
         "file_selection": [
           "query",
-          "namespace"
+          "namespace",
+          "sources"
         ],
         "files": [
           "glob",

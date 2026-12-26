@@ -275,6 +275,21 @@ characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
+For a question about two locations, pass the result of `with_sources`
+as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
+The live call sends the usual query. The client can check an undecided
+preview against the local ranking without sending source, hashes or paths.
+Use the same authorized reader, repository and checkout throughout.
+
+For example, “Where does checkout record the invoice currency and where
+does the notification queue resume delivery?” asks about two operations.
+This check handles plain prose. It skips calls and quoted expressions.
+The rankings must agree on the first two files. The live reply must match
+the catalog scope and commit. Both files need matching declarations and
+support for the two operations. If the same words appear in both files,
+a relevant link can distinguish the pair. A suggestion follows the live
+ranking. Check the code before inferring a call or its direction.
+
 `source_paths` lists the required implementation files. It returns `()`
 for unsupported file types or missing size information. `with_sources`
 returns `None` on a commit mismatch, missing or extra paths, invalid text

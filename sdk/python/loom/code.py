@@ -30,6 +30,7 @@ from loom.file_selection import (
     preview_request,
     shortlist,
 )
+from loom.file_sources import SourceCatalog
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
@@ -169,13 +170,17 @@ class CodeClient:
             include_links=include_links,
         )
 
-    async def file_selection(self, query: str, *, namespace: str) -> FileSelection:
+    async def file_selection(
+        self, query: str, *, namespace: str, sources: SourceCatalog | None = None
+    ) -> FileSelection:
         """Locate an implementation in one code namespace, without text generation.
 
         An identifier can resolve directly to an indexed definition. For a miss,
         ambiguity or a question, inspect the returned search preview before
         selecting files. For quick triage, shortlist suggests files where the
         query and rank agree. A suggestion can miss other relevant files.
+        Pass sources from the same checkout and reader to check for a pair of
+        files when the question describes two stages. The source stays local.
         Keep both replies for their trace IDs. A definition
         is an index location, not verification of the current working tree.
         """
@@ -196,7 +201,10 @@ class CodeClient:
         preview = await self._agent.transport.post(
             "/v1/code.search", {**scope, **preview_request(query)}
         )
-        return FileSelection(None, definition, preview, shortlist(query, namespace, preview))
+        paths = shortlist(query, namespace, preview)
+        if not paths and sources is not None:
+            paths = sources._preview_pair(query, scope["org"], namespace, preview)
+        return FileSelection(None, definition, preview, paths)
 
     async def pointer_block(
         self,
