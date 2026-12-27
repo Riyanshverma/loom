@@ -18,13 +18,12 @@ tests' (`test_link_checks_pass.py`), with the stores stubbed. Skips without LOOM
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from server.auth import machines
-from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.app import item_links_write, link_checks
@@ -38,7 +37,7 @@ from server.workers import status
 from tests.fixtures import linked_corpus as corpus
 from tests.integration._in_process import stores
 from tests.integration._mirrored_copy import document
-from tests.integration._resources import unique_org
+from tests.integration._resources import as_caller, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -71,14 +70,6 @@ def _admin(org: str) -> AuthInfo:
     )
 
 
-async def _as[T](caller: AuthInfo, call: Callable[[], Awaitable[T]]) -> T:
-    token = current_auth_var.set(caller)
-    try:
-        return await call()
-    finally:
-        current_auth_var.reset(token)
-
-
 def _scoped(monkeypatch: pytest.MonkeyPatch, org: str) -> None:
     """The pass walks this test's org alone: the store holds every other test's sources."""
     every = sources_store.all_active_sources
@@ -93,7 +84,7 @@ async def _declare(org: str, schemes: list[str]) -> None:
     src = await sources_store.get_source(org, corpus.ENG, corpus.TRACKER_B)
     assert src is not None
     declared = SourceProfile.model_validate({"unresolvable_schemes": schemes})
-    await _as(_admin(org), lambda: profiles.apply(src, declared))
+    await as_caller(_admin(org), lambda: profiles.apply(src, declared))
 
 
 def _never_checked(ch_client: Any, org: str, version: int) -> None:

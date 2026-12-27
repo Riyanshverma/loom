@@ -1,13 +1,14 @@
-"""The catalogue an answer reads before it plans: the cards of the sources, registrations
-and repository document sets its namespaces hold, as `knowledge.catalog` serves them to
-the answer's token. The cards decide whether the answer runs in corpus mode
-(`corpus_of`), and a corpus answer's system block lists those of a corpus type
-(`corpus.CORPUS_CARDS`) beside the namespace's guide (`guide`) and the facet fields its
-sources declare (`facet_fields`), which also decide whether it may count by facet. Its
-registration cards list the live operations the answer offers (`context.live_offer`). The
-reads are the answer's own and leave no receipt; a catalogue read that fails leaves the
-answer outside corpus mode, and a facet read that fails leaves it without facet counts,
-never in a wider one.
+"""The catalogue an answer reads before it plans: the cards of the sources, registrations,
+repository document sets and approved composite reads its namespaces hold, as
+`knowledge.catalog` serves them to the answer's token. The cards decide whether the answer
+runs in corpus mode (`corpus_of`), and a corpus answer's system block lists those of a
+corpus type (`corpus.CORPUS_CARDS`) beside the namespace's guide (`guide`) and the facet
+fields its sources declare (`facet_fields`), which also decide whether it may count by
+facet. Its registration cards list the live operations the answer offers
+(`context.live_offer`), and its composite cards the approved composite reads it offers
+(`composite_parts.offered`). The reads are the answer's own and leave no receipt; a
+catalogue read that fails leaves the answer outside corpus mode, and a facet read that
+fails leaves it without facet counts, never in a wider one.
 
 Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
 catalogue, the guide and the facet fields once and send the same prompt prefix, and an
@@ -61,10 +62,10 @@ _KEPT_BYTES: Final = 16 << 20
 @dataclass(frozen=True)
 class CatalogueRead:
     """What the catalogue read returned: every card as served, of every type (`source`,
-    `registration`, `repository_set`), whether a reply was cut short (`more`), whether
-    the read failed, in which case it holds no card, whether a reply left a part unread
-    for a cause that passes (`partial`, `_partial`), and the bytes of the replies it was
-    read from (`size`), which weigh it while it is kept."""
+    `registration`, `repository_set`, `composite`), whether a reply was cut short
+    (`more`), whether the read failed, in which case it holds no card, whether a reply
+    left a part unread for a cause that passes (`partial`, `_partial`), and the bytes of
+    the replies it was read from (`size`), which weigh it while it is kept."""
 
     cards: tuple[Mapping[str, Any], ...]
     more: bool

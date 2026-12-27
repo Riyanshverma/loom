@@ -14,7 +14,8 @@ worker, which the restore drills would verify, remove or refuse, and
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
-refuses it as contended. `as_person` runs an in-process handler call as a person's token.
+refuses it as contended. `as_person` runs an in-process handler call as a person's token,
+and `as_caller` awaits one as any caller's.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
@@ -38,10 +39,13 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
 _minted: set[str] = set()
@@ -684,6 +688,17 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         yield
     finally:
         set_current_auth(before)
+
+
+async def as_caller[T](caller: AuthInfo, call: Callable[[], Awaitable[T]]) -> T:
+    """`call()` awaited in process as `caller`, whose token it acts under."""
+    from server.auth.context import current_auth_var
+
+    token = current_auth_var.set(caller)
+    try:
+        return await call()
+    finally:
+        current_auth_var.reset(token)
 
 
 def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:

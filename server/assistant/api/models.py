@@ -160,9 +160,9 @@ class AskOptions(BaseModel):
     live: bool | None = Field(
         default=None,
         description=(
-            "Live data in this answer: null offers the named live operations of the "
-            "namespaces it reads, when they hold any; true also has its searches read their "
-            "live sources; false does neither."
+            "Live data in this answer: null offers the named live operations and approved "
+            "composite reads of the namespaces it reads, when they hold any; true also has "
+            "its searches read their live sources; false does neither."
         ),
     )
     charts: bool = Field(
@@ -491,7 +491,10 @@ class AssistantCitation(BaseModel):
     # against: what the rows answered, never the rows.
     operation: str = Field(
         default="",
-        description="For live: the operation, as <namespace>/<live source>/<operation>.",
+        description=(
+            "For live: the operation, as <namespace>/<live source>/<operation>; for a part of "
+            "a composite read, <namespace>/composite/<name>#<part>."
+        ),
     )
     operation_title: str = Field(
         default="",
@@ -500,7 +503,11 @@ class AssistantCitation(BaseModel):
         ),
     )
     parameter_digest: str = Field(
-        default="", description="For live: the digest of the operation and its bound parameters."
+        default="",
+        description=(
+            "For live: the digest of the operation and its bound parameters; for a part of a "
+            "composite read, the composite's approved digest, which covers no parameters."
+        ),
     )
     fetched_at: datetime | None = Field(
         default=None, description="For live: when the live source read the rows."

@@ -70,10 +70,10 @@ from tests.fixtures import linked_corpus as corpus
 from tests.integration import _mirrored_copy
 from tests.integration._in_process import stores
 from tests.integration._payloads import _post
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import as_caller, past_rate_limit_sync, unique_org
 from tests.integration._sources import seed_source
 from tests.integration._tracker_contract_db import TrackerContractDb
-from tests.integration.test_link_target_checks import _as, _scoped
+from tests.integration.test_link_target_checks import _scoped
 from tests.integration.test_link_target_checks import open_fleet as open_fleet  # the fixture
 from tests.integration.test_tracker_audience import _ids
 
@@ -118,7 +118,7 @@ async def _declare_facets(org: str, ns: str, name: str) -> None:
     """`name` of `ns` declares the `target_branch` facet its rows carry."""
     src = await sources_store.get_source(org, ns, name)
     assert src is not None
-    await _as(_admin_of(org, ns), lambda: profiles.apply(src, FACETS))
+    await as_caller(_admin_of(org, ns), lambda: profiles.apply(src, FACETS))
 
 
 def _link(org: str, ns: str, owner: str, source: str, frm: str, to: str, relation: str) -> Any:

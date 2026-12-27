@@ -464,11 +464,16 @@ same fields.
 | `snippet`                   | The cited passage, else its start, at most 200 characters.                                                   |
 | `sql_digest`                | For an `insights.query` statement: its digest.                                                               |
 | `doc_sets`                  | For an `insights.query` statement: each document set it read.                                                |
-| `operation`                 | For `live`: the operation the call ran, also its `ref`; `""` for ad hoc SQL, whose `ref` is its live source. |
+| `operation`                 | For `live`: the operation or composite part, also its `ref`; `""` for ad hoc SQL, whose `ref` is its source. |
 | `operation_title`           | For `live`: its title, when the answer offered it; else `""`.                                                |
-| `parameter_digest`          | For `live`: the digest of the operation and its parameters, or of the ad hoc statement.                      |
+| `parameter_digest`          | For `live`: the digest of the operation and its parameters, of the ad hoc statement, or the composite's.     |
 | `fetched_at`, `row_count`   | For `live`: when read, and how many rows the reply carried.                                                  |
 | `decision`                  | For a decision: its quote and line ([decision citations](#decision-citations)).                              |
+
+A live citation of a composite read's part names it `<namespace>/composite/<name>#<part>`
+as its `operation`, and its `parameter_digest` is the composite's approved digest, which
+covers no parameters, so two calls of the composite with different parameters carry the
+same one ([composite reads](#composite-reads-as-evidence)).
 
 A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
 reported, by name, in name order. Each entry has the set's `name` and every filter as the
@@ -769,16 +774,19 @@ that reads a person's account (`connected` or `obo`), and none in a namespace th
 reach refuses or cannot verify. The offer adds no read: the answer reads its catalogue
 before it plans, and keeps it as the catalogue is kept.
 
-The answer offers `live.query` beside its roster, in corpus mode or not, only when it has
-an operation to offer and its `live` option is not `false`; an unread catalogue offers
-none, and one cut short the operations of the cards it holds. A set whose live sources
-run ad hoc SQL and have no operation to offer is offered none either: the block lists
-operations, and a call names a live source as their addresses do. The set runs ad hoc SQL
-when the card of one of its live sources that serves now says the source runs it
-(`ad_hoc_sql`, which holds the deployment's `live_sql_enabled` and the source's own
-switch) and the source's engine reads SQL. `live.query`'s description is then one that
-also offers ad hoc SQL, and otherwise one that names approved operations alone; either
-is the same for every answer of the set. The system block ends with the offered
+The answer offers `live.query` beside its roster, in corpus mode or not, only when its
+`live` option is not `false` and it has an operation to offer or its catalogue holds an
+approved composite read's card ([composite reads](#composite-reads-as-evidence)); an
+unread catalogue offers none, and one cut short the operations and composites of the
+cards it holds. A set whose live sources run ad hoc SQL and have no operation or
+composite to offer is offered none either: the block lists operations, and a call names a
+live source as their addresses do. The set runs ad hoc SQL when the card of one of its
+live sources that serves now says the source runs it (`ad_hoc_sql`, which holds the
+deployment's `live_sql_enabled` and the source's own switch) and the source's engine
+reads SQL. `live.query`'s description is then one that also offers ad hoc SQL, and
+otherwise one that names approved operations alone; either is the same for every answer
+of the set, and with a composite read offered either also says how one is called and its
+parts cited. The system block ends with the offered
 operations under the heading `## Live operations`, each one's address, title and
 parameters (name, type, and whether it is required), in a `data` fence whose nonce is
 drawn from the lines it holds: an admin wrote each title and parameter in the source's
@@ -900,14 +908,71 @@ result was read as its registration by every reader of the namespace, and that t
 
 The result bounds (`assistant_max_tool_result_chars`) hold a live result as it came. The
 marks are added after them, before the receipt is stored, so the receipt and the model
-read the same result: at most 31 characters per call for its `cite`, and for a call of an
-offered operation its `title`, cut to the 80 characters of a step label, with its key;
-a request holds at most `live_query_max_calls` calls. A live step names the titles of its
-calls within one line, such as `Running Ticket status`, or reads
-`Running a live operation` when a call carries none; a refused one reads
+read the same result: at most 31 characters per call, and per query or live part of a
+composite call, which holds at most `knowledge_composite_max_parts` parts, for its
+`cite`, and for a call of an offered operation its `title`, cut to the 80 characters of a
+step label, with its key; a request holds at most `live_query_max_calls` calls. A live
+step names the titles of its calls within one line, such as `Running Ticket status`, or
+reads `Running a live operation` when a call carries none; a refused one reads
 `A live query failed` ([steps](#steps)). Live rows stay in the answer's receipts and
 leave only in the model's context and the charts the answer declares over them
 ([charts](#charts)); no table, log or ledger row holds them.
+
+### Composite reads as evidence
+
+A call of an approved composite read, `<namespace>/composite/<name>`, runs through
+`live.query` like an operation and answers each of its parts in `parts`, each part its
+own op's answer under its own receipt digest
+([composite reads](../features/knowledge.md#composite-reads)). The answer reads each part
+as the read it ran (`server/assistant/domain/composite_parts.py`). A part is evidence only
+when it answered `ok` or `partial` and kept its result: a part that answered `not_found`,
+`skipped`, `refused`, `unavailable` or `cut_off`, or whose result the reply budget left
+out, holds nothing to cite, so an address that appears only in a part outside the
+asker's reach verifies no citation.
+
+| Part kind | What it makes citable                                                                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search`  | the hits of its result, as a `search.query` call's: a memory citation from its `memory` hits, a document citation from its `knowledge` hits, never an address inside a hit's text                                  |
+| `fetch`   | the document it read, as a `knowledge.get` call's, each document of its `items` for a fetch of several; and each item of its graph that still answers (`live` or `revised`), for a citation of that document alone |
+| `query`   | its rows, by the part's own `cite` marker, `[live:<12 hex>]`: the first 12 hex digits of the part's receipt digest, which covers its op, its id, its bound request and its whole result                            |
+| `live`    | its rows, by the part's own `cite` marker, as for `query`                                                                                                                                                          |
+
+A part is matched with the composite's namespace as its one argument, so a rule that
+reads any other argument of a call (a memory's versions, a statement's binding) matches no
+part, and a hit or document that names no namespace, as a search of one namespace leaves
+its hits, is cited in the composite's: a part reads there unless its declaration names
+another namespace, which its answer does not say. A fetch part read a document only when
+its result holds the document's text (`content`, or a past revision's `passages`): one
+that named `fields` without it, such as one that read the graph alone, read none, as a
+direct fetch that names `fields` reads none. A node of a fetch part's graph carries an
+address and a title, never text, a section or a revision: it verifies a citation of its
+document with no section and no revision, as a grep line does, holds no quote, and
+verifies a citation only where no read of the document does. A query or live part's
+citation verifies as a live call's does, by the part whose digest starts with the cited
+one, and carries `operation` `<namespace>/composite/<name>#<part>`, the composite's
+approved digest as `parameter_digest`, the part's `row_count`, its live `source` and
+`fetched_at` where the part's result names them, and `complete`: the part answered `ok`
+and its rows were not cut. A quote of its rows is checked against each row's cells joined
+by a space. Its rows are a chart's receipt too, named by the part's digest
+([charts](#charts)), and a live part's handle pages the rest of them under its marker.
+The composite call itself carries no receipt and no marker. A live request whose
+composite call has a search or fetch part that answered, or a query or live part with a
+digest, is a read the [support](#support) counts.
+
+The answer offers `live.query` when its catalogue holds an approved composite read's card
+and its `live` option is not `false`, as it does when it has an approved operation. The
+catalogue is read under the answer's token, so it holds the cards of the namespaces the
+answer reads, and only for an approved version. The system block's `## Live operations`
+lists each composite on its own line after the operations, in the same `data` fence and
+under the same byte bound: its address, each parameter's name and type, the required ones
+marked, and each part's id and kind, never a description a writer wrote; those the bound
+leaves out are counted on a line of their own. `live.query`'s description then also says
+how a composite read is called and how its parts are cited. A composite call is checked as
+any live call: its keys, its namespace in the answer's set, one tool call against the
+budget. The time each part took stays out of the tool message ([read times](#read-times)).
+The answer's ledger row carries `out_composite_part_states`, each status its composite
+calls' parts answered and how often (`not_found=1,ok=3`), as a `live.query` row counts
+them, never a part's id or result.
 
 ### Charts
 
@@ -929,7 +994,7 @@ that no other result shares, compared without a `sha256:` prefix or a `/<length>
 | Op                | The digest a chart names                                                                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `insights.query`  | its result's `sql_digest`                                                                                                                                                                        |
-| `live.query`      | each call's `receipt.digest`, the digest its citation marker starts with                                                                                                                         |
+| `live.query`      | each call's `receipt.digest`, the digest its citation marker starts with, and each query or live part's receipt digest of a composite call ([composite reads](#composite-reads-as-evidence))     |
 | `knowledge.query` | `loom_receipt`: the result carries no digest, so the host takes the sha256 of the op, its arguments, the statement it ran, its columns and its rows, and shows it to the model beside the result |
 
 The receipt keeps a `knowledge.query` result as the op returned it, without

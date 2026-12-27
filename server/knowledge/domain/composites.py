@@ -843,9 +843,9 @@ def _column(name: str, result: Mapping[str, Any]) -> list[Any] | None:
 def selected(kind: PartKind, select: str, result: Mapping[str, Any]) -> list[Any] | None:
     """What a later part reads of a part's result, each value once in the result's order,
     nulls dropped. `addresses`: a search's document hits' `source_uri`, in rank order (a
-    memory hit has none); a fetch's linked items (`graph.nodes` past hop 0) that still
-    answer (`live` or `revised`). `column:<name>`: that column's values in a query's or a
-    live call's rows; None when the result has no such column."""
+    memory hit has none); the addresses of a fetch's linked items that still answer
+    (`linked_nodes`). `column:<name>`: that column's values in a query's or a live call's
+    rows; None when the result has no such column."""
     if select != "addresses":
         found = _column(select.removeprefix("column:"), result)
         return None if found is None else _distinct(found)
@@ -853,17 +853,20 @@ def selected(kind: PartKind, select: str, result: Mapping[str, Any]) -> list[Any
         section = result.get("knowledge")
         hits = section.get("results") if isinstance(section, Mapping) else None
         return _distinct([h.get("source_uri") for h in hits or () if isinstance(h, Mapping)])
+    return _distinct([n.get("address") for n in linked_nodes(result)])
+
+
+def linked_nodes(result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The nodes of a fetch's graph that its links reached (past hop 0, the items it read)
+    and that still answer (`live` or `revised`), in the graph's order: the items a later
+    part reads of it (`selected`)."""
     graph = result.get("graph")
     nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
-    return _distinct(
-        [
-            n.get("address")
-            for n in nodes or ()
-            if isinstance(n, Mapping)
-            and (n.get("hop") or 0) >= 1
-            and n.get("state") in _ADDRESS_STATES
-        ]
-    )
+    return [
+        n
+        for n in nodes or ()
+        if isinstance(n, dict) and (n.get("hop") or 0) >= 1 and n.get("state") in _ADDRESS_STATES
+    ]
 
 
 def result_count(kind: PartKind, result: Mapping[str, Any]) -> int:

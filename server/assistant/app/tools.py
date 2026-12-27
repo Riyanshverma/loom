@@ -308,11 +308,14 @@ class Tools:
         self.repeat_results = repeat_results
         self.ends = ends
         self.live = live
-        # Each offered live operation's title, by address, which its calls carry, and
-        # whether a live source of the answer's set runs ad hoc SQL, which its calls are
-        # then offered: set with the offer, from the answer's catalogue (`agent._mode`).
+        # Each offered live operation's title, by address, which its calls carry, whether
+        # a live source of the answer's set runs ad hoc SQL, which its calls are then
+        # offered, and whether it offers approved composite reads, which `live.query`'s
+        # description then says how to call and cite: set with the offer, from the
+        # answer's catalogue (`agent._mode`).
         self.live_titles: dict[str, str] = {}
         self.live_sql = False
+        self.live_composites = False
         # The model is not handed a tool that always refuses: SQL without a ClickHouse
         # user per statement to run it as, or an op the audience's gate refuses.
         sql = settings.ch_users_per_statement()
@@ -429,7 +432,8 @@ class Tools:
 
     def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
-        same descriptors, byte for byte."""
+        same descriptors, byte for byte; `live.query`'s says how to call and cite a
+        composite read when the answer offers one (`live_composites`)."""
         tools: list[dict[str, Any]] = []
         for name, op in self.operations.items():
             if op.name not in names:
@@ -449,6 +453,8 @@ class Tools:
                 described = (
                     context.LIVE_SQL_DESCRIPTION if self.live_sql else context.LIVE_DESCRIPTION
                 )
+                if self.live_composites:
+                    described += f" {context.COMPOSITE_DESCRIPTION}"
             else:
                 described = context.description(op.name, over_a_set=len(self.members) > 1)
             tools.append(
@@ -695,17 +701,18 @@ class Tools:
     def _live_answered(
         self, result: dict[str, Any], args: Mapping[str, Any], search: str
     ) -> dict[str, Any]:
-        """A live request's result as its receipt and the model read it: each call that
-        answered takes its `cite` marker, after the result bounds, which hold the result as
-        it came, so the receipt and the model read the same marked calls; a page read's
-        calls take the marker of the call whose stored rows they read, and a call of an
-        offered operation its title. Each handle a call names is kept with the request
-        that stored it, `search`, which its expiry frees to run again (`dispatch`), and
-        each call's own `cut.next`, a page read or a capped reduction's wider plan, is sent
-        with every argument it carries, as a reply's is (`handed`)."""
+        """A live request's result as its receipt and the model read it: each call and
+        composite part that answered takes its `cite` marker, after the result bounds,
+        which hold the result as it came, so the receipt and the model read the same marked
+        calls; a page read's calls take the marker of the call or part whose stored rows
+        they read, and a call of an offered operation its title. Each handle a call or part
+        names is kept with the request that stored it, `search`, which its expiry frees to
+        run again (`dispatch`), and each call's own `cut.next`, a page read or a capped
+        reduction's wider plan, is sent with every argument it carries, as a reply's is
+        (`handed`)."""
         paged = self.handle_cites.get(_live_handle(args), "")
         result = live_cites.annotate(result, self.live_titles, paged=paged)
-        for call in live_cites.calls(result):
+        for call in live_cites.citable_calls(result):
             self.handed.update(_next_calls(call))
             if named := live_cites.handle_id(call):
                 self.pages.setdefault(named, search)

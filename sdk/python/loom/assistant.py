@@ -81,7 +81,9 @@ class AssistantCitation:
     operation's title when the answer offered it (`operation_title`), the digest of the
     operation and its bound parameters (`parameter_digest`), when the rows were read
     (`fetched_at`), how many its reply carried (`row_count`), the live `source` it ran on
-    and whether it answered every row (`complete`). A `doc`, `memory` or `live` citation
+    and whether it answered every row (`complete`). A citation of a part of a composite
+    read names it as `<namespace>/composite/<name>#<part>`, and its `parameter_digest` is
+    the composite's approved digest. A `doc`, `memory` or `live` citation
     may end with a `quote`, as written; a verified one's quote is in the text of the item
     it matched.
     Each is empty where the read carried none, and from an older server.

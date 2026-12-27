@@ -105,11 +105,13 @@ export interface AssistantCitation {
   sqlDigest: string;
   /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   docSets: AssistantCitationDocSet[];
-  /** For live: the operation, as `<namespace>/<live source>/<operation>`. */
+  /** For live: the operation, as `<namespace>/<live source>/<operation>`; for a part of a
+   *  composite read, `<namespace>/composite/<name>#<part>`. */
   operation: string;
   /** For live: the operation's title, when the answer offered the operation; '' otherwise. */
   operationTitle: string;
-  /** For live: the digest of the operation and its bound parameters. */
+  /** For live: the digest of the operation and its bound parameters; for a part of a
+   *  composite read, the composite's approved digest, which covers no parameters. */
   parameterDigest: string;
   /** For live: when the live source read the rows, ISO UTC; '' otherwise. */
   fetchedAt: string;

@@ -33,6 +33,7 @@ from server.assistant.app.search_results import documents
 from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
 from server.assistant.domain import (
     budgets,
+    composite_parts,
     context,
     corpus,
     corpus_context,
@@ -1108,10 +1109,12 @@ async def _mode(
     otherwise `context`'s plan from the asker's questions, its roster, and the
     instructions for the tools of it the answer offers (`instructions.for_tools`) alone,
     followed by a line saying the catalogue could not be read when it could not. With
-    `live`, the live operations its registration cards list
-    (`context.live_offer`) add `live.query` to the roster and their block to the system
-    block (`context.live_block`), and each call of one carries its title; a call may be
-    ad hoc SQL where a live source of the set runs it (`Tools.live_sql`). The catalogue
+    `live`, the live operations its registration cards list (`context.live_offer`) and
+    the approved composite reads it holds (`composite_parts.offered`) add `live.query` to
+    the roster and their block to the system block (`context.live_block`), and each call
+    of an operation carries its title; a call may be ad hoc SQL where a live source of
+    the set runs it (`Tools.live_sql`), and `live.query`'s description says how to call
+    and cite a composite read when one is offered (`Tools.live_composites`). The catalogue
     is read over every namespace of the set, home first, as `reader_digest` names the
     reader, under a token that reads mirrored documents when `mirrored`
     (`catalogue.read`). Records the catalogue, the mode and the plan's ops on `state`."""
@@ -1131,17 +1134,23 @@ async def _mode(
         instructed = instructions.for_tools(_named(tools, roster))
         unread = state.catalogue.failed
         system = f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}" if unread else instructed
-    # The operations are the set's, never the question's, as the roster is: the cards the
-    # answer's token reads, kept as the catalogue is, so the prefix stays the same.
-    if live and (offer := context.live_offer(state.catalogue.cards, tools.members)):
+    # The operations and composites are the set's, never the question's, as the roster
+    # is: the cards the answer's token reads, kept as the catalogue is, so the prefix
+    # stays the same.
+    cards = state.catalogue.cards
+    offer = context.live_offer(cards, tools.members) if live else {}
+    composites = composite_parts.offered(cards) if live else []
+    if offer or composites:
         tools.live_titles = {a: t for a, op in offer.items() if (t := context.live_title(op))}
-        ad_hoc = context.ad_hoc_engines(state.catalogue.cards, tools.members)
+        ad_hoc = context.ad_hoc_engines(cards, tools.members)
         tools.live_sql = any(map(engines.runs_sql, ad_hoc))
+        tools.live_composites = bool(composites)
         roster |= {LIVE_OP}
         block = context.live_block(
             offer,
             context_bytes=settings.assistant_max_context_bytes,
             nonce_of=prompt_fence.new_nonce,
+            composites=composites,
         )
         system = f"{system}\n\n{block}"
     # An op the answer's token is not offered, one its audience's gate refuses, is not
