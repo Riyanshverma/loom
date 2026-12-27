@@ -270,8 +270,9 @@ export interface LearningEntry {
   // The agent an `assistant_turn` rule is for, and the agent the fact of an accepted
   // `curator_draft` is stored under; "" otherwise.
   agent?: string;
-  // `curator_draft` rows: the server's hash of `proposed_value`, echoed as `approvedSha256`
-  // to accept the draft; "" otherwise.
+  // `curator_draft` rows, and pending `live_operation` rows whose `proposed_value` carries
+  // the golden parameters an approval adds: the server's hash of `proposed_value`, echoed
+  // as `approvedSha256` to accept the draft; "" otherwise.
   content_sha256?: string;
   status: LearningStatus;
   proposed_at: string;
@@ -289,6 +290,8 @@ export async function listLearnings(
   id: Pick<Identity, "org" | "namespace">,
   status: LearningStatus = "pending",
   limit: number = 50,
+  // One producer's candidates only, such as `live_operation`; unset reads every producer.
+  sourceKind?: string,
   opts: RequestOpts = {},
 ): Promise<{ rows: LearningEntry[] }> {
   return post<{ rows: LearningEntry[] }>(
@@ -298,6 +301,7 @@ export async function listLearnings(
       namespace: id.namespace,
       status,
       limit,
+      ...(sourceKind ? { source_kind: sourceKind } : {}),
     },
     opts.signal,
   );
@@ -308,10 +312,13 @@ export async function reviewLearning(
   candidate_id: string,
   decision: ReviewDecision,
   reason: string = "",
-  // To accept or rewrite a curator draft: the `content_sha256` its list row served.
+  // To accept or rewrite a curator draft, or to approve a proposed live operation: the
+  // `content_sha256` its list row served.
   approvedSha256?: string,
   // To rewrite a curator draft: the reviewer's own text of the fact.
   value?: string,
+  // `signal`: a promotion that runs a live source's golden check takes a longer bound.
+  opts: RequestOpts = {},
 ): Promise<{
   candidate_id: string;
   new_status: LearningStatus;
@@ -325,15 +332,19 @@ export async function reviewLearning(
    *  one release behind sends none. */
   report_id?: string;
 }> {
-  return post("/v1/learnings.review", {
-    org: id.org,
-    namespace: id.namespace,
-    candidate_id,
-    decision,
-    reason,
-    ...(approvedSha256 ? { approved_sha256: approvedSha256 } : {}),
-    ...(value ? { value } : {}),
-  });
+  return post(
+    "/v1/learnings.review",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      candidate_id,
+      decision,
+      reason,
+      ...(approvedSha256 ? { approved_sha256: approvedSha256 } : {}),
+      ...(value ? { value } : {}),
+    },
+    opts.signal,
+  );
 }
 
 /** POST /v1/conversation.create: a thread row for a thread built by appends only, which

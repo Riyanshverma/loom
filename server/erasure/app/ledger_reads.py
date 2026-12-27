@@ -25,6 +25,15 @@ from server.erasure.store import census, ledger, org_deletions, pg_ledger, steps
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
 _OPEN_SCOPE_ROWS = 100  # not a setting: bounds one read; a full page counts as erasing
+# The user a read with `users=False` names: no user scope holds it, since an erasure request
+# naming it is refused (`api.erasure._NO_USER`), so the read leaves every user scope out.
+_NO_USER = ""
+
+
+def _reached_user(user_id: str | None, users: bool) -> str | None:
+    """The user whose scopes a ledger read takes: `user_id` (every user's when None), or
+    none with `users` False."""
+    return user_id if users else _NO_USER
 
 
 def namespace_tables() -> list[str]:
@@ -105,24 +114,31 @@ async def namespace_erasure_open_on(conn: Any, org: str, namespace: str) -> bool
     )
 
 
-async def evidence_erased_on(conn: Any, org: str, namespace: str, since_s: int) -> bool:
+async def evidence_erased_on(
+    conn: Any, org: str, namespace: str, since_s: int, *, users: bool = True
+) -> bool:
     """Whether Postgres's ledger, read on the caller's transaction, holds an erasure of the
     org unfinished at `since_s` (seconds, less the clock margin) that may reach the
     namespace's rows: a private candidate proposed then may rest on what it deleted. A
-    full page counts as one. Every user scope counts: no candidate records the users its
-    evidence rests on."""
+    full page counts as one. Every user's erasure counts, or with `users` False none."""
     rows = await pg_ledger.unfinished_reaching_on(
-        conn, org, namespace, None, since_s, LEDGER_CLOCK_MARGIN_S, _OPEN_SCOPE_ROWS
+        conn,
+        org,
+        namespace,
+        _reached_user(None, users),
+        since_s,
+        LEDGER_CLOCK_MARGIN_S,
+        _OPEN_SCOPE_ROWS,
     )
     return len(rows) >= _OPEN_SCOPE_ROWS or any(
         may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows
     )
 
 
-async def evidence_erased(org: str, namespace: str, since_s: int) -> bool:
+async def evidence_erased(org: str, namespace: str, since_s: int, *, users: bool = True) -> bool:
     """`evidence_erased_on`, on a pooled connection of its own."""
     async with pg.connection() as conn:
-        return await evidence_erased_on(conn, org, namespace, since_s)
+        return await evidence_erased_on(conn, org, namespace, since_s, users=users)
 
 
 async def unfinished_reaching(
@@ -132,11 +148,14 @@ async def unfinished_reaching(
     since_s: int,
     margin_s: int,
     *,
+    users: bool = True,
     skip_abandoned: bool = False,
     conn: Any = None,
 ) -> list[dict[str, Any]]:
     """The org's unfinished erasures that may reach `namespace` (`ledger.unfinished_reaching`,
-    `pg_ledger.unfinished_reaching`, on `conn` when a Postgres transaction passes one)."""
+    `pg_ledger.unfinished_reaching`, on `conn` when a Postgres transaction passes one): with
+    `users` False no user's, whatever `user_id` names."""
+    user_id = _reached_user(user_id, users)
     if pg.enabled():
         return await pg_ledger.unfinished_reaching(
             org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned, conn=conn

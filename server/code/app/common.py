@@ -305,14 +305,15 @@ async def _coverage_note(repo: CodeRepo, org: str, ns: str) -> tuple[str, str]:
     note = ""
     try:
         from server.code.app.index_status import _counts_max_age_s, coverage_fields
-        from server.code.store.index import state_fingerprint
+        from server.code.store.index import counts_fingerprint
 
         state = await repo.all_state(org, ns)
         counts = await repo.table_counts(
             org,
             ns,
-            fingerprint=state_fingerprint(state),
+            fingerprint=counts_fingerprint(state),
             max_age_s=_counts_max_age_s(state),
+            shared_state=state.get("table_counts"),
         )
         note = coverage_note_text(float(coverage_fields(counts)["embedding_coverage"]))
     except Exception as e:  # noqa: BLE001 — the note is advisory

@@ -206,6 +206,16 @@ const SILENT = { code: 0, out: "", err: "" };
 const sent = (result) => JSON.parse(result.out).hookSpecificOutput.additionalContext;
 
 for (const client of ["claude-code", "codex"]) {
+  test(`auto: status questions skip even a cold repository lookup (${client})`, async (t) => {
+    const { seen, ask } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Which pull requests are still open?"), SILENT);
+    assert.deepEqual(await ask({ ...env, LOOM_PROMPT_PLAN: "compact" }, "Did the tests pass?"), SILENT);
+    assert.deepEqual(seen, []);
+    assert.match(sent(await ask(env, "Did the tests pass? Fix the parser code.")), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  });
+
   test(`auto: bare continuations skip requests and pointers but a recheck runs (${client})`, async (t) => {
     const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
     const env = { LOOM_CLIENT: client };

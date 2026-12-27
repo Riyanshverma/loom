@@ -30,6 +30,7 @@ from server.knowledge.domain.citations import joined_passages
 from server.memory.api.models_curator import CuratorDraft, CuratorDraftEvidence, CuratorDrafts
 from server.memory.app import curator_draft_review
 from server.memory.domain import curator as codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import learnings
 from server.observability import degradations
 
@@ -82,7 +83,7 @@ async def _drafts(org: str, namespace: str, candidate_ids: Sequence[str]) -> Cur
     waiting = (
         len(rows)
         if named is None
-        else await learnings.open_curator_drafts(org, namespace, limit=cap)
+        else await learnings.open_drafts(org, namespace, CURATOR_DRAFT_KIND, limit=cap)
     )
     # A report's draft names no gap: its question is the report, which is not read here.
     asked = [str(row["source_resource_id"]) for row in rows]

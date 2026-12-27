@@ -9,7 +9,8 @@ the names its coverage shows (`_COVERAGE_NAMES`), its charts' titles, columns an
 (`_chart_shown`) and the titles of the charts it left out. What a host links a citation
 or a coverage entry by is read apart, as an address (`_ADDRESS_FIELDS`,
 `_COVERAGE_ADDRESSES`), and so is every number those parts hold, such as a chart's values
-or a citation's page (`screen.NUMBER_DETECTORS`). The echo of what the answer read
+or a citation's page (`screen.NUMBER_DETECTORS`). A clarification's question and its
+choices' labels and values are read as text too. The echo of what the answer read
 (`runtime.read_echo`) is not screened: a host compares it with what it asked for, and a
 masked name would fail that check.
 """
@@ -122,15 +123,17 @@ async def screened(org: str, answer: Answer) -> str:
     Under `pass` or `redact`, each part as screened, less a citation whose address the
     screen masked, which is left out with its marker, and a chart it masked anything in,
     which is left out whole and listed in `charts_dropped` as `screened`: a partly masked
-    chart would plot values its result does not hold. The support is the one of what is
-    sent, so a verified citation left out no longer backs the text. Under `block` or
-    `unavailable`, '' and an answer withheld (`_withhold`). Either way the calls it did
-    not send are labelled by their ops' fixed words, as its steps are (`unnamed`)."""
+    chart would plot values its result does not hold, and a clarification it masked
+    anything in, whose text alone then asks. The support is the one of what is sent, so a
+    verified citation left out no longer backs the text; a clarification's stays `none`,
+    as it claims nothing. Under `block` or `unavailable`, '' and an answer withheld
+    (`_withhold`). Either way the calls it did not send are labelled by their ops' fixed
+    words, as its steps are (`unnamed`)."""
     answer.not_checked = [
         AssistantNotChecked(op=n.op, label=LABEL_BY_OP.get(n.op, n.label))
         for n in answer.not_checked
     ]
-    coverage = answer.coverage
+    coverage, clarification = answer.coverage, answer.clarification
     shown: dict[str, Any] = {
         "text": "".join(answer.text),
         "searched": answer.searched,
@@ -139,6 +142,8 @@ async def screened(org: str, answer: Answer) -> str:
         "coverage": coverage.model_dump(include=_COVERAGE_NAMES) if coverage else {},
         "charts": [_chart_shown(c) for c in answer.charts],
         "charts_dropped": [d.title for d in answer.charts_dropped],
+        # Its index is no text a source or a person wrote.
+        "clarification": clarification.model_dump(exclude={"recommended"}) if clarification else {},
     }
     addressed: dict[str, Any] = {
         "citations": [c.model_dump(include=_ADDRESS_FIELDS) for c in answer.citations],
@@ -171,23 +176,27 @@ async def screened(org: str, answer: Answer) -> str:
     answer.text, answer.citations = [text], kept
     answer.searched = now["shown"]["searched"]
     answer.unknown_names = now["shown"]["unknown_names"]
-    receipts = answer.state.receipts if answer.state else []
-    answer.support = evidence.support(text, receipts, kept, unknown_names=answer.unknown_names)
+    if clarification is None:
+        receipts = answer.state.receipts if answer.state else []
+        answer.support = evidence.support(text, receipts, kept, unknown_names=answer.unknown_names)
     if coverage is not None:
         answer.coverage = _overlaid(
             _overlaid(coverage, now["shown"]["coverage"]), now["addressed"]["coverage"]
         )
     _screen_charts(answer, shown["charts"], now["shown"])
+    if now["shown"]["clarification"] != shown["clarification"]:
+        # A masked choice would ask a question nobody wrote: the screened text alone asks.
+        answer.clarification = None
     return text
 
 
 def _withhold(answer: Answer, verdict: ScreenWithheld) -> None:
-    """`answer` withheld for `verdict`: no text, citation, chart, name or search, and a
-    coverage that counts the withhold alone (`withheld.screen`, `screen_withheld`). It
-    claims nothing, so its outcome is `no_answer`."""
+    """`answer` withheld for `verdict`: no text, citation, chart, clarification, name or
+    search, and a coverage that counts the withhold alone (`withheld.screen`,
+    `screen_withheld`). It claims nothing, so its outcome is `no_answer`."""
     answer.text, answer.citations = [], []
     answer.unknown_names, answer.searched = [], []
-    answer.charts, answer.charts_dropped = [], []
+    answer.charts, answer.charts_dropped, answer.clarification = [], [], None
     answer.support, answer.screen_withheld = NONE, verdict
     withheld = Coverage(complete=True, summary="")
     coverage_withhold(withheld, "screen", 1)

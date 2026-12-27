@@ -37,6 +37,7 @@ _LAYERED = {
     s.WRITE_TERMS: "terms",
     s.WRITE_TERMS_RESET: "terms_reset",
     s._write_slot_sql(methods.UPGRADE_SLOT): methods.UPGRADE_SLOT,
+    s._write_slot_sql(methods.DISCOVERY_SLOT): methods.DISCOVERY_SLOT,
 }
 
 
@@ -106,6 +107,15 @@ class FakePg:
         version = now if held is None else max(now, held["written_ms"] + 1)
         self.rows[key] = {"value": value, "detail": detail, "actor": actor, "written_ms": version}
 
+    def _asks(self, org: str, ns: str) -> bool:
+        """Whether the namespace's graph is asked for (`vi.asks_graph`)."""
+        build = self.rows.get((org, ns, vi.BUILD))
+        return vi.asks_graph(
+            str(self.rows.get((org, ns, vi.METHOD), {}).get("value", "")),
+            reset=(org, ns, vi.RESET) in self.rows,
+            graph_build=build is not None and vi.builds_graph(build["value"], build["detail"]),
+        )
+
     def _reset(self, key: Key, detail: dict[str, Any], actor: str, now: int) -> None:
         held = self.rows.get(key)
         pending = held is not None and _pending(held["detail"])
@@ -133,8 +143,10 @@ class FakePg:
             detail, actor = args
             restore = sql == s.WRITE_RESTORE_RESET
             methods = (vi.HNSW, vi.IVF) if restore else (vi.HNSW,)
-            for org, ns, slot in sorted(self.rows):
-                if slot == vi.METHOD and self.rows[(org, ns, slot)]["value"] in methods:
+            asked = {(o, ns) for o, ns, _ in self.rows if self._asks(o, ns)}
+            for org, ns in sorted({(o, ns) for o, ns, _ in self.rows}):
+                value = self.rows.get((org, ns, vi.METHOD), {}).get("value")
+                if value in methods or (org, ns) in asked:
                     if restore:
                         self._write((org, ns, vi.RESET), "", detail, actor, now)
                     else:
@@ -210,6 +222,12 @@ class FakePg:
                     "target": row["detail"].get("method"),
                     "serving": row["detail"].get(vi.SERVING),
                     "dropped": vi.DROPPED_AT in row["detail"],
+                    "graph_build": slot == vi.BUILD
+                    and vi.builds_graph(row["value"], row["detail"]),
+                    **{
+                        key: row["detail"].get(key) if slot == vi.DISCOVERY else None
+                        for key in (vi.WAITING, vi.OVER_BUDGET)
+                    },
                 }
                 for o, ns, slot in keys
                 if o == args[0]
@@ -224,7 +242,7 @@ class FakePg:
             held: list[tuple[str, str, int]] = []
             for (o, ns, slot), row in self.rows.items():
                 graph = vi.serving_graph(row["value"], row["detail"])
-                indexed = self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
+                indexed = self._asks(o, ns)
                 ready = row["value"] == vi.READY or vi.READY_AT in row["detail"]
                 if slot == vi.BUILD and (graph is not None or (indexed and ready)):
                     facts = row["detail"] if graph is None else graph
@@ -265,6 +283,11 @@ class FakePg:
                 }
                 for o, ns, slot in keys
                 if slot == args[0] and self.rows[(o, ns, slot)]["value"] == args[1]
+            ]
+        if sql == s.SLOT_AGES:
+            return [
+                {k: v for k, v in r.items() if k != "detail"}
+                for r in self._raw([k for k in keys if k[2] in args[0]])
             ]
         if sql in (s.SLOT_ROWS, s.ORG_SLOT_ROWS, s.NAMESPACE_SLOT_ROWS):
             slots, sample, *scope = args

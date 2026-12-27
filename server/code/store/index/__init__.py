@@ -56,7 +56,6 @@ from server.code.store.index.status import (
     counts_kept_s,
     parse_shared_counts,
     parse_shared_coverage,
-    state_fingerprint,
 )
 from server.code.store.index.symbol_rank import (
     SYMBOL_NOISE_PATH_RE,
@@ -96,7 +95,6 @@ __all__ = [
     "prefer_scip_edges",
     "return_type_from_signature",
     "skip_tests_sql",
-    "state_fingerprint",
     "summary_stamp",
     "version_now",
 ]

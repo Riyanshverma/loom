@@ -265,13 +265,47 @@ export interface SetRead {
   unread: number;
 }
 
+/** What an answer asks in place of answering a question with two or more readings
+ *  (`loom.citations.clarification`, server/assistant/app/clarify.py): one question, its
+ *  choices in order, each a button's `label` and the whole question it asks (`value`), and
+ *  the index of the recommended one. */
+export interface Clarification {
+  question: string;
+  choices: { label: string; value: string }[];
+  recommended: number;
+}
+
+/** The clarification an event carried, or a stored turn kept; null for none and for one
+ *  that is malformed: no question, a choice without a label and a value, or a recommended
+ *  index that names no choice. */
+export function clarificationOf(raw: unknown): Clarification | null {
+  if (!isRecord(raw) || typeof raw.question !== "string" || !Array.isArray(raw.choices)) return null;
+  const choices = raw.choices.flatMap((c) =>
+    isRecord(c) && typeof c.label === "string" && typeof c.value === "string"
+      ? [{ label: c.label, value: c.value }]
+      : [],
+  );
+  const { recommended } = raw;
+  if (
+    choices.length === 0 ||
+    choices.length !== raw.choices.length ||
+    typeof recommended !== "number" ||
+    !Number.isInteger(recommended) ||
+    recommended < 0 ||
+    recommended >= choices.length
+  )
+    return null;
+  return { question: raw.question, choices, recommended };
+}
+
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
    *  the server neither serves nor documents, what it read, what its searches covered,
-   *  what its reads covered (null from a server that sends none), and what it read of its
-   *  namespace set, once its text is complete. */
+   *  what its reads covered (null from a server that sends none), what it read of its
+   *  namespace set, and what it asks in place of answering (null for an answer), once its
+   *  text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
@@ -280,6 +314,7 @@ export interface ChatHandlers {
     scope: AnswerScope,
     coverage: ReadCoverage | null,
     set: SetRead,
+    clarification?: Clarification | null,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
@@ -435,6 +470,7 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       ),
       coverageOf(chunk.coverage),
       setReadOf(chunk),
+      clarificationOf(chunk.clarification),
     );
     return false;
   }
@@ -471,19 +507,21 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
 /** Ask the assistant in `namespace`, with the whole conversation in `messages` (its last is
  *  the question). `namespaces`: the namespaces it reads besides `namespace`, sent in the
  *  body's `loom` object ([] reads `namespace` alone); omitted, the server reads the
- *  namespace's default set. The `loom` object also asks for the correction turn, whose
- *  `loom.text_retry` the panel reads (`onTextRetry`). Resolves when the answer ends; an
- *  abort of `signal` closes the request and rejects with the abort. */
+ *  namespace's default set. `clarify`: whether the answer may ask which reading of an
+ *  ambiguous question is meant (`onCitations`' clarification), sent whether true or not
+ *  (a server before the option ignores it). The `loom` object also asks for the
+ *  correction turn, whose `loom.text_retry` the panel reads (`onTextRetry`). Resolves when
+ *  the answer ends; an abort of `signal` closes the request and rejects with the abort. */
 export async function streamAssistantChat(
   namespace: string,
   messages: ChatMessage[],
   on: ChatHandlers,
   signal: AbortSignal,
-  { namespaces }: { namespaces?: string[] } = {},
+  { namespaces, clarify = false }: { namespaces?: string[]; clarify?: boolean } = {},
 ): Promise<void> {
   const r = await postStreaming(
     CHAT_PATH,
-    { stream: true, messages, loom: { citation_retry: true, ...(namespaces && { namespaces }) } },
+    { stream: true, messages, loom: { citation_retry: true, clarify, ...(namespaces && { namespaces }) } },
     { "X-Loom-Namespace": namespace, Accept: "text/event-stream" },
     signal,
   );

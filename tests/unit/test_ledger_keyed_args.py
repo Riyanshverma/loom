@@ -58,6 +58,10 @@ _CRAWL = {
     "directory_subject": "reader@example.com",
     "subjects": [{"type": "person", "email": "ada@example.com"}],
 }
+# The rest of a call of each outbound screen terms op: one per op, as `_HIDDEN_OPS` keeps
+# one, ending in an argument the digest covers.
+_TERMS_PAGE = {"org": "acme", "limit": 10}
+_TERMS_CHANGE = {"org": "acme", "detectors": {"email": "block"}}
 # Each field an input marks `LEDGER_HIDDEN`: the op, the field, the rest of a call (its
 # last argument one the digest still covers, when the op has one beside its identity),
 # and two values of the field.
@@ -71,6 +75,15 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
             [dict(path="b.py", start_line=3, end_line=4, commit="c" * 40, blob_sha="d" * 40)],
         ),
     ),
+    ("content.screen_terms.list", "after", _TERMS_PAGE, ("a" * 24, "b" * 24)),
+    ("content.screen_terms.list", "contains", _TERMS_PAGE, ("falcon", "billing")),
+    (
+        "content.screen_terms.set",
+        "add",
+        _TERMS_CHANGE,
+        ([{"term": "Project Falcon", "action": "block"}], [{"term": "Ada Lovelace"}]),
+    ),
+    ("content.screen_terms.set", "remove", _TERMS_CHANGE, (["a" * 24], ["b" * 24])),
     ("grants.resolve", "subjects", _SCOPE, (_GUESS, ["bob@example.com", "eve@example.com"])),
     (
         "grants.create",

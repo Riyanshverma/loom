@@ -13285,7 +13285,8 @@ def test_an_indexed_namespace_answers_no_other_principal(
     assert theirs.status_code == 200, theirs.text[:300]
     assert [hit["content"] for hit in theirs.json()["results"]] == [own]
     assert theirs.json()["vector_methods"] == ["brute_force"]
-    assert theirs.json()["vector_index_skipped"] == []
+    # Its namespace follows the documents default, `hnsw`, below the graph minimum.
+    assert theirs.json()["vector_index_skipped"] == [{"namespace": ns, "reason": "below_min_size"}]
     crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
     assert crossed.status_code == 403, crossed.text[:300]
     assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text
@@ -13358,7 +13359,8 @@ def test_a_clustered_namespace_answers_no_other_principal(
     assert theirs.status_code == 200, theirs.text[:300]
     assert [hit["content"] for hit in theirs.json()["results"]] == [own]
     assert theirs.json()["vector_methods"] == ["brute_force"]
-    assert theirs.json()["vector_index_skipped"] == []
+    # Its namespace follows the documents default, `hnsw`, below the graph minimum.
+    assert theirs.json()["vector_index_skipped"] == [{"namespace": ns, "reason": "below_min_size"}]
     crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
     assert crossed.status_code == 403, crossed.text[:300]
     assert nonce not in crossed.text.replace(text, "") and "ivf" not in crossed.text

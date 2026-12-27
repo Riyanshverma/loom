@@ -970,15 +970,16 @@ NAMESPACES_BEFORE: Final = (
     "WHERE org = {org:String} AND created_at < toDateTime({cutoff:UInt32}) "
     f"AND {not_reserved_sql()} ORDER BY namespace"
 )
-# How many of the listed namespaces hold at least `min` live chunks of the model, each
-# counted as `LIVE_CHUNKS` counts one namespace's.
-COUNT_PAST: Final = (
-    "SELECT count() AS n FROM (SELECT namespace FROM loom.chunks "
+# The listed namespaces that hold at least `min` live chunks of the model, each with
+# that count as `LIVE_CHUNKS` counts one namespace's, and how many of them there are.
+NAMESPACES_PAST: Final = (
+    "SELECT namespace, count() AS live FROM loom.chunks "
     "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
     "AND embedding_model = {model:String} "
     f"AND {live_chunk_sql(namespaces='ns', model='model')} AND hidden = 0 "
-    "GROUP BY namespace HAVING count() >= {min:UInt64})"
+    "GROUP BY namespace HAVING count() >= {min:UInt64}"
 )
+COUNT_PAST: Final = f"SELECT count() AS n FROM ({NAMESPACES_PAST})"
 
 
 async def staging_applied_at(*, ch: _CHClient | None = None) -> int | None:
@@ -1004,6 +1005,19 @@ async def namespaces_before(org: str, cutoff: int, *, ch: _CHClient | None = Non
     return [str(r["namespace"]) for r in rows]
 
 
+async def namespaces_past(
+    org: str, namespaces: Sequence[str], *, model: str, rows: int, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Those of `namespaces` that hold at least `rows` live chunks of `model`, in order,
+    each with its live chunks."""
+    if not namespaces:
+        return {}
+    found = await (ch or _default_client()).query_all(
+        NAMESPACES_PAST, {"org": org, "ns": list(namespaces), "model": model, "min": rows}
+    )
+    return dict(sorted((str(r["namespace"]), int(r["live"])) for r in found))
+
+
 async def count_past(
     org: str, namespaces: Sequence[str], *, model: str, rows: int, ch: _CHClient | None = None
 ) -> int:
@@ -1014,3 +1028,38 @@ async def count_past(
         COUNT_PAST, {"org": org, "ns": list(namespaces), "model": model, "min": rows}
     )
     return int((row or {}).get("n") or 0)
+
+
+# --- The discovery (`server/knowledge/app/vector_index_discovery.py`) ---
+
+# The org's namespaces, but mirrors, code stores and derived shadows, that hold at least
+# `min` chunk rows of the model, superseded and hidden ones counted too: a superset of
+# those the discovery's live count (`NAMESPACES_PAST`) then finds. It groups along the
+# table's sort key, `(org, namespace, embedding_model, ...)`.
+NAMESPACE_SIZES: Final = (
+    "SELECT namespace, count() AS n FROM loom.chunks "
+    "WHERE org = {org:String} AND embedding_model = {model:String} "
+    f"AND {not_reserved_sql()} GROUP BY namespace HAVING n >= {{min:UInt64}} ORDER BY namespace"
+)
+# The time limit of that read. The discovery begins no org's turn past its budget, so the
+# count of a pass's last turn may run this long past it (`build.BEFORE_BUILD_SECONDS`).
+# not a setting: it bounds one org's hourly read, which a later pass reads again
+NAMESPACE_SIZES_SECONDS: Final = 30
+NAMESPACE_SIZES_SETTINGS: dict[str, Any] = {
+    "max_execution_time": NAMESPACE_SIZES_SECONDS,
+    "optimize_aggregation_in_order": 1,
+}
+
+
+async def namespace_sizes(
+    org: str, *, model: str, rows: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The org's namespaces, but mirrors, code stores and derived shadows, with at least
+    `rows` chunk rows of `model`, live or not, in order."""
+    with statement_timeout(NAMESPACE_SIZES_SECONDS):
+        found = await (ch or _default_client()).query_all(
+            NAMESPACE_SIZES,
+            {"org": org, "model": model, "min": rows},
+            settings=NAMESPACE_SIZES_SETTINGS,
+        )
+    return [str(r["namespace"]) for r in found]

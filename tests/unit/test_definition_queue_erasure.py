@@ -17,6 +17,7 @@ from server.core.errors import BackendUnavailableError, ValidationError
 from server.erasure.store import steps_ledgers
 from server.memory.api.models_learnings import LearningsReviewInput
 from server.memory.app import definition_review, learnings
+from server.memory.domain.definitions import LIVE_OPERATION_DRAFT_KIND
 from tests.unit.definition_queue_fake import install
 
 PROPOSED = datetime(2026, 1, 1)
@@ -190,6 +191,30 @@ async def test_private_evidence_checks_erasure_reach_conservatively(
     else:
         await reject()
         assert queue.rows[-1]["status"] == "rejected"
+
+
+@pytest.mark.parametrize(
+    ("kind", "users"),
+    [("query_history", True), ("knowledge_gap", True), (LIVE_OPERATION_DRAFT_KIND, False)],
+)
+async def test_the_ledger_read_counts_the_user_erasures_a_candidate_may_rest_on(
+    queue: Any, kind: str, users: bool
+) -> None:
+    """Fails when a definition draft counts fewer users' erasures than every user's, or a
+    proposed live operation, which holds nothing of any person, counts one."""
+    queue.rows[0]["source_kind"] = kind
+    await reject()
+    assert queue.rows[-1]["status"] == "rejected"
+    assert queue.fence.reads[-1][2] is None
+    assert queue.fence.read_kw[-1]["users"] is users
+
+
+async def test_a_namespace_erasure_still_refuses_a_proposed_live_operation(queue: Any) -> None:
+    queue.rows[0]["source_kind"] = LIVE_OPERATION_DRAFT_KIND
+    queue.fence.erasures = [{"scope_type": "namespace", "scope_value": "n"}]
+    with pytest.raises(ValidationError, match="eras"):
+        await reject()
+    assert len(queue.rows) == 1
 
 
 async def test_namespace_list_eraser_keeps_the_fence_until_deletion_settles(

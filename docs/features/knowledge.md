@@ -6852,6 +6852,7 @@ off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts
 | `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                            | yes           |
 | `cold`             | a ClickHouse replica has not loaded the index's graphs since it started or dropped them from its cache, or a read of the index passed `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, after which the index is left for 30 s ([warm-up](document-vector-search.md#warm-up-after-a-restart)) | no            |
 | `failed`           | a read of the index, the clusters or the coded copy failed or could not fill the page, or a read of the clusters or the copy passed its one-second limit; that read is left for 30 s                                                                                             | yes           |
+| `below_min_size`   | the namespace follows the documents default, `hnsw`, and holds fewer chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, so no graph is built for it ([document vector search method](document-vector-search.md))                                                              | no            |
 
 A filtered search reads the index when its filters keep at least
 `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that

@@ -253,15 +253,17 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
     if authority == "postgres":
         FakePg(clock=lambda: NOW_MS).install(monkeypatch).put(ORG, "a", vi.METHOD, vi.BRUTE_FORCE)
 
-        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, bool, bool]:
-            return 10**9, False, False  # the fleet's beats are Postgres's under its authority
+        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, int, None]:
+            return 10**9, 10**9, None  # the fleet's beats are Postgres's under its authority
 
         monkeypatch.setattr(pg_instances, "below", below)
         target: Any = pg
         name, reads = "fetch", (pg_state.STATE, pg_state.ORG_BUILD_STATES)
     else:
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0, "later_live": 0}])
+        ch.on(
+            "newest_age_ms", [{"newest_age_ms": 10**9, "later_age_ms": 10**9, "lowest_live": None}]
+        )
         sql = index_state.sql(DOCUMENT_INDEX)
         ch.on(sql.state, lambda *_: [{"namespace": "a", "slot": vi.METHOD, **held_method}])
         ch.on(

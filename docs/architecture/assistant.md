@@ -723,7 +723,7 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 | `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                                                                |
 | `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                                                                |
 | `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                                                                      |
-| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send                                            |
+| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, `no_answer` when it claims nothing, or `needs_choice` when it [asks which reading is meant](#asking-which-one)                                       |
 
 The cost is the answer's model turns priced from their reported usage, plus the cost
 each tool call it sent observed, a call refused as the model can correct included, plus
@@ -894,8 +894,9 @@ answer and as its asker, when the answer may keep one (`runtime._may_keep_proven
 read one namespace and no mirror, for no audience narrower than the asker's, holds no
 result with the text of another namespace or of none, and read no stored content but its
 live results. Every reader of the namespace recalls the record, so the live plane checks
-the rest before it writes one: that the asker holds `writer` there, and that every live
-result was read as its registration by every reader of the namespace.
+the rest before it writes one: that the asker holds `writer` there, that every live
+result was read as its registration by every reader of the namespace, and that the label
+`memory.set` gives the asker's write names nothing.
 
 The result bounds (`assistant_max_tool_result_chars`) hold a live result as it came. The
 marks are added after them, before the receipt is stored, so the receipt and the model
@@ -1029,6 +1030,51 @@ for a screen reader as "Bar chart of escalations by month, by region, 6 points."
 **Show data** opens its values as a table. Each `charts_dropped` entry reads "A chart was
 left out:" and its reason in words. When a stored conversation is over its size, the
 oldest answers' charts go before any turn, and the answer says how many were not kept.
+
+### Asking which one
+
+With the request's `clarify` option (`loom.clarify` on the chat route; off by default),
+an answer to a question with two or more readings may ask which one is meant in place of
+answering. The answer is then offered `loom_clarify`, a declaration the host runs itself
+(`server/assistant/app/clarify.py`), last, after the op tools and `loom_chart`. It is no
+registry op and reads nothing. Its descriptor is one constant, the same bytes at every
+turn of every answer; offering it adds a tool, so answers with and without the option
+send two prefixes, each byte-stable ([prompt caching](#prompt-caching)).
+
+A declaration takes `question` (at most 300 characters), two or three `choices`, each a
+`label` of at most 60 characters, the words a button shows, and a `value` of at most 300,
+the whole question the choice asks, and `recommended`, the index of the choice most
+likely meant. Each text is stripped of outer spaces first, so a blank one is refused, and
+two choices never share a label, case aside, or a value. A declaration outside that shape
+is refused with a [recoverable result](#recoverable-results),
+`{"error": {"code": "VALIDATION_FAILED", "message"}}`, and counted as one tool call, so
+the model can correct it or answer instead; after the [wrap-up](#wrap-up), a turn of them
+counts toward switching the tools off, as a turn of refused calls does.
+
+The first valid declaration of a turn ends the answer: no other call of that turn is sent,
+the declaration adds no step, and no tool call is counted for it. A call beside it that is
+outside the answer's plan, a tool it was not offered or an address argument, still ends the
+answer as `tool_outside_plan`. A declaration at the [wrap-up](#wrap-up) ends the answer too. Text the answer wrote before it is voided
+(`loom.text_retry`). The answer's text is the question followed by the numbered choices,
+the recommended one marked "(recommended)", so a client that reads only the text, and the
+history a follow-up sends, hold the choices. That text passes the citation and name
+checks an answer passes, without a [correction turn](#the-correction-turn): one that
+fails them refuses the answer, as an unverified citation or an unknown name, except in a
+correction turn, which then ends on the first text as one that cannot finish does.
+
+The answer carries `clarification`, `{"question", "choices": [{"label", "value"}],
+"recommended"}`, on `loom.citations`, in the whole chat response and in `assistant.ask`'s
+output; it is null for any other answer. Its support is `none`, its citations, charts and
+`charts_dropped` are empty, so a chart declared in an earlier turn is left out, and its
+completion's outcome is `needs_choice`. An answer held for the [outbound
+screen](security.md#outbound-screen) has its question, labels and values screened with its
+text; one the screen masked anything in, or withheld, carries none. Nothing more is stored for it: the question and
+its choices live in the answer alone.
+
+The dashboard's Ask AI asks with `clarify: true` from its panel, shows the choices as
+buttons ([dashboard](../features/dashboard.md#ask-ai)) and sends a picked choice's
+`value` as the next question with `clarify: false`, so that question is answered. The
+search's answer card and the chat app have no buttons, so they never ask with it.
 
 ### Steps
 
@@ -2925,6 +2971,12 @@ and its `bedrock` route fails a turn whose model returns reasoning. An answer ru
 replica, so a reasoning block never crosses builds. Set `assistant_thinking` once every
 replica runs this build.
 
+Asking which one changes no stored shape. A replica of the build before it names
+`clarify` in `assistant.ask`'s `ignored_args` and ignores `loom.clarify` on the chat
+route, and its answer carries no `clarification`, which the SDKs read as none, so the
+dashboard shows it as any answer. Answering is a safe reading of the option, so no client
+raises `NotAppliedError` for it. A dashboard bundle a release behind sends no `clarify`.
+
 Charts change no stored shape. A replica of the build before them offers no chart tool,
 sends no `loom.chart`, `charts` or `charts_dropped`, which the SDKs read as empty, and
 writes no chart facts; on `assistant.ask` it names `charts` in `ignored_args`, and on the
@@ -2951,6 +3003,8 @@ statements run on the serving compute until it is replaced, since it does not re
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts and quotes.
+- `server/assistant/app/charts.py`, `clarify.py`: the chart and clarification
+  declarations the host runs itself.
 - `server/assistant/domain/corrections.py`: citation failure reasons and the correction
   message.
 - `server/assistant/domain/searched.py`, `app/ledger_facts.py`: what an answer

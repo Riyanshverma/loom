@@ -151,17 +151,17 @@ def _action(
     help: str,
     *,
     description: str | None = __doc__,
-    namespace: str = "the namespace of the suites",
+    namespace_help: str = "the namespace of the suites",
 ) -> argparse.ArgumentParser:
     """One action with the options every one takes, `--json` aside: `description` is the
-    text of its help, and `namespace` the help of its `--namespace`."""
+    text of its help, and `namespace_help` the help of its `--namespace`."""
     p: argparse.ArgumentParser = actions.add_parser(
         name,
         help=help,
         description=description,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--namespace", required=True, metavar="NS", help=namespace)
+    p.add_argument("--namespace", required=True, metavar="NS", help=namespace_help)
     _session_options(p)
     return p
 

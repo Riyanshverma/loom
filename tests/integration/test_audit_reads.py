@@ -40,7 +40,12 @@ from tests.integration._eventually import (  # noqa: E402
     eventually,
     wait_until,
 )
-from tests.integration._resources import grant_rows, register_rows, unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    ch_client_from_env,
+    grant_rows,
+    register_rows,
+    unique_org,
+)
 
 ORG = unique_org("audit-reads")
 OTHER_ORG = unique_org("audit-reads-other")
@@ -91,6 +96,19 @@ def _receipt(namespace: str, n: int, *, org: str = ORG, **values: Any) -> dict[s
 
 def _insert(ch: Any, table: str, rows: list[dict[str, Any]]) -> None:
     ch.insert(table, [[row[c] for c in _COLUMNS] for row in rows], column_names=_COLUMNS)
+
+
+def _seed(table: str, rows: list[dict[str, Any]]) -> None:
+    """`rows` into `table` through a client of its own, closed once they are written, for
+    a fixture made once for the module: `ch_client` lives for one test, so such a fixture
+    cannot ask for it. It inserts as `ch_client` does."""
+    client = ch_client_from_env(
+        settings={"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
+    )
+    try:
+        _insert(client, table, rows)
+    finally:
+        client.close()
 
 
 def _admin(namespace: str) -> str:
@@ -171,19 +189,19 @@ def _keys(response: httpx.Response) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def shape(ch_client: Any) -> dict[str, str]:
+def shape() -> dict[str, str]:
     """Two namespaces of the org with three ordinary receipts each, and three private
     receipts of a mirror leg, all read by one reader no other case names."""
     n1, n2 = _ns("n1"), _ns("n2")
     reader = f"shape-{uuid.uuid4().hex[:6]}@example.com"
     ordinary = [_receipt(ns, i, actor=reader) for ns in (n1, n2) for i in range(3)]
-    _insert(ch_client, "loom.read_receipts", ordinary)
+    _seed("loom.read_receipts", ordinary)
     mirror = f"acl-{uuid.uuid4().hex[:24]}"
     private = [
         _receipt(mirror, 10 + i, operation="knowledge.get", leg="live", actor=reader)
         for i in range(3)
     ]
-    _insert(ch_client, "loom.read_receipts_private", private)
+    _seed("loom.read_receipts_private", private)
     return {"n1": n1, "n2": n2, "reader": reader}
 
 
@@ -402,7 +420,7 @@ class Restricted:
 
 
 @pytest.fixture(scope="module")
-def restricted(ch_client: Any) -> Restricted:
+def restricted() -> Restricted:
     org = unique_org("audit-reads-restricted")
     r1, plain = _ns("r1"), _ns("plain")
     admin, org_admin = "r1-admin@example.com", "org-admin@example.com"
@@ -442,15 +460,11 @@ def restricted(ch_client: Any) -> Restricted:
         await grant_rows(get_client(), grants)
 
     _in_process.run(seed)
-    _insert(
-        ch_client,
-        "loom.read_receipts",
-        [_receipt(ns, i, org=org) for ns in (r1, plain) for i in range(3)],
-    )
+    _seed("loom.read_receipts", [_receipt(ns, i, org=org) for ns in (r1, plain) for i in range(3)])
     mirror = f"acl-{uuid.uuid4().hex[:24]}"
     # A marked request's receipt under the restricted namespace, and a mirror leg's.
     private = [_receipt(r1, 10, org=org, leg="live"), _receipt(mirror, 11, org=org, leg="live")]
-    _insert(ch_client, "loom.read_receipts_private", private)
+    _seed("loom.read_receipts_private", private)
     return Restricted(
         org=org,
         restricted=r1,
@@ -575,13 +589,13 @@ def test_a_person_filter_returns_only_the_rows_of_the_callers_view(
 
 
 @pytest.fixture(scope="module")
-def walked(ch_client: Any) -> dict[str, str]:
+def walked() -> dict[str, str]:
     """A person with 120 receipts in one namespace: 40 as the reader, 40 as the person
     read for and 40 in the audience, and the namespace's admin."""
     person, ns = f"walk-{uuid.uuid4().hex[:6]}@example.com", _ns("walk")
     values = ({"actor": person}, {"person": person}, {"audience": [f"user:{person}"]})
     rows = [_receipt(ns, i, **values[i % 3]) for i in range(120)]
-    _insert(ch_client, "loom.read_receipts", rows + [_receipt(ns, 200 + i) for i in range(5)])
+    _seed("loom.read_receipts", rows + [_receipt(ns, 200 + i) for i in range(5)])
     return {"person": person, "ns": ns, "token": _admin(ns), "subject": f"admin-{ns}"}
 
 

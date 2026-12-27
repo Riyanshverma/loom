@@ -826,7 +826,7 @@ async def test_a_clear_that_tombstones_nothing_announces_nothing(
     from tests.unit.ch_fake import RecordingCH
 
     webhooks._registry._reset_for_tests(
-        {("acme", "chat"): (("wh1", frozenset({"memory.tombstoned"})),)},
+        {("acme", "chat"): (webhooks.Subscription("wh1", frozenset({"memory.tombstoned"})),)},
         read_age_s=0.0,
         due_in_s=float("inf"),
     )
@@ -867,7 +867,7 @@ async def test_clear_announces_what_it_tombstoned_a_page_at_a_time(
         }
 
     webhooks._registry._reset_for_tests(
-        {("acme", "chat"): (("wh1", frozenset({"memory.tombstoned"})),)},
+        {("acme", "chat"): (webhooks.Subscription("wh1", frozenset({"memory.tombstoned"})),)},
         read_age_s=0.0,
         due_in_s=float("inf"),
     )
@@ -899,7 +899,7 @@ async def test_clear_announces_before_the_embeddings_step(monkeypatch: pytest.Mo
     from server.memory.app.handlers import handle_memory_clear
 
     webhooks._registry._reset_for_tests(
-        {("acme", "chat"): (("wh1", frozenset({"memory.tombstoned"})),)},
+        {("acme", "chat"): (webhooks.Subscription("wh1", frozenset({"memory.tombstoned"})),)},
         read_age_s=0.0,
         due_in_s=float("inf"),
     )
@@ -934,7 +934,7 @@ async def test_clear_with_a_failed_announcement_still_clears(
     from server.observability import degradations
 
     webhooks._registry._reset_for_tests(
-        {("acme", "chat"): (("wh1", frozenset({"memory.tombstoned"})),)},
+        {("acme", "chat"): (webhooks.Subscription("wh1", frozenset({"memory.tombstoned"})),)},
         read_age_s=0.0,
         due_in_s=float("inf"),
     )

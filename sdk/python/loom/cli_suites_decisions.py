@@ -30,21 +30,22 @@ keeping its rule, items and report.
 
 `label` acts on the items you claim. `--claim N` takes N sets of documents to label, or
 with `--precision` N mined decisions to review, which `loom review` reviews; a claim
-reads on past the sets you may not take until it took N or none is left. `--list`
-prints every item you hold. `--item ID` prints one item by reference, never its text:
-its document and revision, its set, its turn count, your label with its version and,
-while the item needs your adjudication, both labels. `--out FILE` writes the file
-`--submit` takes instead, readable by its owner alone: `{"if_version": N, "revisions":
-{...}, "decisions": [...]}`, your label and its version as read, and the revision of
-each item of its set as read, which a decision's spans and pointers are read at. Edit
-the decisions, then `--submit FILE` sends them with the file's `if_version`, or
-`--if-version N`, and its `revisions`; `-` reads the file from standard input, and
-`--adjudicate` sends it as the item's adjudication. A label saved since the file was
-read refuses the submit, as does an item of the set pinned at another revision since:
-read the item again. A decision that points to an item whose document changed since it
-was labelled is refused too, each such item named: point to another item of the set.
-`--release` gives back the set that holds the item, every item of it, and voids your
-labels in it.
+reads on past the sets you may not take until it took N or none is left. When a call of
+a claim fails after an earlier one took sets, those stay yours: they are printed before
+the error, and the run exits 1. `--list` prints every item you hold. `--item ID` prints
+one item by reference, never its text: its document and revision, its set, its turn
+count, your label with its version and, while the item needs your adjudication, both
+labels. `--out FILE` writes the file `--submit` takes instead, readable by its owner
+alone: `{"if_version": N, "revisions": {...}, "decisions": [...]}`, your label and its
+version as read, and the revision of each item of its set as read, which a decision's
+spans and pointers are read at. Edit the decisions, then `--submit FILE` sends them with
+the file's `if_version`, or `--if-version N`, and its `revisions`; `-` reads the file
+from standard input, and `--adjudicate` sends it as the item's adjudication. A label
+saved since the file was read refuses the submit, as does an item of the set pinned at
+another revision since: read the item again. A decision that points to an item whose
+document changed since it was labelled is refused too, each such item named: point to
+another item of the set. `--release` gives back the set that holds the item, every item
+of it, and voids your labels in it.
 
 `report` computes the task's figures per origin and per source, each with its counts,
 its Wilson 95% interval and its state, stores them as the task's latest report and
@@ -176,7 +177,7 @@ def _time(text: str) -> str:
 
 
 # An action of the group: this module's text, on the namespace of the sample.
-_action = partial(_suites_action, description=__doc__, namespace="the namespace of the sample")
+_action = partial(_suites_action, description=__doc__, namespace_help="the namespace of the sample")
 
 
 def _sample_parser(actions: Any) -> None:
@@ -670,17 +671,34 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     return _printed(args, answer, render_held(args.namespace, answer, kind))
 
 
+class _ClaimCut(Exception):
+    """A claim call that failed after earlier calls of the run took sets: their claims
+    committed as each answered, so they stand. `answer` holds what they took, `cause`
+    is the failure."""
+
+    def __init__(self, answer: dict[str, Any], cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.answer, self.cause = answer, cause
+
+
 async def _claimed(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
     """`claim` until it took `count` sets or read every set left: one claim reads a
     bounded run of the sets and names the one it stopped at, for the next to read on
     from. The last answer with every claim's items, and `none_left` only when the last
-    read every set left and no claim took one."""
+    read every set left and no claim took one. A call that fails after an earlier one
+    took sets raises `_ClaimCut` with them."""
     items: list[Mapping[str, Any]] = []
     taken: set[object] = set()
     cursor = ""
+    answer: dict[str, Any] = {}
     while True:
         sent = {**body, "count": body["count"] - len(taken), **_past(cursor)}
-        answer: dict[str, Any] = await agent.call(LABEL_OP, sent)
+        try:
+            answer = await agent.call(LABEL_OP, sent)
+        except cli_output.FAILURES as e:
+            if items:
+                raise _ClaimCut({**answer, "items": items, "none_left": False}, e) from e
+            raise
         claimed = _rows(answer.get("items"))
         items += claimed
         taken |= {item.get("set_id") for item in claimed}
@@ -706,7 +724,19 @@ def _claim(args: argparse.Namespace, base_url: str | None) -> int:
         print(f"would claim up to {unit} in {task} of {_line(args.namespace)}")
         print(APPLY_HINT)
         return 0
-    answer = _in_session(args, base_url, lambda agent: _claimed(agent, body))
+    try:
+        answer = _in_session(args, base_url, lambda agent: _claimed(agent, body))
+    except _ClaimCut as cut:
+        # What the earlier calls took, then the failure, which the CLI reports and exits 1
+        # on: those sets stay claimed, so the labeller is told which they are.
+        _printed(args, cut.answer, render_held(args.namespace, cut.answer, kind))
+        n = len(_rows(cut.answer.get("items")))
+        held = _plural(n, _KIND_WORDS[kind][0])
+        cut.cause.add_note(
+            f"you hold the {held} printed above, claimed before the failure; "
+            "--list prints every item you hold"
+        )
+        raise cut.cause from None
     if answer.get("task_state") != "none" and not _rows(answer.get("items")):
         task = _line(answer.get("task_id"))
         return _printed(args, answer, [f"Nothing in task {task} is left that you may claim now."])
@@ -837,9 +867,14 @@ def _submit(args: argparse.Namespace, base_url: str | None) -> int:
             "a whole number; or give --if-version"
         )
     action = "adjudicate" if args.adjudicate else "label"
-    body = {"action": action, "task_id": args.task, "item_id": args.item}
-    body |= {"decisions": held["decisions"], "revisions": held["revisions"]}
-    body["if_version"] = version
+    body = {
+        "action": action,
+        "task_id": args.task,
+        "item_id": args.item,
+        "decisions": held["decisions"],
+        "revisions": held["revisions"],
+        "if_version": version,
+    }
     if args.dry_run and args.json:
         return _would_send(body)
     what = "adjudication" if args.adjudicate else "label"

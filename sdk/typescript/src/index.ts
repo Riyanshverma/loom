@@ -17,6 +17,7 @@ export type {
   AssistantChat,
   AssistantCitation,
   AssistantCitationDocSet,
+  AssistantClarification,
   AssistantCompletion,
   AssistantEvent,
   AssistantHistoryUsed,

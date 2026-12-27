@@ -406,6 +406,28 @@ The status of such a namespace reads source `upgrade` and, past that size, warns
 makes the choice the admin's
 ([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
 
+## Graphs of the documents default
+
+Once every live server runs `461_vector_default_graph_gate.sql`, which has no statement,
+the index worker builds graphs no admin set. Within about an hour it queues the graph of
+each document namespace that follows the documents default, `hnsw`, once the namespace
+holds `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, each of its sources has
+completed its first full listing, and its graph fits the vector index memory budget
+([automatic graph builds](../features/document-vector-search.md#automatic-graph-builds)).
+These builds take build slots and CPU, and each graph takes room in the vector index
+cache. Before the upgrade, size `vector_similarity_index_cache_size`, or
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES`, for the graphs of those namespaces
+([document vector index](deployment.md#document-vector-index)). To keep them on their
+scan, set `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` to `codes_first` or `exact`. Until
+every live server runs the migration, a set of `default` that would queue or keep such a
+graph, and a set of any method over one, answers 503 `rollout_incomplete`.
+
+A server below the migration reads the graph of a namespace that follows the default
+as none. While one is live, after a rollback or beside newer servers, searches rank such
+a namespace by its scan again within a minute of its first beat, and every index build
+turns those graphs off. A namespace whose `method` row says `hnsw` keeps its graph. Once
+no such server is live, the index worker queues those graphs again within about an hour.
+
 ## Class graph indexes
 
 Migration 454 creates a graph table, a staging table and a state table for each of the

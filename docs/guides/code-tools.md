@@ -395,6 +395,18 @@ in the method name and a value the method reads, or a phrase from the
 question in an error the method raises. If several methods match, it keeps
 the usual ranking.
 
+For a display change, name two fields the string representation reads.
+Compact mode can show a unique matching `__str__` method and a helper
+it calls directly. An action such as "normalize titles" can also
+select a matching import. Check the binding before calling the helper.
+
+When a dispatcher calls several functions in its file, compact mode
+can show just the short helper for one field. The field must appear
+repeatedly in the question, in an equality check, in the helper name
+and in its code or docstring. Pass `compress_callers=False` to keep
+the dispatcher alongside that helper when both fit. A phrase like
+`preserve labels` or `change the guard` keeps the usual selection.
+
 If the window misses all calls to a helper shown in the same file,
 compact mode can show the calls and their guards alongside the matching
 lines when both fit.

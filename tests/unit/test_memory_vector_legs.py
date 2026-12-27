@@ -222,9 +222,14 @@ def test_a_default_row_returns_the_scope_to_the_class_default() -> None:
         {("n", methods.slot("method", "memory")): vi.DEFAULT, ("n", "build"): vi.READY}
     )
     state = methods.method_from(values, "n", "memory", "private")
-    assert (state.configured, state.source) == ("codes_first", "default")
-    assert state.graph_skip() is None
-    assert vi.DEFAULT in engine._TURNED_OFF
+    assert (state.configured, state.serving, state.phase, state.source) == (
+        "codes_first",
+        "codes_first",
+        "ready",
+        "default",
+    )
+    # A graph with no override the memory default does not build: the pass drops it.
+    assert vi.DEFAULT in vi.NO_OVERRIDE
 
 
 def _selection_step() -> str:

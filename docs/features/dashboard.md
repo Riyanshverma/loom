@@ -2953,7 +2953,18 @@ so next, "I stopped early; not checked: Searching memories." or, when no call wa
 before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
-[one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
+[one rule](../architecture/assistant.md#what-an-abstention-lists). A question asked in the
+panel may be answered with a question in its place, when it has two or more readings
+([asking which one](../architecture/assistant.md#asking-which-one)): its text streams as
+that question with the numbered readings, and once the answer's checks arrive the question
+alone takes its place, then one button per reading, in a group named by the question, the
+recommended one reading "· Recommended" and taking the focus when the answer ends in the open
+panel (not when the conversation is opened again from History). Beside each button is the
+whole question it sends, which the model wrote, so it is read before a click asks it. The
+answer lists nothing it searched, missed or stopped before, since it is a question, not an
+abstention. A button sends its question as the next turn, which is answered rather than
+asked about again, as it is when asked again; the earlier turn's buttons are then spent. A
+question asked from the search's answer card is always answered. When the answer's reads
 were not complete, a source behind or a count withheld, the server's sentence for it follows
 the sources. An answer that charted its query results draws each chart under its text,
 before its sources, with **Show data** to open the chart's values as a table, and a muted

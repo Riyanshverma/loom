@@ -157,6 +157,8 @@ KEYS = {
     "cli.search.skip.requested",
     "cli.search.skip.unverified",
     "cli.search.skip.failed",
+    "cli.search.skip.cold",
+    "cli.search.skip.below_min_size",
     "cli.search.lexical",
     "cli.search.reranked",
     "cli.search.tie",

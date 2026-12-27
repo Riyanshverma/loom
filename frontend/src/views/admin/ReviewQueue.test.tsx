@@ -2361,6 +2361,15 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("The extractors to audit")).toBeNull();
   });
 
+  // Fails when a proposed live operation is counted on Learnings, where it is not listed,
+  // or not on Definitions, whose Proposed operations section shows it.
+  it("counts proposed operations on Definitions beside the disputes, not on Learnings", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ definition_dispute: 1, live_operation: 2, learning: 3 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Definitions3", "Learnings3"]), WAIT);
+  });
+
   // Fails if a writer, who decides the proposals of its own captured sessions, is told an
   // admin decides all of them.
   it("names who decides the rest of a queue the role decides some of", async () => {
@@ -6402,6 +6411,30 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
     await userEvent.click(screen.getByRole("tab", { name: /Learnings/ }));
     await waitFor(() => expect(listLearnings).toHaveBeenCalledTimes(2), WAIT);
+  });
+
+  it("leaves an operation proposed from proven queries out of Learnings: the Definitions tab reviews it", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    const proposed = { ...learning("live_operation/src-1/0a1b2c3d4e5f"), source_kind: "live_operation" };
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [learning("a/learned"), proposed] });
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
+    await screen.findByText("a/learned", {}, WAIT);
+    expect(screen.queryByText("live_operation/src-1/0a1b2c3d4e5f")).toBeNull();
+  });
+
+  // Fails when the count is decided from the rows left after the proposed operations are
+  // dropped: a full read of 50 with 3 of them would read as every learning.
+  it("says a full read holds the newest learnings when proposed operations were left out of it", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    const proposed = (n: number) => ({ ...learning(`live_operation/src-1/${n}`), source_kind: "live_operation" });
+    const read = [...Array.from({ length: 47 }, (_, n) => learning(`k/${n}`)), ...[1, 2, 3].map(proposed)];
+    vi.mocked(listLearnings).mockResolvedValue({ rows: read });
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
+    expect(await screen.findByText("the newest 47 learnings", {}, WAIT)).toBeVisible();
   });
 
   it.each(["query_history", "knowledge_gap"])(

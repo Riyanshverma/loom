@@ -90,8 +90,8 @@ SDK_COMMANDS = {
     "suites": "List and read a namespace's regression suites, publish one from a file, retire "
     "one, dismiss drafts, read or record case results, and draw, label and report on a "
     "decision sample (`loom suites --help`).",
-    "definitions": "List the names whose definitions in a namespace differ, and record by hash "
-    "that two both apply or that they disagree, or withdraw that record "
+    "definitions": "List a namespace's definition drafts and the names whose definitions "
+    "differ, and record by hash that two both apply or disagree, or withdraw that record "
     "(`loom definitions --help`).",
     "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
     "refs, parent types, transitive verbs), list its entity types as a tree, follow a "

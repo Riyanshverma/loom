@@ -9,7 +9,8 @@ offers the answer no chart. `citation_retry=True` gives a citation or name that 
 its check one correction turn, which voids the text yielded so far: `progress=True`
 yields an `AssistantTextRetry` there, and the answer's text holds only what follows.
 `require_quotes=True` refuses an answer whose doc, memory or live citation carries no
-verified quote.
+verified quote. With `clarify=True` an answer to a question with two or more readings may
+ask which one is meant, in place of answering (`AssistantAnswer.clarification`).
 
     question = "When are deploys frozen?"
     async for event in agent.assistant.stream(question, citation_retry=True, progress=True):
@@ -250,6 +251,25 @@ class ChartDropped:
 
 
 @dataclass(frozen=True)
+class AssistantChoice:
+    """One reading of an ambiguous question: its short `label` and the whole question it
+    asks (`value`), to send as the next question when the person picks it."""
+
+    label: str
+    value: str
+
+
+@dataclass(frozen=True)
+class AssistantClarification:
+    """What an answer asks in place of answering: one `question`, its `choices` in order
+    and the index of the recommended one (`recommended`)."""
+
+    question: str
+    choices: tuple[AssistantChoice, ...]
+    recommended: int
+
+
+@dataclass(frozen=True)
 class AssistantText:
     """The next piece of the answer's text."""
 
@@ -319,8 +339,14 @@ class AssistantAnswer:
 
     `screen_withheld`: why the outbound screen withheld an answer written for an audience
     wider than its asker, `block` (it held what the org keeps out of shared conversations)
-    or `unavailable` (the screen could not run), with no text, citation or chart; '' when
-    it did not, and from an older server."""
+    or `unavailable` (the screen could not run), with no text, citation, chart or
+    clarification; '' when it did not, and from an older server.
+
+    `clarification`: under `clarify=True`, what the answer asks in place of answering a
+    question with two or more readings (`AssistantClarification`); its `text` is then the
+    question with the numbered choices, its `support` `none` and its outcome
+    `needs_choice`. None for an answer, for one that is malformed, and from a server that
+    predates the option."""
 
     text: str
     run_id: str
@@ -346,6 +372,7 @@ class AssistantAnswer:
     charts: tuple[AssistantChart, ...] = ()
     charts_dropped: tuple[ChartDropped, ...] = ()
     screen_withheld: str = ""
+    clarification: AssistantClarification | None = None
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -377,6 +404,7 @@ class _Reading:
     # What the answer echoed of what it read, as the server sent it.
     echo: dict[str, Any] = field(default_factory=dict)
     screen_withheld: str = ""
+    clarification: AssistantClarification | None = None
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -405,6 +433,7 @@ class _Reading:
             self.charts,
             self.charts_dropped,
             self.screen_withheld,
+            self.clarification,
         )
 
 
@@ -583,6 +612,31 @@ def _charts_dropped(raw: Any) -> tuple[ChartDropped, ...]:
     )
 
 
+def _clarification(raw: Any) -> AssistantClarification | None:
+    """The clarification `loom.citations` carried; None for none and for one that is
+    malformed: no question, a choice without a label and a value, or a recommended index
+    that names no choice."""
+    if not isinstance(raw, dict) or not isinstance(question := raw.get("question"), str):
+        return None
+    listed, recommended = raw.get("choices"), raw.get("recommended")
+    if not isinstance(listed, list) or not listed:
+        return None
+    if not all(
+        isinstance(c, dict) and isinstance(c.get("label"), str) and isinstance(c.get("value"), str)
+        for c in listed
+    ):
+        return None
+    if (
+        not isinstance(recommended, int)
+        or isinstance(recommended, bool)
+        or not 0 <= recommended < len(listed)
+    ):
+        return None
+    return AssistantClarification(
+        question, tuple(AssistantChoice(c["label"], c["value"]) for c in listed), recommended
+    )
+
+
 def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> list[dict[str, str]]:
     return [*(dict(m) for m in history or []), {"role": "user", "content": question}]
 
@@ -598,10 +652,11 @@ def _options(
     charts: bool | None,
     citation_retry: bool,
     require_quotes: bool,
+    clarify: bool,
 ) -> dict[str, Any]:
     """The answer's options the request sets, and the audience it is read for, for its
     `loom` object. Charts are on by default, so only `charts=False` is sent, and the two
-    citation options are off by default, so each is sent only when set."""
+    citation options and `clarify` are off by default, so each is sent only when set."""
     named = {
         "answer_chars": answer_chars,
         "turn_key": turn_key,
@@ -613,6 +668,7 @@ def _options(
         "charts": False if charts is False else None,
         "citation_retry": citation_retry or None,
         "require_quotes": require_quotes or None,
+        "clarify": clarify or None,
     }
     return {k: v for k, v in named.items() if v is not None}
 
@@ -656,6 +712,7 @@ class AssistantClient:
         charts: bool | None = None,
         citation_retry: bool = False,
         require_quotes: bool = False,
+        clarify: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -687,12 +744,15 @@ class AssistantClient:
         (`AssistantAnswer.charts`). `citation_retry=True` gives a citation or name that
         fails its check one correction turn, which voids the text so far
         (`AssistantTextRetry` below). `require_quotes=True` refuses an answer whose
-        doc, memory or live citation carries no verified quote. A refusal before the answer
-        starts raises its typed error; a failure once it has started (The native assistant
-        failing, the answer limit) raises the same way, after the text written so far. A
-        server that did not apply `namespaces`, `audience`, `live` or `require_quotes` (a
-        doc, memory or live citation without a quote) raises `NotAppliedError` once the
-        answer ends, in place of the answer.
+        doc, memory or live citation carries no verified quote. `clarify=True` lets an
+        answer to a question with two or more readings ask which one is meant, in place of
+        answering (`AssistantAnswer.clarification`); a server that predates the option
+        answers as usual. A refusal before the answer starts raises its typed error; a
+        failure once it has started (The native assistant failing, the answer limit)
+        raises the same way, after the text written so far. A server that did not apply
+        `namespaces`, `audience`, `live` or `require_quotes` (a doc, memory or live
+        citation without a quote) raises `NotAppliedError` once the answer ends, in place
+        of the answer.
 
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
@@ -718,6 +778,7 @@ class AssistantClient:
             charts,
             citation_retry,
             require_quotes,
+            clarify,
         )
         if options:
             body["loom"] = options
@@ -786,6 +847,7 @@ class AssistantClient:
         charts: bool | None = None,
         citation_retry: bool = False,
         require_quotes: bool = False,
+        clarify: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -806,6 +868,7 @@ class AssistantClient:
             charts=charts,
             citation_retry=citation_retry,
             require_quotes=require_quotes,
+            clarify=clarify,
             read_timeout_s=read_timeout_s,
             request_id=request_id,
             on_behalf_of=on_behalf_of,
@@ -848,6 +911,7 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.history_used = _history_used(event.get("history_used"))
         reading.charts_dropped = _charts_dropped(event.get("charts_dropped"))
         reading.echo = {k: event[k] for k in _ECHO if k in event}
+        reading.clarification = _clarification(event.get("clarification"))
         return ""
     if kind == "loom.chart":
         # One chart per event, in the order the answer declared them.
@@ -915,7 +979,9 @@ def _int(value: Any) -> int:
 __all__ = [
     "AssistantAnswer",
     "AssistantChart",
+    "AssistantChoice",
     "AssistantCitation",
+    "AssistantClarification",
     "AssistantClient",
     "AssistantCompletion",
     "AssistantHistoryUsed",

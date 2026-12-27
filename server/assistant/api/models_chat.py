@@ -23,6 +23,7 @@ from server.assistant.api.models import (
     AssistantHistoryUsed,
     AssistantNotChecked,
     ChartDropped,
+    Clarification,
     MessageSpeaker,
     ScreenWithheld,
 )
@@ -206,6 +207,9 @@ class ChatCompletionAnswer(AnswerChecks, _ChatHead):
     charts: list[AssistantChart]
     # The charts it declared and left out, each once, with why.
     charts_dropped: list[ChartDropped]
+    # What it asks in place of answering (`AssistantAskOutput.clarification`); null for an
+    # answer.
+    clarification: Clarification | None
     usage: ChatUsage
     completion: AssistantCompletion
     # Why the outbound screen withheld the answer (`AssistantAskOutput.screen_withheld`);
@@ -235,9 +239,9 @@ class StepEvent(_TextlessEvent):
 
 
 class TextRetryEvent(_TextlessEvent):
-    """The answer's text so far is void: the text after it, the correction turn's or the
-    first text again, is the whole answer. Sent only when the request set
-    `loom.citation_retry`."""
+    """The answer's text so far is void: the text after it, the correction turn's, the
+    first text again or a clarification's, is the whole answer. Sent only when the request
+    set `loom.citation_retry` or `loom.clarify`."""
 
     object: Literal["loom.text_retry"]
 
@@ -257,11 +261,12 @@ class ChartEvent(_TextlessEvent):
 
 
 class CitationsEvent(AnswerChecks, _TextlessEvent):
-    """What the answer's checks found, the charts it declared and left out, and every
-    step it took."""
+    """What the answer's checks found, the charts it declared and left out, what it asks in
+    place of answering, and every step it took."""
 
     object: Literal["loom.citations"]
     charts_dropped: list[ChartDropped]
+    clarification: Clarification | None
     steps: list[AnswerStep]
 
 

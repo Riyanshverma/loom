@@ -305,23 +305,31 @@ $ loom suites decisions label --namespace <ns> --item <item_id> --out label.json
 $ loom suites decisions label --namespace <ns> --item <item_id> --submit label.json --apply
 ```
 
-`--claim N` reads on past the sets you may not take until it took N sets or none is
-left, and `--list` prints every item you hold, page after page. `--item` alone prints
-the item by reference, never its text: its address and revision, its set, its turn
-count, your label with its `label_version` and, while the item needs your adjudication,
-both labels. `--out` writes the file `--submit` takes, readable by its owner alone:
-`{"if_version": <label_version>, "revisions": {<item_id>: <revision>}, "decisions": [...]}`,
-with the revision each item of the set was read at, in whose text the decisions' spans
-count, and the decisions in the shape `label` takes. `--submit` sends the decisions with
-the file's `revisions` and `if_version`, or the version `--if-version` names, and
-`--adjudicate` sends them as the item's adjudication. After a save, set `if_version` in
-the file to the version the command prints before the next change. A submit of an older
-version is refused as stale, and one whose label is read from an item pinned since at
-another revision as `item_changed`; for either, the command prints how to read the
-saved label into another file, to move your edits to it. A decision that points to an
-item whose document changed since it was labelled is refused with each such item named:
-point to another item of the set. `--claim N --precision` claims mined decisions, which
-`loom review` reviews, and `--release` gives back the set that holds an item.
+In order:
+
+1. `--claim N` reads on past the sets you may not take until it took N sets or none is
+   left. When a call fails after an earlier one took sets, those stay yours: the command
+   prints them before the error and exits 1. A call cut by the network may have taken
+   sets too, so `--list` prints every item you hold, page after page.
+2. `--item` alone prints the item by reference, never its text: its address and
+   revision, its set, its turn count, your label with its `label_version` and, while the
+   item needs your adjudication, both labels. `--out` writes the file `--submit` takes,
+   readable by its owner alone:
+   `{"if_version": <label_version>, "revisions": {<item_id>: <revision>}, "decisions": [...]}`,
+   with the revision each item of the set was read at, in whose text the decisions' spans
+   count, and the decisions in the shape `label` takes.
+3. Edit the decisions in the file. `--submit` sends them with the file's `revisions` and
+   `if_version`, or the version `--if-version` names, and `--adjudicate` sends them as
+   the item's adjudication. After a save, set `if_version` in the file to the version the
+   command prints before the next change.
+
+A submit of an older version is refused 409 `stale`, and one whose label is read from an
+item pinned since at another revision 409 `item_changed`; for either, the command prints
+how to read the saved label into another file, to move your edits to it. A decision that
+points to an item whose document changed since it was labelled is refused with each such
+item named: point to another item of the set. `--claim N --precision` claims mined
+decisions instead, which `loom review` reviews. `--release` gives back the set that holds
+an item, every item of it, and voids your labels in it.
 
 The measurement owner then reports, and closes the task once it is done:
 

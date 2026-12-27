@@ -20,6 +20,15 @@ _PER_FILE = 32
 _WIDTH = 220
 _SOURCE_BYTES = 256 * 1024
 _NAME = r"[A-Za-z_]\w*"
+_RENDER = re.compile(r"\b(?:display|render|print)(?:s|ed|ing)?\b", re.I)
+_EXCLUDE_RENDER = re.compile(
+    r"(?:\b(?:no|not|never|avoid|without|leave|leaving|preserve|retain)\b|n['’]t\b)[^.!?]*"
+    + _RENDER.pattern
+    + "|"
+    + _RENDER.pattern
+    + r"[^.!?]*\b(?:unchanged|intact|alone)\b",
+    re.I,
+)
 _COMMON = frozenset(
     "and for the from with only when that this any are not other still than will should must "
     "make keep use self return can def else but".split()
@@ -103,6 +112,7 @@ class _Question:
     literal_labels: set[str]
     compact: bool
     repeated: set[str]
+    rendering: bool
 
 
 def _question(query: str, *, compact: bool) -> _Question:
@@ -132,7 +142,19 @@ def _question(query: str, *, compact: bool) -> _Question:
     for word in tuple(calls):
         if word.endswith("ed"):
             calls.update((word[:-1], word[:-2]))
+    # A display mentioned as a constraint can be outside the requested edit.
+    rendering = (
+        compact
+        and prose
+        and not (marked or literal_labels or any(name.isupper() for name in names - {"I"}))
+        and (
+            "I" not in names or re.search(r"\b(?:do|can|should|would) I\b", query, re.I) is not None
+        )
+        and bool(_RENDER.search(query))
+        and not _EXCLUDE_RENDER.search(query)
+    )
     return _Question(
+        rendering=rendering,
         words=_tokens(query),
         names=names,
         qualified=qualified,
@@ -178,7 +200,9 @@ class _File:
     path: str
     lines: list[str]
     hits: list[tuple[int, int]]
-    import_line: int | None = None
+    tree: ast.Module
+    import_line: int | None
+    imports: list[ast.Import | ast.ImportFrom]
 
 
 def _visible(line: str) -> bool:
@@ -190,9 +214,16 @@ def _visible(line: str) -> bool:
     )
 
 
-def _import_line(tree: ast.Module, lines: list[str]) -> int | None:
+def _bound(alias: ast.alias) -> str:
+    return alias.asname or alias.name.partition(".")[0]
+
+
+def _imports(
+    tree: ast.Module, lines: list[str], *, rendering: bool
+) -> tuple[int | None, list[ast.Import | ast.ImportFrom]]:
     # Keep one import for orientation, preferring the standard library.
     last = standard = None
+    imports: list[ast.Import | ast.ImportFrom] = []
     for node in tree.body:
         if isinstance(node, (_Function, ast.ClassDef)):
             break
@@ -201,11 +232,22 @@ def _import_line(tree: ast.Module, lines: list[str]) -> int | None:
         line = lines[node.lineno]
         if not _visible(line) or ";" in line:
             continue
+        if rendering:
+            imports.append(node)
         last = node.lineno
         name = node.names[0].name if isinstance(node, ast.Import) else node.module
         if name and name.partition(".")[0] in sys.stdlib_module_names:
             standard = last
-    return standard or last
+    if imports:
+        # An ineligible import can still rebind the name on a visible line.
+        bindings = Counter(
+            _bound(alias)
+            for stmt in tree.body
+            if isinstance(stmt, (ast.Import, ast.ImportFrom))
+            for alias in stmt.names
+        )
+        imports = [node for node in imports if all(bindings[_bound(a)] == 1 for a in node.names)]
+    return standard or last, imports
 
 
 def _nodes(fn: _Function) -> Iterator[ast.AST]:
@@ -239,6 +281,7 @@ def _calls(fn: _Function, owner: str) -> dict[tuple[str, str], list[ast.Call]]:
 class _Method:
     file: _File
     owner: str
+    scope: ast.ClassDef | None
     fn: _Function
     declarations: set[int]
     signature: list[int]
@@ -346,10 +389,11 @@ def _methods(
             omitted.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
     methods = []
     # Only direct members. A function-local class would overlap its outer body.
-    scopes = [("", tree.body)] + [
-        (cls.name, cls.body) for cls in tree.body if isinstance(cls, ast.ClassDef)
-    ]
-    for owner, members in scopes:
+    scopes: list[ast.ClassDef | None] = [None]
+    scopes.extend(cls for cls in tree.body if isinstance(cls, ast.ClassDef))
+    for scope in scopes:
+        owner = scope.name if scope else ""
+        members = scope.body if scope else tree.body
         for fn in members:
             if not isinstance(fn, _Function) or not fn.end_lineno or len(owner) > _WIDTH:
                 continue
@@ -376,6 +420,7 @@ def _methods(
             method = _Method(
                 file,
                 owner,
+                scope,
                 fn,
                 declarations,
                 signature,
@@ -553,6 +598,240 @@ def _keep_helper(first: _Method, method: _Method, query: _Question) -> bool:
     return bool((_tokens(method.fn.name) & query.words) - known)
 
 
+def _rebinds_self(fn: _Function) -> bool:
+    # A comprehension target named self can make a different object look like the receiver.
+    return any(
+        isinstance(n, ast.Name) and n.id == "self" and not isinstance(n.ctx, ast.Load)
+        for n in _nodes(fn)
+    )
+
+
+def _display_path(ranked: list[_Method], names: set[str]) -> list[_Method]:
+    """Find a single string conversion that reads multiple fields from the question."""
+    methods = {m.fn: m for m in ranked}
+    renderers = {m.scope: m for m in ranked if m.scope and m.fn.name == "__str__"}
+    match: list[_Method] = []
+    for scope, renderer in renderers.items():
+        definitions = Counter(n.name for n in scope.body if isinstance(n, _Function))
+        args = renderer.fn.args
+        positional = args.posonlyargs + args.args
+        if (
+            definitions["__str__"] != 1
+            or not isinstance(renderer.fn, ast.FunctionDef)
+            or renderer.fn.decorator_list
+            or len(positional) != 1
+            or positional[0].arg != "self"
+            or args.kwonlyargs
+            or _rebinds_self(renderer.fn)
+        ):
+            continue
+        # A direct call in the returned expression can build the string in parts.
+        body = set(renderer.body)
+        returns = [
+            n
+            for n in renderer.fn.body
+            if isinstance(n, ast.Return) and n.lineno == n.end_lineno and n.lineno in body
+        ]
+        if not returns:
+            continue
+        # A different call on the same line may have an unrelated side effect.
+        returned = {c for stmt in returns for c in ast.walk(stmt) if isinstance(c, ast.Call)}
+        for fn in scope.body:
+            if (
+                not isinstance(fn, ast.FunctionDef)
+                or fn.decorator_list
+                or fn not in methods
+                or definitions[fn.name] != 1
+            ):
+                continue
+            method = methods[fn]
+            if method is not renderer and not any(
+                isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == "self"
+                and call in returned
+                for call in renderer.calls.get((renderer.owner, fn.name), ())
+            ):
+                continue
+            params = fn.args.posonlyargs + fn.args.args
+            if not params or params[0].arg != "self" or _rebinds_self(fn):
+                continue
+            visible = set(method.body)
+            targets = {c.func for calls in method.calls.values() for c in calls}
+            fields = {
+                n.attr
+                for n in _nodes(fn)
+                if isinstance(n, ast.Attribute)
+                and isinstance(n.ctx, ast.Load)
+                and isinstance(n.value, ast.Name)
+                and n.value.id == "self"
+                and n not in targets
+                and n.attr.lower() in names
+                and n.lineno in visible
+                and n.end_lineno in visible
+            }
+            if len(fields) >= 2:
+                if match:
+                    return []
+                match = [renderer] if method is renderer else [renderer, method]
+    return match
+
+
+def _display_import(path: list[_Method], query: _Question) -> int | None:
+    """A phrase such as 'normalized titles' can name an imported helper."""
+    file = path[0].file
+    usual = file.import_line
+    if usual is None or any(hit == usual for _, hit in file.hits):
+        return usual
+    used = {n.id for m in path for n in ast.walk(m.fn) if isinstance(n, ast.Name)}
+    match = None
+    for node in file.imports:
+        for alias in node.names:
+            bound = _bound(alias)
+            if node.lineno == usual and bound in used:
+                return usual
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            parts = re.fullmatch(r"([a-z]{3,})_([a-z]{3,})", bound)
+            if not parts:
+                continue
+            verb, noun = parts.groups()
+            past = verb + ("d" if verb.endswith("e") else "ed")
+            if any((word, _singular(noun)) in query.phrases for word in (verb, past)):
+                if match is not None:
+                    return usual
+                match = node.lineno
+    return match or usual
+
+
+def _branch_call(caller: _Method, terms: set[str], names: set[str]) -> tuple[str, str] | None:
+    """Match one visible equality guard that directly delegates its entire branch."""
+    hit = caller.file.hits[0][1]
+    header = hit in caller.declarations or (
+        hit == caller.fn.body[0].lineno and ast.get_docstring(caller.fn) is not None
+    )
+    visible = set(caller.body)
+    target = None
+    guards: dict[ast.If, str] = {}
+    for node in _nodes(caller.fn):
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            test = test.values[0]
+        if not isinstance(test, ast.Compare) or not isinstance(test.left, ast.Name):
+            continue
+        key = test.left.id
+        short = node.lineno == node.test.end_lineno and node.lineno in visible
+        # A membership test can introduce an elif chain on the same key.
+        if hit == node.lineno and short and isinstance(test.ops[0], ast.In):
+            arm = node
+            while len(arm.orelse) == 1 and isinstance(arm.orelse[0], ast.If):
+                arm = arm.orelse[0]
+                guards[arm] = key
+        tag = test.comparators[0]
+        if not isinstance(test.ops[0], ast.Eq) or not isinstance(tag, ast.Constant):
+            continue
+        if not isinstance(tag.value, str) or not tag.value.isalpha():
+            continue
+        word = _singular(tag.value.lower())
+        if word not in terms:
+            continue
+        if target or not short or len(test.ops) != 1 or not (header or guards.get(node) == key):
+            return None
+        if any(
+            isinstance(n, ast.Name)
+            and n.id.lower() in names
+            or isinstance(n, ast.Attribute)
+            and n.attr.lower() in names
+            for n in ast.walk(node.test)
+        ):
+            return None
+        stmt = node.body[0]
+        if len(node.body) != 1 or stmt.lineno not in visible or stmt.lineno != stmt.end_lineno:
+            return None
+        if not isinstance(stmt, (ast.Return, ast.Assign, ast.AnnAssign)):
+            return None
+        if not isinstance(stmt.value, ast.Call) or not isinstance(stmt.value.func, ast.Name):
+            return None
+        target = stmt.value.func.id, word
+    # A reversed comparison or a membership list can consume the same
+    # tag before the apparent destination. Require one literal in this scope.
+    if (
+        target
+        and sum(
+            isinstance(n, ast.Constant)
+            and isinstance(n.value, str)
+            and _singular(n.value.lower()) == target[1]
+            for n in _nodes(caller.fn)
+        )
+        != 1
+    ):
+        return None
+    return target
+
+
+def _branch_helper(
+    caller: _Method, other: _Method, ranked: list[_Method], query: _Question, text: str
+) -> _Method | None:
+    if caller.owner or len(caller.file.hits) != 1 or caller.file is not other.file:
+        return None
+    if query.qualified or query.explicit or query.specific - {"A", "I"}:
+        return None
+    names = {word.lower() for word in query.names}
+    if not _calls_method(caller, other):
+        return None
+    # An exclusion may repeat the field to leave alone. A guard edit
+    # needs its caller even when its field and helper are unambiguous.
+    if re.search(
+        r"\b(?:no|not|never|without|avoid|except|unless|untouched|unchanged|intact)\b"
+        r"|n['’]t\b|\b(?:if|elif|else|guards?|conditions?|branch(?:es)?|dispatch(?:er)?|checks?|routing)\b",
+        text,
+        re.I,
+    ):
+        return None
+    if any(m.fn.name.lower() in names or _identified(m, query) for m in (caller, other)):
+        return None
+    match = _branch_call(caller, {word for word in query.repeated if len(word) >= 4}, names)
+    if not match:
+        return None
+    name, word = match
+    for clause in re.split(r"[.!?;,\n]", text):
+        if word in _tokens(clause) and re.search(
+            r"\b(?:preserv(?:es?|ed|ing)|keep(?:s|ing)?|kept|leav(?:es?|ing)|left|retain(?:s|ed|ing)?)\b",
+            clause,
+            re.I,
+        ):
+            return None
+    matches = [m for m in ranked if m.file is caller.file and not m.owner and m.fn.name == name]
+    if len(matches) != 1 or matches[0] in (caller, other) or word not in _tokens(name):
+        return None
+    helper = matches[0]
+    fn = helper.fn
+    if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or helper.line_count > 8:
+        return None
+    # A second binding or call can make the handoff ambiguous.
+    if len(caller.calls["", name]) != 1 or any(
+        (n is not fn and getattr(n, "name", None) == name)
+        or (isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load))
+        or (isinstance(n, ast.arg) and n.arg == name)
+        or (isinstance(n, ast.alias) and _bound(n) in (name, "*"))
+        or (isinstance(n, ast.MatchMapping) and n.rest == name)
+        for n in ast.walk(caller.file.tree)
+    ):
+        return None
+    lines = helper.file.lines[fn.lineno : (fn.end_lineno or fn.lineno) + 1]
+    if any(
+        line.strip() and not _visible(line) for line in lines if not line.lstrip().startswith("#")
+    ):
+        return None
+    if word in _tokens(ast.get_docstring(fn, clean=False) or "") or any(
+        isinstance(n, ast.Name) and word in _tokens(n.id) for n in _nodes(fn)
+    ):
+        return helper
+    return None
+
+
 def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
     selected = _seeds(ranked, query)
     if not selected:
@@ -578,6 +857,23 @@ def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
                     selected.append(method)
                     if len(selected) == _TOTAL // 2:
                         return selected
+    named = {word.lower() for word in query.names} if query.rendering else set()
+    if query.rendering and not any(
+        m.type_query or m.fn.name.lower() in named or any(n in m.body for _, n in m.file.hits)
+        for m in selected
+    ):
+        path = _display_path(ranked, named)
+        if (
+            path
+            and sum(m.line_count for m in path) + int(path[0].file.import_line is not None)
+            <= _PER_FILE
+            and (
+                set(path) == set(selected)
+                or not any(m is p or _calls_method(m, p) for m in selected for p in path)
+            )
+        ):
+            path[0].file.import_line = _display_import(path, query)
+            return path
     return selected
 
 
@@ -935,7 +1231,9 @@ def python_edit_excerpt(
         if "\r" in source or not source or any(n >= len(lines) for _, n in positions):
             raise ValueError("Hit does not identify a physical source line")
         tree, continuations = _parse(source)
-        file = _File(path, lines, positions, _import_line(tree, lines))
+        file = _File(
+            path, lines, positions, tree, *_imports(tree, lines, rendering=question.rendering)
+        )
         ranked.extend(_methods(file, tree, continuations, question))
     # On a named type, break ties in favor of complete logic over one-line accessors.
     ranked.sort(
@@ -947,4 +1245,13 @@ def python_edit_excerpt(
             m.file.path,
         )
     )
-    return _render(_select(ranked, question), question, compress_callers)
+    selected = _select(ranked, question)
+    if len(selected) == 2 and compact and question.repeated:
+        helper = _branch_helper(selected[0], selected[1], ranked, question, query)
+        if helper:
+            pair = [selected[0], helper]
+            if compress_callers:
+                selected = [helper]
+            elif helper in _allocate(pair, {})[0]:
+                selected = pair
+    return _render(selected, question, compress_callers)

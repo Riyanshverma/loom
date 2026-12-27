@@ -314,19 +314,21 @@ async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
 
 async def count_document_indexes() -> int:
     """How many document vector indexes `reset_document_indexes` asks to be built again: the
-    namespaces whose method is `hnsw` or `ivf`."""
+    namespaces whose graph is asked for (`IndexState.asks_graph`) or whose method is
+    `ivf`."""
     states = await index_state.build_states(DOCUMENT_INDEX)
-    return sum(state.method in (vi.HNSW, vi.IVF) for state in states)
+    return sum(state.method == vi.IVF or state.asks_graph() for state in states)
 
 
 async def reset_document_indexes() -> None:
-    """Ask every document vector index, `hnsw` and `ivf`, to be built again, once the
-    erasures ran again. Under the Postgres authority the index's state is in Postgres and
-    its partitions and centroids in ClickHouse, so a restore of either leaves `ready` rows
-    that vouch for partitions, or a generation, they no longer describe. The reset is
-    written over an erasure's pending drop too (`pg_state.WRITE_RESTORE_RESET` says why);
-    an open erasure's resumed step still finds the user's namespaces by the user's rows in
-    `loom.chunk_vectors`, and those of the vector copy by the user's documents."""
+    """Ask every document vector index, each graph asked for and `ivf`, to be built
+    again, once the erasures ran again. Under the Postgres authority the index's state is
+    in Postgres and its partitions and centroids in ClickHouse, so a restore of either
+    leaves `ready` rows that vouch for partitions, or a generation, they no longer
+    describe. The reset is written over an erasure's pending drop too
+    (`pg_state.WRITE_RESTORE_RESET` says why); an open erasure's resumed step still finds
+    the user's namespaces by the user's rows in `loom.chunk_vectors`, and those of the
+    vector copy by the user's documents."""
     await index_state.request_restore_reset(DOCUMENT_INDEX, actor=cli_actor("reconcile"))
 
 

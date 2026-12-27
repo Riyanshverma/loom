@@ -33,8 +33,7 @@ class _CH:
         self.reads: list[str] = []
 
     def _note(self, params: dict[str, Any]) -> None:
-        key = params.get("ns", params.get("consumer"))
-        self.reads.append(key[0] if isinstance(key, list) else key)
+        self.reads.append(params.get("ns") or params.get("ls_t0") or params["consumer"])
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self._note(params)

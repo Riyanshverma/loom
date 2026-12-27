@@ -46,7 +46,7 @@ REASON_TEXT: Final[Mapping[Failure, str]] = {
 UNKNOWN_NAME_TEXT: Final = "not an operation or setting this build serves or documents"
 # The most items one correction message lists, each on one line, and the most characters
 # a failed citation takes on its line, its fence included.
-MAX_ITEMS: Final = 20
+MAX_ITEMS: Final = 20  # not a setting: the docs state it
 CITED_CHARS: Final = 300
 _LEAD: Final = "Some citations or names in your answer could not be checked."
 _READ_AGAIN: Final = (

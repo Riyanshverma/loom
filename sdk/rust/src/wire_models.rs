@@ -3149,6 +3149,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("answer_chars", ""),
             ("charts", ""),
             ("citation_retry", ""),
+            ("clarify", ""),
             ("effort", ""),
             ("history", ""),
             ("history_budget_chars", ""),
@@ -16699,6 +16700,21 @@ pub struct ChartDropped {
     pub reason: ChartDroppedReason,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ClarificationChoice {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Clarification {
+    pub question: String,
+    pub choices: Vec<ClarificationChoice>,
+    pub recommended: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum AssistantCompletionCostStatus {
@@ -16807,6 +16823,8 @@ pub struct AssistantAskOutput {
     pub charts: Vec<AssistantChart>,
     #[serde(default = "default_assistant_ask_output_charts_dropped")]
     pub charts_dropped: Vec<ChartDropped>,
+    #[serde(default = "default_assistant_ask_output_clarification")]
+    pub clarification: Option<Clarification>,
     #[serde(default = "default_assistant_ask_output_completion")]
     pub completion: Option<AssistantCompletion>,
     #[serde(default = "default_assistant_ask_output_namespaces_read")]
@@ -16980,6 +16998,12 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clarify: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -17001,6 +17025,7 @@ impl AssistantAskInput {
             charts: None,
             citation_retry: None,
             require_quotes: None,
+            clarify: None,
             include_per_item: None,
         }
     }
@@ -17078,6 +17103,10 @@ impl AssistantAskInput {
     }
     pub fn require_quotes(mut self, require_quotes: bool) -> Self {
         self.require_quotes = Some(require_quotes);
+        self
+    }
+    pub fn clarify(mut self, clarify: bool) -> Self {
+        self.clarify = Some(clarify);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -166330,6 +166359,9 @@ fn default_assistant_ask_output_charts() -> Vec<AssistantChart> {
 }
 fn default_assistant_ask_output_charts_dropped() -> Vec<ChartDropped> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_ask_output_clarification() -> Option<Clarification> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_assistant_usage_reasoning() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

@@ -84,6 +84,46 @@ test("shouldAsk skips short prompts and slash commands", () => {
   assert.equal(shouldAsk("where do we retry s3 uploads"), true);
 });
 
+test("a standalone progress or review status question needs no code pointers", () => {
+  for (const prompt of [
+    "What is the current status?",
+    "Is this done yet?",
+    "Show me the pull request link.",
+    "How many PRs are still open?",
+    "Which pull requests are left?",
+    "Please check the CI status of this PR.",
+    "Did the tests pass?",
+    "Are all checks green?",
+    "Please check whether the tests on the current pull request have passed.",
+    "What’s left to do?",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    for (const compact of [false, true]) {
+      const lookup = codeLookup(prompt, "", { compact });
+      assert.equal(lookup, null, prompt);
+      assert.equal(pickAsked(lookup, ""), false, prompt);
+    }
+  }
+});
+
+test("a request about code is distinct from the status of the work", () => {
+  const mixed = "Is this done yet? Reply with the names of the parser files.";
+  assert.equal(searchQuery(mixed), "Is this done yet?");
+  assert.equal(codeLookup(mixed, "")?.op, "code.search");
+  for (const prompt of [
+    "Which tests are left to cover the parser?",
+    "Did the tests pass? Fix the retry bug.",
+    "Are all checks green?\nRecheck the test code.",
+    "What is the current status of the worker in jobs.py?",
+    'Find the UI string "What is the current status?" in the code.',
+    "Please check the CI status of this PR and debug the test failure.",
+    "How many PRs are still open according to the function countPending?",
+    "Run the affected tests.",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
 test("only a whole continuation skips the code lookup, leaving recall independent", () => {
   for (const prompt of [
     "Please continue.",

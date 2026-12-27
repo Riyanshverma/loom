@@ -17,6 +17,7 @@ import httpx
 
 from server.assistant.app import sink
 from server.assistant.app.charts import CHART_TOOL
+from server.assistant.app.clarify import CLARIFY_TOOL
 from server.assistant.domain import budgets, context, live_cites
 from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
 from server.assistant.domain.live_cites import LIVE_OP
@@ -481,9 +482,9 @@ class Tools:
         call's id (`_repeat_of`), uncounted; past the tool budget the answer ends; a live
         request is then checked before it is sent (`_live_refusal`). A call that passes
         holds its repeat key and is counted, a live request once per call. Returns the call
-        to send, or the record of one that is not sent. A chart declaration is checked as
+        to send, or the record of one that is not sent. A host declaration is checked as
         `_declaration` says."""
-        if name == CHART_TOOL:
+        if name in (CHART_TOOL, CLARIFY_TOOL):
             return self._declaration(CallRecord(call_id, name, raw, origin, "ok"))
         op = self.operations.get(name)
         if op is None:
@@ -579,12 +580,13 @@ class Tools:
         return Prepared(record, name, key, search, timing=timing)
 
     def _declaration(self, record: CallRecord) -> Prepared | CallRecord:
-        """A chart declaration (`charts.CHART_TOOL`) checked: it calls no op and spends
-        nothing, so no scope, schema or wrap-up check applies, and past the tool budget it
-        is refused unrun and uncounted (`_NO_CALLS_LEFT`), never ending the answer. As an
-        op call, a repeat of an identical one is answered with that call's id, uncounted;
-        any other is counted. The host runs it, never `dispatch`, and holds the key of one
-        it refused only until the answer holds a new query result (`hold_refusal`)."""
+        """A host declaration (`charts.CHART_TOOL`, or a `clarify.CLARIFY_TOOL` call the
+        answer refused) checked: it calls no op and spends nothing, so no scope, schema or
+        wrap-up check applies, and past the tool budget it is refused unrun and uncounted
+        (`_NO_CALLS_LEFT`), never ending the answer. As an op call, a repeat of an identical
+        one is answered with that call's id, uncounted; any other is counted. The host runs
+        it, never `dispatch`, and holds the key of a chart it refused only until the answer
+        holds a new query result (`hold_refusal`)."""
         key = repeat_key(record.op, record.arguments)
         if (first := self.seen.get(key)) is not None:
             record.outcome, record.result = "repeat", self._repeat_of(first.call_id)

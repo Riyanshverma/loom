@@ -121,7 +121,10 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     held = whole_scope(before)
     assert (held["configured"], held["source"]) == ("hnsw", "default"), before
     assert held["serving"] in ("exact", "codes_first") and held["refused"] == {}, before
-    assert held["rows"] == chunks and held["reason"] == "default_not_built", before
+    # No discovery has run: the namespace that follows the class default reads below the
+    # graph minimum until the build's hourly discovery finds it past it.
+    assert held["rows"] == chunks and held["reason"] == "below_min_size", before
+    assert held["phase"] == "below_minimum", before
     (documents,) = [c for c in before["classes"] if c["vector_class"] == "documents"]
     assert documents["embedding_model"] == added["embedding_model"]
     scan = held["serving"]

@@ -54,7 +54,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cache
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import (
     cell,
@@ -414,26 +414,44 @@ async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     the milliseconds since the newest of their beats, kept for good (`_prune`), and whether
     one of them is live, both judged on that store's clock. With no such process the age is
     the time since the epoch."""
-    age_ms, live, _ = await read_below_both(ch, migration, migration)
-    return age_ms, live
+    below = await read_below_both(ch, migration, migration)
+    return below.age_ms, below.live(migration)
 
 
-async def read_below_both(ch: Any, migration: int, later: int) -> tuple[int, bool, bool]:
-    """`read_below(ch, migration)` and whether a process below `later`, a migration no
-    earlier than `migration`, is live, from one read of the processes. Raises on a
-    `later` before `migration`: the read keeps only the processes below `later`."""
+class Below(NamedTuple):
+    """The processes below two migrations, from one read of their beats on the store's
+    clock (`read_below_both`)."""
+
+    # The milliseconds since the newest beat of a process below the first migration, and
+    # below the second, stopped ones included: since the epoch with none.
+    age_ms: int
+    later_age_ms: int
+    # The lowest schema version a live process below the second migration runs; None
+    # with none.
+    lowest_live: int | None
+
+    def live(self, migration: int) -> bool:
+        """Whether a process below `migration`, one no later than the second, is live."""
+        return self.lowest_live is not None and self.lowest_live < migration
+
+
+async def read_below_both(ch: Any, migration: int, later: int) -> Below:
+    """`read_below(ch, migration)`, the newest beat of a process below `later`, a
+    migration no earlier than `migration`, and the lowest schema version a live one of
+    those runs, from one read of the processes: whether a process below any migration up
+    to `later` is live (`Below.live`). Raises on a `later` before `migration`: the read
+    keeps only the processes below `later`."""
     if later < migration:
         raise ValueError(f"migration {later} comes before {migration}")
     if pg.enabled():
-        return await pg_instances.below(migration, later, live_s=live_window_s())
+        return Below(*await pg_instances.below(migration, later, live_s=live_window_s()))
     row = await ch.query_one(
         f"""
-        WITH heartbeat_at > now64(3) - toIntervalMillisecond({{live:UInt32}})
-                 AND stopped = 0 AS beating,
-             schema_version < {{migration:UInt32}} AS older
-        SELECT dateDiff('millisecond', maxIf(heartbeat_at, older), now64(3)) AS newest_age_ms,
-               countIf(beating AND older) AS live,
-               countIf(beating) AS later_live
+        SELECT dateDiff('millisecond', maxIf(heartbeat_at, schema_version < {{migration:UInt32}}),
+                        now64(3)) AS newest_age_ms,
+               dateDiff('millisecond', max(heartbeat_at), now64(3)) AS later_age_ms,
+               minIfOrNull(schema_version, heartbeat_at > now64(3)
+                   - toIntervalMillisecond({{live:UInt32}}) AND stopped = 0) AS lowest_live
         FROM {TABLE}
         WHERE schema_version < {{later:UInt32}}
         """,
@@ -441,7 +459,12 @@ async def read_below_both(ch: Any, migration: int, later: int) -> tuple[int, boo
     )
     if row is None:
         raise ValueError(f"{TABLE} returned no row")
-    return int(row["newest_age_ms"]), bool(row["live"]), bool(row["later_live"])
+    lowest = row["lowest_live"]
+    return Below(
+        int(row["newest_age_ms"]),
+        int(row["later_age_ms"]),
+        None if lowest is None else int(lowest),
+    )
 
 
 async def fleet_state(ch: Any, migration: int) -> bool | None:

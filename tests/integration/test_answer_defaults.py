@@ -70,7 +70,7 @@ async def test_an_answer_naming_no_namespaces_reads_the_default_set_within_the_a
         def register(defaults: list[str]) -> dict[str, Any]:
             return {
                 "namespace": docs,
-                "owner_email": "owner@example.com",
+                "owner_email": "ops",  # the admin's subject
                 "assistant_default_namespaces": defaults,
             }
 

@@ -7,7 +7,8 @@ import { installApi, isRecord, NAMESPACE } from "./fixtures";
 // definitions in a Click UI Table (a list of cards under 769 px), each with its status and the
 // names another definition serves. At desktop and phone width it has rows, stays clean under
 // axe and never scrolls the page sideways. With a record time chosen the list is the one
-// shared then and the tab takes no edit.
+// shared then and the tab takes no edit. A proposed operation shows the golden parameters
+// its approval adds, and its approval sends the hash listed with them.
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
@@ -148,6 +149,54 @@ const DEFINITIONS_THEN = {
   },
 };
 
+// A pending proposed operation as learnings.list serves it to an admin: its value with the
+// golden parameters its approval adds, and the hash the approval sends back.
+const OPERATION = "proven_0a1b2c3d4e5f";
+const CANDIDATE = "6f1c2a9e-0b7d-5e7a-9c51-3d2f8e4b1a60";
+const OPERATION_SHA = "5e".repeat(32);
+const PROPOSED = {
+  rows: [
+    {
+      candidate_id: CANDIDATE,
+      memory_key: "live_operation/src-1/0a1b2c3d4e5f",
+      memory_type: "live_operation",
+      proposed_value: {
+        registration: `${NAMESPACE}/orders`,
+        source_id: "src-1",
+        operation: {
+          id: OPERATION,
+          kind: "query",
+          title: "Proven query over shop.orders",
+          description: "A statement shape kept from cited answers, run 12 times by 4 people.",
+          tags: ["origin:proven-query"],
+          sql: "SELECT region, count() AS n FROM shop.orders WHERE region = {p1:String} GROUP BY region",
+          params: [{ name: "p1", type: "string", required: true }],
+          columns: [
+            { name: "region", type: "String" },
+            { name: "n", type: "UInt64" },
+          ],
+        },
+        runs: 12,
+        principals: 4,
+        window_days: 14,
+        golden_params: { p1: "emea" },
+      },
+      content_sha256: OPERATION_SHA,
+      supporter_count: 4,
+      confidence_avg: 0,
+      supporters: [],
+      rationale: "Run 12 times by 4 people in 14 days.",
+      source_kind: "live_operation",
+      source_resource_id: "src-1/0a1b2c3d4e5f",
+      status: "pending",
+      proposed_at: ago(60),
+      decided_at: null,
+      decided_by: "",
+      decision_reason: "",
+    },
+  ],
+};
+
 /** Neither the document nor the scrolling main is wider than the window. */
 async function sideways(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -216,6 +265,62 @@ for (const width of [1400, 375]) {
     await expect(table.getByRole("button", { name: "definition/retention-window", exact: true })).toBeVisible();
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
+  });
+
+  test(`the Definitions tab shows a proposed operation's golden parameters and approves it by their hash at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/memory.definitions.list", (route) => route.fulfill({ json: DEFINITIONS }));
+    await page.route("**/v1/memory.definitions.disputes", (route) =>
+      route.fulfill({ json: { ...DISPUTES, disputes: [] } }),
+    );
+    const reviews: unknown[] = [];
+    await page.route("**/v1/learnings.list", (route) =>
+      route.fulfill({ json: reviews.length ? { rows: [] } : PROPOSED }),
+    );
+    await page.route("**/v1/learnings.review", (route) => {
+      reviews.push(route.request().postDataJSON());
+      return route.fulfill({
+        json: {
+          candidate_id: CANDIDATE,
+          new_status: "promoted",
+          decision: "promoted",
+          promoted_to_shared: false,
+          decided_at: ago(0),
+        },
+      });
+    });
+    // The Review queue's counts: the tab counts the proposed operation.
+    await page.route("**/v1/namespace.worklist", (route) =>
+      route.fulfill({
+        json: { kinds: [{ kind: "live_operation", total: reviews.length ? 0 : 1, settle_role: "admin" }] },
+      }),
+    );
+    await page.goto("/admin/review_queue?tab=definitions");
+    const tab = page.getByRole("tab", { name: /^Definitions/ });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(tab).toContainText("1");
+    const proposed = page.getByRole("region", { name: "Proposed operations", exact: true });
+    const card = proposed.getByRole("region", { name: OPERATION, exact: true });
+    await expect(card.getByText(`${NAMESPACE}/orders`, { exact: true })).toBeVisible();
+    await expect(card.getByText("Approving adds these golden parameters, from the newest kept run:")).toBeVisible();
+    const golden = card.getByRole("list", { name: `Golden parameters of ${OPERATION}`, exact: true });
+    await expect(golden.getByRole("listitem")).toHaveText(['p1 = "emea"']);
+    await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+
+    // The approval sends the hash listed with the golden parameters shown.
+    await card.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(
+      page.locator("[data-toast-viewport] [data-toast-kind]").filter({ hasText: `Approved ${OPERATION}` }),
+    ).toBeVisible();
+    expect(reviews).toEqual([
+      expect.objectContaining({ candidate_id: CANDIDATE, decision: "promote", approved_sha256: OPERATION_SHA }),
+    ]);
+    await expect(proposed).toHaveCount(0);
   });
 
   test(`the Definitions tab reads a record time, read-only, axe clean at ${width}px`, async ({ page }) => {

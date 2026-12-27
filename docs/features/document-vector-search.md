@@ -12,7 +12,9 @@ chunks by one of four methods, and an administrator of the namespace chooses whi
 
 `brute_force` names the scan (`codes_first`, or `exact` without the codec) and `default`
 clears the namespace's choice, so it follows the class default. A namespace that never
-set a method follows the documents default, by the scan where that is `hnsw` or `ivf`.
+set a method follows the documents default: by the scan where that is `ivf`, and where
+it is `hnsw` by the scan until its graph is built, which begins on its own once the
+namespace is large enough ([automatic graph builds](#automatic-graph-builds)).
 `hnsw` is faster on a large namespace and can miss a near chunk the scan finds. A
 filtered search reads the index only when its filters keep enough of the namespace's
 rows, and a request that sends `brute_force: true` is ranked by the exact scan under any
@@ -35,7 +37,9 @@ Stay on a scan unless all of these hold: the namespace holds more chunks than
 carry no tag, date, class, format or source filter; the vector index memory budget
 holds the graph and the disk holds the vectors twice. A namespace whose documents are
 rewritten often is not a place for the index: each rewrite leaves a dead row, and the
-index is built again from nothing when they pass 20% of it.
+index is built again from nothing when they pass 20% of it. While the documents default
+is `hnsw`, a namespace that follows it gets its graph past that size with no set
+([automatic graph builds](#automatic-graph-builds)); set a scan to keep one on its scan.
 
 ## Read the status
 
@@ -89,7 +93,10 @@ chunks and does not serve below the floor.
 
 | `reason`              | A search that sets only its query is ranked by a scan because                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `default_not_built`   | the method is the class default, which no build reads: the phase is `queued`, and a set of `hnsw` or `ivf` begins the build                                                                                                                                                                                                                                                                                                                                      |
+| `below_min_size`      | the method is the class default, `hnsw`, and the namespace holds fewer chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`: the phase is `below_minimum`, and the graph's build begins on its own past that size ([automatic graph builds](#automatic-graph-builds))                                                                                                                                                                                            |
+| `backfill_pending`    | the method is the class default, `hnsw`, and the namespace is past the minimum, but a source of it has not completed its first full listing: the phase is `queued`, and the graph's build begins on its own once every source has                                                                                                                                                                                                                                |
+| `over_budget`         | the method is the class default, `hnsw`, and the namespace is past the minimum, but its graph would pass the memory budget or the organization's share of it: the phase is `queued`, and the graph's build begins on its own once it fits                                                                                                                                                                                                                        |
+| `default_not_built`   | the method is a class default no build reads, `ivf`, or `hnsw` for a scope other than the whole namespace: the phase is `queued`, and a set of the method begins the build                                                                                                                                                                                                                                                                                       |
 | `not_built`           | no build has begun                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `building`            | the index is being built, or built again after a change of the embedding model or a worn index                                                                                                                                                                                                                                                                                                                                                                   |
 | `moving`              | the namespace moves to another method, whose recall the index build checks on the namespace's own chunks first: until it passes, the method it moves from serves (`serving` names it), a graph included                                                                                                                                                                                                                                                          |
@@ -167,9 +174,13 @@ A set is refused, and writes nothing, with one sentence:
 | 422 `budget_exceeded`: every index is switched off for the deployment                                                                  | `hnsw`, `ivf`   | a platform admin unsets `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` or raises it                  |
 | 503 `rollout_incomplete`: a server below this release is live                                                                          | any, on a write | the rolling upgrade is over and no such server is live                                        |
 
-A fact that cannot be read refuses the methods of its row. A scan and `default` are
-never refused by the deployment's state or the namespace's. A set whose build would wait
-for a build slot is not refused: the build is `queued` and starts on its own.
+A fact that cannot be read refuses the methods of its row. A scan is never refused by
+the deployment's state or the namespace's, and neither is `default` unless it queues the
+graph of the documents default, `hnsw`, which is refused as a set of `hnsw` is. A set of
+any method over the graph of the documents default, and a `default` that queues or keeps
+one, also waits for every server to run a release that builds the graphs of the class
+default. A set whose build would wait for a build slot is not refused: the build is
+`queued` and starts on its own.
 
 After a set to `hnsw` the index build copies the namespace's chunks into a staging
 table that no search reads, has ClickHouse merge them and build their graphs there,
@@ -193,12 +204,54 @@ serves until an hour after the move began, the time between two audits, and the 
 after that, when its storage is dropped. A set to `default` while the documents
 default is `ivf` is a move to `ivf`. A namespace that follows the class default reads
 no clusters, so the move is checked as its searches read: through the class's scan of
-the coded copy. A set to `default` while the documents default is `hnsw` is checked by
-nothing: searches stop reading the index within about 30 seconds and the build drops its
-storage about 90 seconds later, since no graph is built yet for a namespace that follows
-the class default, and its dry run and its status say so (`default_not_built`).
+the coded copy. A set to `default` over another method while the documents default is
+`hnsw` queues the graph's build at once, whatever the namespace's size, and its dry run
+weighs that graph; a namespace whose graph is ready keeps it. On a namespace that
+already follows that default with no graph asked for, a set to `default` builds nothing:
+the graph comes [on its own](#automatic-graph-builds) past the minimum, and the dry run
+states the scan's costs with `default_not_built`.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
+
+## Automatic graph builds
+
+While the documents default is `hnsw`, a namespace with no method of its own gets its
+graph once it is large enough, with no set. Once an hour for each organization, the
+index worker counts each such namespace's live chunks under the serving embedding model,
+and queues the graph's build of each one that holds at least
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, whose document sources have each completed
+their first full listing, and whose graph fits the memory budget and the organization's
+share of it; a namespace with no source qualifies on its size and the budget alone. The
+budget is weighed as for a set of `hnsw`, beside the organization's graphs still to
+load, of every index (those queued in an earlier hour among them, and none whose build
+failed), the largest namespace first, each graph counted against it for the next, so no
+graph is queued that the organization's own graphs would leave waiting `held`. Another
+organization's graphs count once they load, so one of its builds can still take the room
+first. The build is the one a set of `hnsw` begins: a staging table, a recall check,
+then the move into the index, within the same build slots and memory budget. Until the
+graph is ready, searches rank the namespace by its scan, and its status reads:
+
+| Phase           | `reason`           | The namespace                                                                      |
+| --------------- | ------------------ | ---------------------------------------------------------------------------------- |
+| `below_minimum` | `below_min_size`   | holds fewer chunks than the minimum; a search names it `below_min_size` too        |
+| `queued`        | `backfill_pending` | is past the minimum, and a source of it has not completed its first full listing   |
+| `queued`        | `over_budget`      | is past the minimum, and its graph would pass the memory budget or the org's share |
+| `queued`, ...   | the build's        | has its graph's build queued or running, as after a set of `hnsw`                  |
+
+A namespace counted past the minimum reads `below_minimum` until the next hourly count.
+Access mirrors, code stores and derived shadows, which Loom keeps for its own rows, get
+no automatic graph whatever their size: a search ranks them by their scan and names no
+reason. When the sources' sync state cannot be read, the worker queues nothing, keeps
+the lists of its last count and tries the organization again five minutes later.
+The worker starts counting once every live server runs a release that builds these
+graphs and the organization's upgrade step is done ([below](#namespaces-the-upgrade-kept-on-their-scan)),
+and counts nothing while every index is turned off. The build's start is counted in
+`loom.vector_index.builds` with the reason `auto`, and when the graph first serves the
+audit log records `vector_index.method_serving` with `reason` `auto`. A namespace stays
+on its scan when an admin sets a scan for it; a set of `default` over a scan builds the
+graph at once, whatever the namespace's size. When a platform admin changes the documents
+default from `hnsw`, the index build drops every graph that follows the default, and the
+namespaces are ranked by the new default.
 
 ## Warm-up after a restart
 
@@ -335,13 +388,15 @@ status reports each class's block with its `default` and `exact_tables`:
 A document search reads the documents default: a namespace keeps the method its row
 stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
 column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
-each ranked by its own scan, from its coded copy ([below](#searches-read-the-copy)). An
-index or clusters are built only for a namespace whose row stores `hnsw` or `ivf`, so one
-whose `hnsw` or `ivf` comes from the default alone is ranked by the class's scan. A
-memory search ranks a scope with no memory `method` row by the memory default, and so
-does a write's conflict check candidate read: `exact` keeps the fact statement off the
-codes, and `hnsw` is ranked by the scan, since a graph is built only for a namespace whose
-memory `method` row says `hnsw`
+each ranked by its own scan, from its coded copy ([below](#searches-read-the-copy)).
+Clusters are built only for a namespace whose row stores `ivf`, and a graph for one
+whose row stores `hnsw` or whose default `hnsw` was asked for past the graph minimum or
+by a set of `default` over another method
+([automatic graph builds](#automatic-graph-builds)); any other namespace is ranked by
+the class's scan. A memory search ranks a scope with no memory `method` row by the
+memory default, and so does a write's conflict check candidate read: `exact` keeps the
+fact statement off the codes, and `hnsw` is ranked by the scan, since a graph is built
+only for a namespace whose memory `method` row says `hnsw`
 ([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
 A code, conversation or session-digest search, an entity boost, a tracker similarity
 read and a category search each rank a namespace with no `method` row of their class by
@@ -529,7 +584,7 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`         | `2`           | Builds of an index that has never been ready running at once in the deployment; the others wait `queued`.                                                                                      |
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `1`           | Of those, builds of one org at once.                                                                                                                                                           |
 | `LOOM_VECTOR_INDEX_PART_BUDGET`              | `2500`        | The active parts one index table may take (four times this for a managed ClickHouse service as a whole). A clustered namespace takes 8 partitions of the coded copy of its own only within it. |
-| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks from which a graph pays off; a dry run of `hnsw` below it warns.                                                                                                               |
+| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks from which a graph pays off; a dry run of `hnsw` below it warns, and past it a namespace that follows the default `hnsw` gets its graph ([above](#automatic-graph-builds)).    |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                            |
 | `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                                                                      |
 | `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact`, `codes_first` or `hnsw`.                                                            |

@@ -91,7 +91,12 @@ from server.memory.domain import stewardship as stewardship_rules
 from server.memory.domain import worklist as worklist_rules
 from server.memory.domain.clean_up import Group
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    LIVE_OPERATION_DRAFT_KIND,
+    OPEN_DRAFT_COLUMNS,
+    PRIVATE_CANDIDATE_KINDS,
+)
 from server.memory.domain.finding_history import shown_worklist
 from server.memory.domain.lineage import DISCUSSION_ORIGINS, EXTRACTOR_AGENT
 from server.memory.domain.worklist import (
@@ -136,8 +141,8 @@ DRAFTS = "FROM loom.learnings_queue FINAL"
 # The citing rule and the two draft reads as the worklist imports them: every test runs
 # with stand-ins in their place.
 STALE_CITING = worklist_app.stale_citing
-DRAFT_COUNT = learnings_store.open_curator_drafts
-DRAFT_ROWS = learnings_store.open_curator_draft_rows
+DRAFT_COUNT = learnings_store.open_drafts
+DRAFT_ROWS = learnings_store.open_draft_rows
 LEARNING_COUNT = learnings_store.open_learnings
 LEARNING_ROWS = learnings_store.open_learning_rows
 # The statement of the corrections that wait, which every test runs with a stand-in for.
@@ -229,6 +234,7 @@ FIXED_ORDER = [
     "duplicate",
     "learning",
     "curator_draft",
+    "live_operation",
     "skill_draft",
     "document_draft",
     "suite_draft",
@@ -612,6 +618,25 @@ def _draft(n: int, **over: Any) -> dict[str, Any]:
     return {**row, **over}
 
 
+def _operation_draft(n: int, namespace: str = "n") -> dict[str, Any]:
+    """One pending proposed live operation as the queue holds it, proposed `n` seconds
+    after `AT`: its value names the live source and the operation, beside a statement no
+    worklist answer may carry."""
+    value = {
+        "registration": f"{namespace}/events",
+        "source_id": "src-1",
+        "operation": {"id": f"proven_{n:012x}", "sql": "SELECT count() FROM db.events"},
+        "runs": 12,
+        "principals": 4,
+        "window_days": 14,
+    }
+    return {
+        "candidate_id": _id(n),
+        "proposed_value": json.dumps(value),
+        "proposed_at": AT + timedelta(seconds=n),
+    }
+
+
 def _learning(n: int, **over: Any) -> dict[str, Any]:
     """One pending candidate as the queue holds it, proposed `n` seconds after `AT`."""
     row = {
@@ -643,35 +668,56 @@ def _decision_key(n: int, origin: str = "meeting") -> review_queue_store.QueueKe
 
 
 class _DraftReads:
-    """The namespace's open drafted answers as the two store reads answer them, the
-    oldest proposed first: the rows a test sets. `counts` and `lists` hold the limit of
-    each read."""
+    """The namespace's open drafts of `kind` as the two store reads answer them, the oldest
+    proposed first: the rows a test sets, with the columns the statement selects for the
+    kind. `counts` and `lists` hold the limit of each read."""
 
-    def __init__(self) -> None:
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
         self.rows: list[dict[str, Any]] = []
         self.counts: list[int] = []
         self.lists: list[int] = []
 
-    async def count(self, org: str, namespace: str, *, limit: int) -> int:
-        assert (org, namespace) == ("o", "n")
+    async def count(self, limit: int) -> int:
         self.counts.append(limit)
         return min(len(self.rows), limit)
 
-    async def listed(self, org: str, namespace: str, *, limit: int) -> list[dict[str, Any]]:
-        assert (org, namespace) == ("o", "n")
+    async def listed(self, limit: int) -> list[dict[str, Any]]:
         self.lists.append(limit)
-        # The statement selects these four columns and no text.
-        names = ("candidate_id", "memory_key", "agent", "proposed_at")
+        columns = OPEN_DRAFT_COLUMNS[self.kind].split(", ")
+        names = ("candidate_id", *columns, "proposed_at")
         return [{name: row[name] for name in names} for row in self.rows[:limit]]
 
 
 @pytest.fixture(autouse=True)
-def drafts(monkeypatch: pytest.MonkeyPatch) -> _DraftReads:
+def drafts() -> _DraftReads:
     """The curator's drafted answers that wait for review: none until a test adds one."""
-    reads = _DraftReads()
-    monkeypatch.setattr(learnings_store, "open_curator_drafts", reads.count)
-    monkeypatch.setattr(learnings_store, "open_curator_draft_rows", reads.listed)
-    return reads
+    return _DraftReads(CURATOR_DRAFT_KIND)
+
+
+@pytest.fixture(autouse=True)
+def operation_drafts() -> _DraftReads:
+    """The proposed live operations that wait for review: none until a test adds one."""
+    return _DraftReads(LIVE_OPERATION_DRAFT_KIND)
+
+
+@pytest.fixture(autouse=True)
+def open_draft_reads(
+    monkeypatch: pytest.MonkeyPatch, drafts: _DraftReads, operation_drafts: _DraftReads
+) -> None:
+    """The store's two reads of the open drafts, each kind's answered by its own reads."""
+    by_kind = {reads.kind: reads for reads in (drafts, operation_drafts)}
+
+    async def count(org: str, namespace: str, kind: str, *, limit: int) -> int:
+        assert (org, namespace) == ("o", "n")
+        return await by_kind[kind].count(limit)
+
+    async def listed(org: str, namespace: str, kind: str, *, limit: int) -> list[dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        return await by_kind[kind].listed(limit)
+
+    monkeypatch.setattr(learnings_store, "open_drafts", count)
+    monkeypatch.setattr(learnings_store, "open_draft_rows", listed)
 
 
 class _LearningReads:
@@ -1215,6 +1261,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "duplicate",
         "learning",
         "curator_draft",
+        "live_operation",
         "skill_draft",
         "document_draft",
         "suite_draft",
@@ -1327,6 +1374,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
+        ("live_operation", 0),
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
@@ -1512,6 +1560,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
+        ("live_operation", 0),
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
@@ -1976,6 +2025,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             {"kind": "answer_report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "duplicate", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "live_operation", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": "document_draft", "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": "suite_draft", "cause": "role", "listing_role": "admin", "code": ""},
@@ -2001,6 +2051,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         "answer_report",
         "duplicate",
         "curator_draft",
+        "live_operation",
         "suite_draft",
         "extractor_audit_due",
         "channel_pending_notice",
@@ -2072,6 +2123,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "correction": ("writer", "knowledge.corrections.apply", "admin", 1),
         # A drafted answer is its admins' to read and to decide.
         "curator_draft": ("admin", "learnings.review", "admin", 1),
+        # A proposed live operation is its admins' to read and to approve into the spec.
+        "live_operation": ("admin", "learnings.review", "admin", 1),
         # A writer revises a disputed definition; an admin's record that both apply is in
         # the reason's words.
         "definition_dispute": ("viewer", "memory.update_by_id", "writer", 1),
@@ -2156,6 +2209,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_app.LISTERS["answer_report"] is feedback_app.answer_reports_waiting
     assert "answer_report" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
+    assert worklist_app.LISTERS["live_operation"] is worklist_app._operation_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
     assert worklist_app.LISTERS["document_draft"] is knowledge_worklist.document_drafts_waiting
     assert "correction" not in worklist_app.ANY_CALLER
@@ -2612,6 +2666,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     skill_acts: list[dict[str, Any]],
     open_reports: list[dict[str, Any]],
     drafts: _DraftReads,
+    operation_drafts: _DraftReads,
     contradicted: list[dict[str, Any]],
     suites_with_drafts: list[dict[str, Any]],
     decision_queue: _DecisionQueue,
@@ -2631,6 +2686,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     entity_suggestions.append(("person", 4, AT))
     stale_terms.flag("customer", "changed")
     drafts.rows.append(_draft(1))
+    operation_drafts.rows.append(_operation_draft(1))
     decision_queue.keys.append(_decision_key(1))
     suites_with_drafts.append({"suite": "billing", "pending": 2, "oldest_at": AT})
     contradicted.extend(_contradiction(who) for who in ("human:ann", "human:bo"))
@@ -2666,6 +2722,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "document_draft": 0,
         "entity_suggestion": 1,
         "extractor_audit_due": 0,
+        "live_operation": 1,
         "report": 1,
         "review": 1,
         "skill_draft": 1,
@@ -2987,6 +3044,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
+        ("live_operation", 0),
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
@@ -3154,6 +3212,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "duplicate",
         "learning",
         "curator_draft",
+        "live_operation",
         "skill_draft",
         "document_draft",
         "suite_draft",
@@ -4149,8 +4208,9 @@ def _where(sql: str) -> str:
     return re.split(r" (?:ORDER BY|LIMIT) ", after, maxsplit=1)[0]
 
 
-def _draft_statements() -> tuple[Any, Any]:
-    """The count and the list as the store issues them, read sequentially."""
+def _draft_statements(source_kind: str = CURATOR_DRAFT_KIND) -> tuple[Any, Any]:
+    """The count and the list of the open drafts of `source_kind` as the store issues
+    them, read sequentially."""
     ch = RecordingCH().on("count() AS n", [{"n": 0}]).on(DRAFTS, [])
     sequential: list[bool] = []
 
@@ -4162,8 +4222,8 @@ def _draft_statements() -> tuple[Any, Any]:
             return ch._read(kind, sql, params, external_data)
 
     reads = _Reads()
-    asyncio.run(DRAFT_COUNT("o", "n", limit=1001, ch=reads))
-    asyncio.run(DRAFT_ROWS("o", "n", limit=10, ch=reads))
+    asyncio.run(DRAFT_COUNT("o", "n", source_kind, limit=1001, ch=reads))
+    asyncio.run(DRAFT_ROWS("o", "n", source_kind, limit=10, ch=reads))
     # Both read what every landed write left: a draft just written or decided is seen.
     assert sequential == [True, True]
     count, rows = ch.calls
@@ -4203,6 +4263,21 @@ def test_the_draft_list_and_the_count_share_one_predicate() -> None:
         "AND status = 'pending' AND proposed_value != ''"
     )
     assert count.params == {"org": "o", "ns": "n", "kind": CURATOR_DRAFT_KIND, "lim": 1001}
+
+
+def test_the_proposed_operation_reads_share_the_open_draft_predicate() -> None:
+    """Fails when the count and the list of the proposed live operations filter apart,
+    read another kind, read a replica behind the last decision, or the list leaves out
+    the value its entry is named from."""
+    count, rows = _draft_statements(LIVE_OPERATION_DRAFT_KIND)
+    assert _where(count.sql) == _where(rows.sql) == _where(_draft_statements()[1].sql)
+    sql = " ".join(rows.sql.split())
+    assert sql.split(" FROM loom.learnings_queue", 1)[0] == (
+        "SELECT toString(candidate_id) AS candidate_id, proposed_value, proposed_at"
+    )
+    assert sql.endswith("ORDER BY proposed_at ASC, candidate_id ASC LIMIT {lim:UInt32}")
+    assert count.params == {"org": "o", "ns": "n", "kind": LIVE_OPERATION_DRAFT_KIND, "lim": 1001}
+    assert rows.params == {"org": "o", "ns": "n", "kind": LIVE_OPERATION_DRAFT_KIND, "lim": 10}
 
 
 def test_the_draft_count_past_its_cap_marks_the_kind_capped(
@@ -4298,6 +4373,49 @@ def test_a_caller_below_admin_never_reaches_the_draft_lister(
     _as(monkeypatch, "admin")
     assert [e.ref for e in _run().entries if e.kind == "curator_draft"] == [_id(1)]
     assert (drafts.counts, drafts.lists) == ([1001], [10])
+
+
+def test_a_proposed_operation_is_counted_under_its_own_kind_and_names_its_source(
+    monkeypatch: pytest.MonkeyPatch,
+    operation_drafts: _DraftReads,
+    pending_learnings: _LearningReads,
+) -> None:
+    """Fails when a proposed live operation is counted among an admin's learnings, whose
+    tab does not review it, when its entry carries its statement or does not name the
+    candidate, its live source and its operation, or when a caller below admin reaches
+    its reads. A namespace's name may hold `/`, a live source's never does."""
+    operation_drafts.rows = [_operation_draft(1, "team/a"), _operation_draft(2)]
+    pending_learnings.rows = [
+        _learning(3, source_kind=LIVE_OPERATION_DRAFT_KIND),
+        _learning(4),
+    ]
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "admin")
+    out = _run()
+    kind = next(k for k in out.kinds if k.kind == LIVE_OPERATION_DRAFT_KIND)
+    assert (kind.total, kind.capped, kind.listing_role) == (2, False, "admin")
+    assert (kind.settle_op, kind.settle_role) == ("learnings.review", "admin")
+    assert next(k for k in out.kinds if k.kind == "learning").total == 1
+    entries = [e for e in out.entries if e.kind == LIVE_OPERATION_DRAFT_KIND]
+    assert [(e.target_kind, e.target_key, e.ref, e.label, e.state) for e in entries] == [
+        ("live_source", "events", _id(1), f"events/proven_{1:012x}", "pending"),
+        ("live_source", "events", _id(2), f"events/proven_{2:012x}", "pending"),
+    ]
+    assert [e.waiting_since for e in entries] == [AT + timedelta(seconds=n) for n in (1, 2)]
+    assert "SELECT count()" not in out.model_dump_json()
+    assert (operation_drafts.counts, operation_drafts.lists) == ([1001], [10])
+    for role in ("writer", "viewer"):
+        _as(monkeypatch, role)
+        out = _run()
+        assert [n.model_dump() for n in out.not_listed if n.kind == LIVE_OPERATION_DRAFT_KIND] == [
+            {
+                "kind": LIVE_OPERATION_DRAFT_KIND,
+                "cause": "role",
+                "listing_role": "admin",
+                "code": "",
+            }
+        ]
+    assert (operation_drafts.counts, operation_drafts.lists) == ([1001], [10])
 
 
 def _correction_kind(out: NamespaceWorklistOutput) -> Any:
@@ -4701,8 +4819,9 @@ def test_a_learning_entry_names_the_candidate_and_its_seeder_and_no_text(
         ("team/fact-2", _id(2), "assistant_turn", "bot"),
         ("team/fact-1", _id(1), "memory_supporters", SENTINEL),
     ]
-    # An admin is counted every seeder's candidates but the drafted answers.
-    assert set(pending_learnings.excluded) == {(CURATOR_DRAFT_KIND,)}
+    # An admin is counted every seeder's candidates but the drafted answers and the
+    # proposed operations, kinds of their own.
+    assert set(pending_learnings.excluded) == {(CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND)}
     dumped = out.model_dump_json()
     assert "Proposed fact text" not in dumped and "Proposed rationale" not in dumped
     # The count stops one past the cap.

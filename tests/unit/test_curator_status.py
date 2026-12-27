@@ -265,14 +265,15 @@ def _gates(
     monkeypatch.setattr(gates.document_reads, "has_shared_document", answering(shared))
     monkeypatch.setattr(gates.source_access, "has_active_mirrored_sources", answering(mirrored))
 
-    async def open_curator_drafts(org: str, ns: str, *, limit: int) -> int:
+    async def waiting_drafts(org: str, ns: str, kind: str, *, limit: int) -> int:
         # One more than the cap: the read stops where the answer is known.
+        assert kind == CURATOR_DRAFT_KIND
         assert limit == codes.DRAFT_OPEN_MAX + 1 == 21
         if isinstance(open_drafts, Exception):
             raise open_drafts
         return min(open_drafts, limit)
 
-    monkeypatch.setattr(gates.learnings, "open_curator_drafts", open_curator_drafts)
+    monkeypatch.setattr(gates.learnings, "open_drafts", waiting_drafts)
     monkeypatch.setattr(curator_status, "budget_snapshot", budget_snapshot)
     switch_off()
     return asked
@@ -405,8 +406,9 @@ def _draft_reads(
         )
         return named[:limit]
 
-    async def open_curator_drafts(org: str, ns: str, *, limit: int) -> int:
+    async def open_drafts(org: str, ns: str, kind: str, *, limit: int) -> int:
         # The prerequisite reads one past the cap, the section up to it.
+        assert kind == CURATOR_DRAFT_KIND
         assert limit in (codes.DRAFT_OPEN_MAX, codes.DRAFT_OPEN_MAX + 1)
         return min(waiting or 0, limit)
 
@@ -428,7 +430,7 @@ def _draft_reads(
 
     monkeypatch.setattr(learnings, "pending_curator_drafts", pending_curator_drafts)
     if waiting is not None:
-        monkeypatch.setattr(learnings, "open_curator_drafts", open_curator_drafts)
+        monkeypatch.setattr(learnings, "open_drafts", open_drafts)
     monkeypatch.setattr(curator_draft_status.gap_drafts, "kept_questions", kept_questions)
     monkeypatch.setattr(curator_draft_status.citation_passage, "passages", passages)
     return checked
@@ -1181,9 +1183,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         "shared_documents": lambda: monkeypatch.setattr(
             gates.document_reads, "has_shared_document", failing
         ),
-        "under_draft_cap": lambda: monkeypatch.setattr(
-            gates.learnings, "open_curator_drafts", failing
-        ),
+        "under_draft_cap": lambda: monkeypatch.setattr(gates.learnings, "open_drafts", failing),
     }
     noted: dict[str, list[str]] = {}
     for code, fail in unread.items():
@@ -4236,7 +4236,7 @@ async def test_drafts_are_told_by_the_kind() -> None:
         "source_resource_id": "gap-1",
         "evidence": "{}",
     }
-    assert await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch) == 2
+    assert await learnings.open_drafts(ORG, NS, CURATOR_DRAFT_KIND, limit=20, ch=ch) == 2
     assert len(await learnings.pending_curator_drafts(ORG, NS, limit=1, ch=ch)) == 1
 
     async def named(*ids: int) -> list[str]:

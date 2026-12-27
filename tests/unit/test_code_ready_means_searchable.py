@@ -17,7 +17,9 @@ import pytest
 
 from server.code.app.index import bootstrap as bs
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import repo_config
+from tests.unit.code_paths_kit import serve_state
 
 ORG, NS = "o", "code-widgets"
 
@@ -357,6 +359,102 @@ def test_search_note_is_cached_per_namespace() -> None:
     again = asyncio.run(cc.embedding_coverage_note(_CountsRepo(None), ORG, NS))  # type: ignore[arg-type]
     assert again.startswith("lexical only")
     cc._COVERAGE_NOTE_CACHE.clear()
+
+
+def _published_counts(embedded: int) -> str:
+    return json.dumps(
+        {"code_chunks": 100, "code_chunks_embeddable": 100, "code_chunks_embedded": embedded}
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_note_reuses_the_shared_row_and_warms_table_counts() -> None:
+    from server.code.app.common import embedding_coverage_note
+    from server.code.store.index import CodeRepo, counts_fingerprint
+
+    # The published row still serves while the worker catches up with the new head.
+    counts = _published_counts(41)
+    state = {"git_head": "new", "table_counts": (counts, "old||||", 1)}
+    ch = serve_state(RecordingCH(), {NS: state})
+    ch.on("state_key = 'table_counts'", [{"state_value": counts}])
+    repo = CodeRepo(ch)
+    note = await embedding_coverage_note(repo, ORG, NS)
+    assert note == "lexical only until embeddings finish (41% embedded)"
+    # A reader with the head's fingerprint can use the counts without any further I/O.
+    fingerprint = counts_fingerprint({"git_head": {"value": "new"}})
+    assert await repo.table_counts(ORG, NS, fingerprint=fingerprint) == json.loads(counts)
+    assert [call.kind for call in ch.calls] == ["query_all"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after", "elapsed"), [(41, 96, 61), (41, 96, 1), (96, 41, 1)])
+async def test_search_note_observes_counts_republished_at_the_same_head(
+    monkeypatch: pytest.MonkeyPatch, before: int, after: int, elapsed: int
+) -> None:
+    from server.code.app.common import embedding_coverage_note
+    from server.code.app.index_status import _counts_max_age_s
+    from server.code.store.index import CodeRepo, counts_fingerprint, status
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(status.time, "monotonic", clock.monotonic)
+    state = {"git_head": "a", "table_counts": _published_counts(before)}
+    state[bs.STAGE_KEY] = "ready" if bs.is_searchable(before / 100) else "embedding"
+    ch = serve_state(RecordingCH(), {NS: state})
+    repo = CodeRepo(ch)
+    # A status read warms the counts cache before the first search.
+    snapshot = await repo.all_state(ORG, NS)
+    fingerprint = counts_fingerprint(snapshot)
+    counts = await repo.table_counts(
+        ORG,
+        NS,
+        fingerprint=fingerprint,
+        max_age_s=_counts_max_age_s(snapshot),
+        shared_state=snapshot["table_counts"],
+    )
+    assert counts["code_chunks_embedded"] == before
+
+    state[bs.STAGE_KEY] = "ready" if bs.is_searchable(after / 100) else "embedding"
+    state["table_counts"] = _published_counts(after)
+    clock.advance(elapsed)
+    note = await embedding_coverage_note(repo, ORG, NS)
+    assert note == ("" if after == 96 else "lexical only until embeddings finish (41% embedded)")
+    counts = await repo.table_counts(ORG, NS, fingerprint=fingerprint)
+    assert counts["code_chunks_embedded"] == after
+    assert [call.kind for call in ch.calls] == ["query_all", "query_all"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stage", "next_head"), [("embedding", "a"), ("ready", "b")])
+async def test_search_note_refreshes_counts_on_build_ttl_or_head_change(
+    monkeypatch: pytest.MonkeyPatch, stage: str, next_head: str
+) -> None:
+    from server.code.app.common import embedding_coverage_note
+    from server.code.store.index import CodeRepo, status
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(status.time, "monotonic", clock.monotonic)
+    state = {bs.STAGE_KEY: stage, "git_head": "a", "table_counts": _published_counts(41)}
+    ch = serve_state(RecordingCH(), {NS: state})
+    ch.on("state_key = 'table_counts'", lambda *_: [{"state_value": state["table_counts"]}])
+    repo = CodeRepo(ch)
+    assert (await embedding_coverage_note(repo, ORG, NS)).startswith("lexical only")
+    state.update(git_head=next_head, table_counts=_published_counts(96))
+    clock.advance(61)
+    assert await embedding_coverage_note(repo, ORG, NS) == ""
+    assert [call.kind for call in ch.calls] == ["query_all", "query_all"]
+
+
+@pytest.mark.asyncio
+async def test_search_note_picks_up_counts_published_after_the_state_read() -> None:
+    from server.code.app.common import embedding_coverage_note
+    from server.code.store.index import CodeRepo
+
+    ch = serve_state(RecordingCH(), {NS: {}})
+    ch.on("state_key = 'table_counts'", [{"state_value": _published_counts(41)}])
+    assert (await embedding_coverage_note(CodeRepo(ch), ORG, NS)).startswith("lexical only")
+    assert [call.kind for call in ch.calls] == ["query_all", "query_one"]
 
 
 def test_memo_replay_carries_this_calls_note(monkeypatch: pytest.MonkeyPatch) -> None:

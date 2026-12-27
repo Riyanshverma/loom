@@ -1324,6 +1324,38 @@ describe("Assistant: the worklist card", () => {
     expect(first).toHaveTextContent("faq/refund-window");
   });
 
+  // Fails when a proposed operation opens anything but the Definitions tab, where it is
+  // approved, or its state reads as the wire's word.
+  it("opens a proposed operation on the Definitions tab", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("live_operation", 1, { settle_op: "learnings.review", listing_role: "admin" })],
+      entries: [
+        entry({
+          kind: "live_operation",
+          target_kind: "live_source",
+          target_key: "orders",
+          agent: "-",
+          ref: "cand-9",
+          revision: null,
+          state: "pending",
+          label: "orders/proven_0a1b2c3d4e5f",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Proposed operations");
+    expect(row).toHaveTextContent("Waiting for review · waiting since");
+    expect(row).not.toHaveTextContent(/pending/i);
+    await userEvent.click(
+      within(row).getByRole("button", {
+        name: "Open the proposed operation orders/proven_0a1b2c3d4e5f in the Review queue",
+      }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "definitions" } });
+  });
+
   // Fails when a state reads as its wire word, does not start the line of the row's own
   // facts, or shows on a row that carries none.
   it("shows the state of changed evidence in words", async () => {

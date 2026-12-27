@@ -958,6 +958,9 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.write_unset_methods(
         DOCS, ORG, [NS, "n2"], "codes_first", detail=kept, actor="process:x", ch=ch
     )
+    # The discovery's reads of the namespaces past the graph minimum.
+    await V.namespace_sizes(ORG, model="m", rows=10, ch=ch)
+    await V.namespaces_past(ORG, [NS, "n2"], model="m", rows=10, ch=ch)
     # Last: the stub answers no replica, and the read raises.
     await preflight.oldest_replica_version(ch)
 
@@ -1061,7 +1064,7 @@ _INDEX_BUILD_ROWS = rows_by_substring(
                 "graphs": 0,
             }
         ],
-        "FROM loom.instances": [{"newest_age_ms": 1, "live": 0, "later_live": 0}],
+        "FROM loom.instances": [{"newest_age_ms": 1, "later_age_ms": 1, "lowest_live": None}],
         "toString(now64(3, 'UTC')) AS now": [{"now": "2026-01-01 00:00:00.000"}],
         "is_done = 0": [],
         "system.mutations": [
@@ -4121,7 +4124,7 @@ async def _answer_feedback(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
-    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+    from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
     from server.memory.store import learnings
 
     await gaps.gap_for_draft(ORG, NS, "gap")
@@ -4134,8 +4137,8 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The drafts decided in the last 30 days, in counts.
     await learnings.curator_draft_decisions(ORG, NS, ch=ch)
     # The worklist's drafts that wait: their count, then the oldest of them without text.
-    await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
-    await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
+    await learnings.open_drafts(ORG, NS, CURATOR_DRAFT_KIND, limit=20, ch=ch)
+    await learnings.open_draft_rows(ORG, NS, CURATOR_DRAFT_KIND, limit=20, ch=ch)
     # The worklist's other learnings that wait, as a reader below admin is shown them:
     # their count, then the newest of them.
     await learnings.open_learnings(ORG, NS, excluded=PRIVATE_CANDIDATE_KINDS, limit=20, ch=ch)
@@ -4151,6 +4154,34 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.private_candidates_after(ORG, NS, "")
     await learnings.scrub_private_candidate(ORG, NS, _UUID)
     await learnings.delete_candidate_through(ORG, NS, _UUID, 1)
+
+
+async def _live_promotion_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A promotion pass over one live source: the shapes already drafted, which it leaves
+    out by name, the statement shapes past both thresholds, and the newest keys of each
+    shape the golden parameters come from; then the worklist's proposed operations that
+    wait, their count and the oldest of them."""
+    from server.live.store import proven
+    from server.memory.domain.definitions import LIVE_OPERATION_DRAFT_KIND
+    from server.memory.store import learnings
+
+    await learnings.resource_ids(ORG, NS, LIVE_OPERATION_DRAFT_KIND, "src-1/", limit=20, ch=ch)
+    await proven.shapes_past(
+        ORG,
+        NS,
+        "orders",
+        "src-1",
+        min_runs=3,
+        min_principals=3,
+        days=14,
+        skip=["0a1b2c3d4e5f"],
+        ch=ch,
+    )
+    await proven.shape_keys(
+        ORG, NS, "orders", "src-1", ["0a1b2c3d4e5f", "1b2c3d4e5f6a"], per_shape=8, ch=ch
+    )
+    await learnings.open_drafts(ORG, NS, LIVE_OPERATION_DRAFT_KIND, limit=20, ch=ch)
+    await learnings.open_draft_rows(ORG, NS, LIVE_OPERATION_DRAFT_KIND, limit=20, ch=ch)
 
 
 async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4725,6 +4756,7 @@ def cases() -> list[Case]:
             {},
         )
     )
+    out.append(Case("live_promotion_reads", "server.live.store.proven", _live_promotion_reads, {}))
     out.append(
         Case(
             "curator_question_reads",

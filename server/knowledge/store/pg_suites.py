@@ -194,12 +194,29 @@ def _with_counts(row: dict[str, Any], keep: str = "") -> dict[str, Any]:
 # --- drafts ---------------------------------------------------------------------------
 
 
-def _pending_sql(*, one_suite: bool, narrowed: bool, columns: str) -> str:
+# A new namespace can look like a single row to the planner. Group once by case
+# so it cannot scan every revision again for each draft. A dismissal and a case
+# in any published revision both disqualify the id, regardless of write order.
+_PENDING_IN_NAMESPACE = """
+    SELECT suite, case_id, min(drafted_at) AS drafted_at
+    FROM (
+        SELECT suite, case_id, drafted_at, true AS pending
+        FROM loom.suite_drafts WHERE org = $1 AND namespace = $2 AND content <> ''
+        UNION ALL
+        SELECT suite, case_id, NULL, false
+        FROM loom.suite_drafts WHERE org = $1 AND namespace = $2 AND content = ''
+        UNION ALL
+        SELECT suite, unnest(case_ids) COLLATE "C", NULL, false
+        FROM loom.suite_revisions WHERE org = $1 AND namespace = $2
+    ) cases
+    GROUP BY suite, case_id HAVING bool_and(pending)
+"""
+
+
+def _pending_sql(*, narrowed: bool, columns: str) -> str:
     """The drafts no row dismisses and no revision holds: `$3` the suite, `$4` the ids
     asked."""
-    where = "d.org = $1 AND d.namespace = $2"
-    if one_suite:
-        where += " AND d.suite = $3"
+    where = "d.org = $1 AND d.namespace = $2 AND d.suite = $3"
     if narrowed:
         where += " AND d.case_id = ANY($4::text[])"
     return (
@@ -225,7 +242,6 @@ async def pending(
     """The suite's pending drafts, or those of them `case_ids` names, oldest first, at
     most `lim`: each with its case as stored, who filed it and when."""
     sql = _pending_sql(
-        one_suite=True,
         narrowed=case_ids is not None,
         columns=", d.content, d.drafted_by, d.drafted_at",
     )
@@ -240,7 +256,7 @@ async def pending_ids(
     org: str, namespace: str, suite: str, case_ids: Sequence[str], *, conn: Any | None = None
 ) -> list[str]:
     """The ids of `case_ids` that name a pending draft of the suite, in order; no text."""
-    sql = _pending_sql(one_suite=True, narrowed=True, columns="")
+    sql = _pending_sql(narrowed=True, columns="")
     rows = await _fetch(conn, f"{sql} ORDER BY d.case_id", org, namespace, suite, list(case_ids))
     return [str(r["case_id"]) for r in rows]
 
@@ -249,7 +265,7 @@ async def pending_counts(
     org: str, namespace: str, suite: str, *, conn: Any | None = None
 ) -> dict[str, int]:
     """How many drafts of each suite (or `suite` alone) are pending."""
-    inner = _pending_sql(one_suite=bool(suite), narrowed=False, columns="")
+    inner = _pending_sql(narrowed=False, columns="") if suite else _PENDING_IN_NAMESPACE
     sql = f"SELECT suite, count(*) AS pending FROM ({inner}) p GROUP BY suite"
     args = [org, namespace, suite] if suite else [org, namespace]
     rows = await _fetch(conn, sql, *args)
@@ -262,11 +278,10 @@ async def pending_suites(
     """The suites that hold a pending draft, at most `lim`, the one whose oldest pending
     draft was filed first leading, then by name: each with how many it holds (`pending`),
     when the oldest was filed (`oldest_at`) and how many such suites there are (`total`)."""
-    inner = _pending_sql(one_suite=False, narrowed=False, columns=", d.drafted_at")
     sql = (
         "SELECT s.suite, s.pending, s.oldest_at, count(*) OVER () AS total FROM ("
         "SELECT p.suite, count(*) AS pending, min(p.drafted_at) AS oldest_at "
-        f"FROM ({inner}) p GROUP BY p.suite) s "
+        f"FROM ({_PENDING_IN_NAMESPACE}) p GROUP BY p.suite) s "
         f"ORDER BY s.oldest_at, s.suite LIMIT {int(lim)}"
     )
     return [dict(r) for r in await _fetch(conn, sql, org, namespace)]

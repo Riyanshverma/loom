@@ -114,7 +114,7 @@ async def test_a_live_registrations_host_is_named_to_its_namespaces_admin_alone(
     registration = await past_rate_limit(
         lambda: live_app.post(
             "/v1/namespace.register",
-            json={"org": org, "namespace": NAMESPACE, "owner_email": "owner@example.com"},
+            json={"org": org, "namespace": NAMESPACE, "owner_email": ""},
             headers={"Authorization": f"Bearer {admin}"},
             timeout=60.0,
         )

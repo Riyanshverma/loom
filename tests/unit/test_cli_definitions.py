@@ -1,6 +1,7 @@
-"""`loom definitions` (the Python SDK's command): `disputes` prints the names whose
-definitions differ, `allow` and `confirm` record a decision about two of them under the
-hashes that were read, and `withdraw` removes a recorded decision.
+"""`loom definitions` (the Python SDK's command): `list` prints the namespace's pending
+definition drafts, naming the live source of each proposed operation, `disputes` prints the
+names whose definitions differ, `allow` and `confirm` record a decision about two of them
+under the hashes that were read, and `withdraw` removes a recorded decision.
 
 These tests fail when a decision is sent without `--apply` or with a hash this run read,
 when the two ids go out in another order than the dispute's, when a write is sent after
@@ -30,6 +31,11 @@ from server.memory.api.models_conflicts import (
     ConflictsResolveInput,
     ConflictsResolveOutput,
 )
+from server.memory.api.models_learnings import (
+    LearningsListInput,
+    LearningsListOutput,
+    _LearningEntry,
+)
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
     DefinitionClaimReport,
@@ -48,7 +54,8 @@ BEARER = "private-admin-bearer"
 SCOPE = {"org": "acme", "namespace": "team"}
 # What the session stamps on every call.
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
-READ, RESOLVE, REMOVE = (
+LIST, READ, RESOLVE, REMOVE = (
+    cli_definitions.LIST_OP,
     cli_definitions.DISPUTES_OP,
     cli_definitions.RESOLVE_OP,
     cli_definitions.REMOVE_OP,
@@ -132,6 +139,7 @@ class _Server:
 
     def __init__(self, disputes: list[dict[str, Any]] | None = None, **read: Any) -> None:
         self.disputes = disputes or []
+        self.learnings: list[dict[str, Any]] = []
         self.read = {"compared": 4, "skipped": 0, "capped": False, **read}
         self.raw: dict[str, Any] | None = None
         self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -176,6 +184,10 @@ class _Server:
         return answer.model_dump(mode="json")
 
     def _answer(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == LIST:
+            kind = LearningsListInput.model_validate(body).source_kind
+            rows = [r for r in self.learnings if kind is None or r["source_kind"] == kind]
+            return LearningsListOutput(rows=rows[: body["limit"]]).model_dump(mode="json")
         if op == READ:
             return self._read(body)
         if op == RESOLVE:
@@ -253,7 +265,7 @@ ALLOWED_LINE = (
 )
 
 
-def test_the_command_is_in_both_command_lists_and_has_no_list_action(
+def test_the_command_is_in_both_command_lists(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     families = [name for name, _ in cli.FAMILIES]
@@ -263,15 +275,113 @@ def test_the_command_is_in_both_command_lists_and_has_no_list_action(
     assert listed.index("definitions") > listed.index("agent-use")
     assert len(SDK_COMMANDS["definitions"]) <= 200
     server = _wired(monkeypatch, tmp_path, _Server([_dispute()]))
-    for argv in (("list",), ("disputes", "term=sla")):
-        with pytest.raises(SystemExit) as refused:
-            _run(capsys, *argv)
-        assert refused.value.code == 2
+    with pytest.raises(SystemExit) as refused:
+        _run(capsys, "disputes", "term=sla")
+    assert refused.value.code == 2
     assert "unrecognized arguments: term=sla" in capsys.readouterr().err
     assert server.calls == []
-    # What stands in for a list is named where a reader looks for one.
+    # The shared definitions themselves are named where a reader looks for them.
     doc = " ".join((cli_definitions.__doc__ or "").split())
     assert "loom history list --definitions" in doc and "loom call memory.definitions.list" in doc
+
+
+def _learning(
+    kind: str, value: Any, candidate_id: str = "c-1", content_sha256: str = ""
+) -> dict[str, Any]:
+    entry = _LearningEntry(
+        content_sha256=content_sha256,
+        candidate_id=candidate_id,
+        memory_key=f"{kind}/{candidate_id}",
+        memory_type=kind,
+        proposed_value=value,
+        supporter_count=4,
+        confidence_avg=0.0,
+        supporters=[],
+        rationale="Run 12 times by 4 people in 14 days.",
+        source_kind=kind,
+        status="pending",
+        proposed_at=datetime(2027, 1, 14, 9),
+    )
+    return entry.model_dump(mode="json")
+
+
+PROPOSED = {
+    "registration": "team/events",
+    "source_id": "src-1",
+    "operation": {"id": "proven_0a1b2c3d4e5f", "title": "Proven query over db.events"},
+    "runs": 12,
+    "principals": 4,
+    "window_days": 14,
+}
+# The draft as `learnings.list` serves it: with the golden parameters its approval adds.
+SERVED = {**PROPOSED, "golden_params": {"p1": "checkout", "p2": 42}}
+# One read of each kind of draft, as `list` sends them.
+LIST_CALLS = [
+    (LIST, {**SCOPE, "status": "pending", "limit": 500, "source_kind": kind})
+    for kind in ("knowledge_gap", "query_history", "live_operation")
+]
+
+
+def test_list_prints_each_draft_and_the_live_source_of_a_proposed_operation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.learnings = [
+        _learning("live_operation", SERVED, "c-op", content_sha256="ab" * 32),
+        # A draft whose live source is gone or no kept run remains for is served as
+        # stored, with no hash.
+        _learning("live_operation", PROPOSED, "c-bare"),
+        _learning("query_history", {"term": "Active customer\x1b[2J"}, "c-def"),
+        _learning("knowledge_gap", None, "c-gap"),
+        # A candidate that is no definition draft is left out.
+        _learning("memory_supporters", "a fact", "c-fact"),
+    ]
+    code, out, err = _run(capsys, "list")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "c-gap  drafted from a knowledge gap",
+        "c-def  drafted from query history  Active customer\\x1b[2J",
+        "c-op  proposed from proven queries  Proven query over db.events",
+        "  live source: team/events   runs: 12   people: 4",
+        '  golden parameters: p1="checkout"  p2=42',
+        "c-bare  proposed from proven queries  Proven query over db.events",
+        "  live source: team/events   runs: 12   people: 4",
+        "  golden parameters: none can be read (the live source is gone, or no kept run you "
+        "can read remains)",
+    ]
+    # One read per kind: the newest candidates of every producer could hold none.
+    assert server.calls == LIST_CALLS
+
+
+def test_list_says_when_a_kind_holds_more_drafts_than_one_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.learnings = [_learning("query_history", None, f"c-{n}") for n in range(501)]
+    code, out, err = _run(capsys, "list")
+    assert code == 0 and len(out.splitlines()) == 500
+    assert err == "query_history: only the newest 500 drafts were read\n"
+
+
+def test_list_json_prints_the_drafts_as_the_operation_answers_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.learnings = [
+        _learning("live_operation", SERVED, "c-op", content_sha256="ab" * 32),
+        _learning("assistant_turn", "a rule", "c-rule"),
+    ]
+    code, out, _ = _run(capsys, "list", "--json")
+    assert code == 0
+    assert json.loads(out) == {"rows": [server.learnings[0]]}
+    assert server.calls == LIST_CALLS
+
+
+def test_list_with_no_draft_prints_that_there_are_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server())
+    assert _run(capsys, "list") == (0, "no definition drafts\n", "")
 
 
 def test_disputes_prints_each_name_with_its_state_claims_and_records(

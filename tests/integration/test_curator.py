@@ -280,7 +280,7 @@ async def test_a_rejected_draft_is_not_drafted_again(
     team, gap, model = await _drafted(org, monkeypatch)
     people = _people(org, team)
     (row,) = _candidates(ch_client, org, team)
-    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 1
+    assert await learnings_store.open_drafts(org.org, team, CURATOR_DRAFT_KIND, limit=21) == 1
     done = await _ok(
         org,
         people["alice"],
@@ -291,7 +291,7 @@ async def test_a_rejected_draft_is_not_drafted_again(
         reason="The handbook is out of date.",
     )
     assert done["new_status"] == "rejected"
-    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 0
+    assert await learnings_store.open_drafts(org.org, team, CURATOR_DRAFT_KIND, limit=21) == 0
 
     # A second pass of the namespace, a second later than the first, on a fleet that has
     # the table of the finding counts, as the tick before it ran.
@@ -661,7 +661,7 @@ async def test_a_rewritten_draft_reads_rewritten_and_is_not_open_or_drafted_agai
     alice = _people(org, team)["alice"]
     entry = await _entry(org, alice, team)
     assert (entry["status"], entry["decision"], entry["memory_id"]) == ("pending", "", "")
-    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 1
+    assert await learnings_store.open_drafts(org.org, team, CURATOR_DRAFT_KIND, limit=21) == 1
 
     done = await _rewrite(org, alice, team, entry)
     assert done.status_code == 200, done.text
@@ -676,7 +676,7 @@ async def test_a_rewritten_draft_reads_rewritten_and_is_not_open_or_drafted_agai
     assert (again.json()["decision"], again.json()["memory_id"]) == ("rewritten", memory_id)
     assert len(await _versions(ch_client, org, team, curator_questions.draft_key(gap))) == 1
 
-    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 0
+    assert await learnings_store.open_drafts(org.org, team, CURATOR_DRAFT_KIND, limit=21) == 0
     status = await org.call("curator.status", namespace=team, sections=["drafts"])
     assert (status["drafts"]["open"], status["drafts"]["items"]) == (0, [])
 

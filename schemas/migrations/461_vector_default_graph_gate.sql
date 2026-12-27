@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- asks for the graph of a document namespace with no `method` override, by a reset and
+-- a `build` row naming `hnsw` (DEFAULT_GRAPH_MIGRATION in
+-- server/core/vectors/index/domain.py). An older build reads such a namespace as
+-- holding no index and turns its graph off, so the index worker's discovery queues no
+-- such graph, and a set of `default` that would queue one, or of another method over
+-- one, is refused, until every live process runs this version (machines.fleet_at).

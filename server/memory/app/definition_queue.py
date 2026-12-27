@@ -5,7 +5,13 @@ erasure ledger check through its insert, and the erasure takes the same fence. U
 Postgres authority the write, the ledger check and the erasure's deletes each commit in
 one Postgres transaction, ordered by the org's definition lock (`pg_learnings.locked`),
 and no fence is taken. A private review's publication commits outside that transaction,
-so it keeps a writer fence, the namespace's (`writing`), which the erasure waits out."""
+so it keeps a writer fence, the namespace's (`writing`), which the erasure waits out.
+
+A candidate records no user its evidence rests on, so every user's erasure since it was
+proposed refuses its write and its review. A proposed live operation is the exception:
+its fence counts the erasures that reach its namespace but no user's erasure. It holds no
+literal, no writer and no supporter, and its approval reads the golden parameters from
+the records that survive."""
 
 from __future__ import annotations
 
@@ -18,7 +24,11 @@ from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
-from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS, writer_fence
+from server.memory.domain.definitions import (
+    LIVE_OPERATION_DRAFT_KIND,
+    PRIVATE_CANDIDATE_KINDS,
+    writer_fence,
+)
 from server.memory.store import learnings, pg_learnings
 
 
@@ -33,6 +43,12 @@ def _proposed_s(row: dict[str, Any]) -> int:
     if proposed_at is None:
         raise ValidationError("a private candidate must retain its original proposal time")
     return int(proposed_at.timestamp())
+
+
+def _counts_users(row: dict[str, Any]) -> bool:
+    """Whether a user's erasure may delete what the candidate rests on: every user's may,
+    and none for a proposed live operation, which holds nothing of any person."""
+    return row.get("source_kind") != LIVE_OPERATION_DRAFT_KIND
 
 
 async def persist(row: dict[str, Any], *, wait_s: float = 0.0) -> None:
@@ -78,7 +94,9 @@ async def _checked[T](
     org, namespace = str(row["org"]), str(row["namespace"])
     pg_learnings.require_storable(pg_learnings.candidate_row(row))
     async with pg_learnings.locked(org) as conn:
-        if await ledger_reads.evidence_erased_on(conn, org, namespace, since_s):
+        if await ledger_reads.evidence_erased_on(
+            conn, org, namespace, since_s, users=_counts_users(row)
+        ):
             raise EvidenceErased("the candidate evidence may have been erased")
         return await write(conn, row)
 
@@ -97,14 +115,21 @@ async def writing(
             [writer_fence(org, namespace)], wait_s=wait_s
         ) as uncertain:
             # A candidate read before deletion can reach this lease after erasure completes.
-            if await ledger_reads.evidence_erased(org, namespace, since_s):
+            if await ledger_reads.evidence_erased(
+                org, namespace, since_s, users=_counts_users(row)
+            ):
                 raise EvidenceErased("the candidate evidence may have been erased")
             yield uncertain
         return
     async with lease_writes.fenced_many([writer_fence(org)], wait_s=wait_s) as uncertain:
         # A candidate read before deletion can reach this lease after erasure completes.
         erasures = await ledger_reads.unfinished_reaching(
-            org, namespace, None, since_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
+            org,
+            namespace,
+            None,
+            since_s,
+            ledger_reads.LEDGER_CLOCK_MARGIN_S,
+            users=_counts_users(row),
         )
         if any(may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in erasures):
             raise EvidenceErased("the candidate evidence may have been erased")

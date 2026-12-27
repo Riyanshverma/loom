@@ -6,8 +6,8 @@ adopts the class default.
 
 A defect these fail on: a namespace newer than the cutoff kept, a kept namespace with a
 queued build, an org with no marker or audit row, a status that names the override an
-admin's or does not warn, and a set of `default` that leaves the upgrade's row or queues
-no build.
+admin's or does not warn, and a set of `default` that leaves the upgrade's row, or asks
+for no graph the build then builds.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 org's turn runs in the test's process, with cutoffs either side of the chunks' time.
@@ -34,11 +34,13 @@ from server.settings import settings
 from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._vector_search import (
+    NS,
     PLACES,
     STATE_READ_S,
     SUBJECTS,
     Namespace,
     corpus,
+    document_text,
     whole_scope,
 )
 
@@ -133,7 +135,8 @@ async def test_a_namespace_from_before_the_cutoff_keeps_its_scan_until_default_i
         }
     ], scope
 
-    # `default` adopts the class default: its build is queued, and the warning leaves.
+    # `default` adopts the class default: a reset and a queued build ask for its graph,
+    # the warning leaves, and the build builds the graph, which searches then read.
     adopted = await ns.op("knowledge.vector_search_set", method="default")
     assert adopted["changed"] is True, adopted
     scope = whole_scope(adopted)
@@ -142,4 +145,9 @@ async def test_a_namespace_from_before_the_cutoff_keeps_its_scan_until_default_i
         rows = await _vector_index.state_rows(ns.org)
     held = {r["slot"]: (r["value"], r["detail"]) for r in rows}
     assert held[vi.METHOD] == ("default", {}), rows
+    assert held[vi.RESET][1] == {"reason": vi.RESET_SET}, rows
     assert held[vi.BUILD][0] == vi.QUEUED and held[vi.BUILD][1]["method"] == "hnsw", rows
+    async with _in_process.stores():
+        state = await _vector_index.build_until_ready(ns.org, NS, model=model)
+    assert state.asks_graph() and state.detail["rows"] == len(SUBJECTS) * len(PLACES)
+    await ns.ranked_by(document_text("herons", "salt marsh"), "hnsw")

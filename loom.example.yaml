@@ -3992,12 +3992,17 @@ settings:
   # vector_index_part_budget: 2500
 
   # Live chunks from which a graph of a namespace's documents pays off: below it a scan
-  # is as fast, and a dry run of `hnsw` warns `below_min_size`. [live]
+  # is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows
+  # the documents default, `hnsw`, has its graph's build queued within an hour of
+  # passing it, once each of its sources has completed its first full listing and while
+  # its graph fits the vector index memory budget. [live]
   # knowledge_vector_index_min_chunks: 200000
 
   # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
   # `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no
-  # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. [live]
+  # `method` row by it. With `hnsw`, the scan serves a namespace until its graph is
+  # ready, whose build is queued past knowledge_vector_index_min_chunks or at once on a
+  # set of `default` over another method. No build begins from `ivf`. [live]
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact`, `codes_first` (exact on a
@@ -5154,6 +5159,22 @@ settings:
   # Distinct values of one admin-selected column that join its table's schema card. A
   # column with more is left out of the index. Zero turns the value index off. [live]
   # live_value_index_max_values: 1000
+
+  # Run the live_promotion worker, which proposes the statement shapes past the
+  # live_promotion_* thresholds as named operations. Off, no shape is proposed; the
+  # drafts already proposed can still be reviewed. [restart]
+  # live_promotion_enabled: true
+
+  # Proven-query runs of one statement shape on a live source, within
+  # live_promotion_window_days, before Loom proposes the shape as a named operation for
+  # a namespace admin to approve. [live]
+  # live_promotion_min_runs: 10
+
+  # Distinct people among those runs before the shape is proposed. [live]
+  # live_promotion_min_principals: 3
+
+  # Days of proven queries the live_promotion worker counts. [live]
+  # live_promotion_window_days: 14
 
   # The operator's settings profile a live ClickHouse registration's user must have
   # enabled, else its checklist refuses it. Empty = none. [restart]

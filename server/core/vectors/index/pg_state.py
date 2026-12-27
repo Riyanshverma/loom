@@ -43,13 +43,17 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc
 from server.core.vectors.index.domain import (
     BUILD,
+    DEFAULT,
+    DISCOVERY,
     DROPPED_AT,
     FILL_STARTED_AT,
     GRAPH,
+    GRAPH_BUILDS,
     GRAPH_BYTES,
     HNSW,
     IVF,
     METHOD,
+    OVER_BUDGET,
     PENDING_DETAIL,
     PURGE,
     PURGE_DUE,
@@ -59,6 +63,7 @@ from server.core.vectors.index.domain import (
     SERVING,
     SOURCE,
     UPGRADE,
+    WAITING,
     HeldBytes,
     IndexState,
     build_rows,
@@ -105,15 +110,38 @@ WRITE_RESET = (
 )
 
 
+def _holds(term: str) -> str:
+    """Whether the namespace of the row aliased `b` holds a row (aliased `m`) of `term`."""
+    return (
+        "EXISTS (SELECT 1 FROM loom.chunk_vector_state m "
+        f"WHERE m.org = b.org AND m.namespace = b.namespace AND {term})"
+    )
+
+
+# A `build` row of a graph's build (`domain.builds_graph`), of the table aliased `b`.
+_GRAPH_BUILD_VALUES = ", ".join(f"'{v}'" for v in sorted(GRAPH_BUILDS))
+_GRAPH_BUILD = (
+    f"COALESCE(b.slot = '{BUILD}' AND b.value IN ({_GRAPH_BUILD_VALUES}) "
+    f"AND b.detail ->> 'method' = '{HNSW}', false)"
+)
+# A `build` row aliased `b` whose graph is asked for with no `method` override
+# (`domain.asks_graph`): a graph's build, no row that names a method and a reset.
+_OVERRIDE = f"m.slot = '{METHOD}' AND m.value NOT IN ('', '{DEFAULT}')"
+_DEFAULT_GRAPH = f"({_GRAPH_BUILD} AND NOT {_holds(_OVERRIDE)} AND {_holds(f"m.slot = '{RESET}'")})"
+
+
 def _reset_every(*methods: str) -> str:
-    """One `reset` row for every namespace whose method is one of `methods`, the rows
-    locked in the key's byte order."""
+    """One `reset` row for every namespace whose method is one of `methods` or whose
+    graph is asked for with no override (`_DEFAULT_GRAPH`), the rows locked in the key's
+    byte order. A namespace is one of the two: a method row that names one is an
+    override."""
     listed = ", ".join(f"'{m}'" for m in methods)
     return (
         _INSERT
-        + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
-        + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value IN ({listed}) "
-        + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
+        + f"SELECT b.org, b.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
+        + f"FROM loom.chunk_vector_state b WHERE (b.slot = '{METHOD}' AND b.value IN ({listed})) "
+        + f"OR {_DEFAULT_GRAPH} "
+        + 'ORDER BY b.org COLLATE "C", b.namespace COLLATE "C" '
         + _REPLACE
     )
 
@@ -194,18 +222,23 @@ _BY_UPGRADE = (
     f"AND b.detail ->> '{SOURCE}' = '{UPGRADE}', false)"
 )
 # The value of every slot of the org's namespaces, the reason, model and total its detail
-# holds, whether it serves a graph beside a build, whether the upgrade wrote it, and the
+# holds, whether it serves a graph beside a build, whether the upgrade wrote it, the
 # method a move moves to, the one serving meanwhile and whether its partitions were
-# dropped (`domain.row_move`, `domain.move_dropped`): what the cached state holds. A
-# `failed` build row of the release before this one, which gave the reason
+# dropped (`domain.row_move`, `domain.move_dropped`), whether it is a graph's build and,
+# of the discovery's row, its `waiting` and `over_budget` lists: what the cached state
+# holds. A `failed` build row of the release before this one, which gave the reason
 # `cache_too_small`, reads as held (`domain.slot_value`).
 STATE = (
     "SELECT namespace, slot, value, detail ->> 'reason' AS reason, "
     "detail ->> 'model' AS model, (detail ->> 'total')::bigint AS total, "
     f"{_KEEPS_OLD_GRAPH} AS keeps_old_graph, {_BY_UPGRADE} AS by_upgrade, "
     f"detail ->> 'method' AS target, detail ->> '{SERVING}' AS serving, "
-    f"detail ? '{DROPPED_AT}' AS dropped "
-    "FROM loom.chunk_vector_state b WHERE org = $1"
+    f"detail ? '{DROPPED_AT}' AS dropped, {_GRAPH_BUILD} AS graph_build, "
+    + ", ".join(
+        f"CASE WHEN b.slot = '{DISCOVERY}' THEN b.detail -> '{key}' END AS {key}"
+        for key in (WAITING, OVER_BUDGET)
+    )
+    + " FROM loom.chunk_vector_state b WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
 _NOW_MS = "(SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) AS now_ms"
@@ -243,9 +276,9 @@ _RECORDED = (
     f"THEN ({_FACTS} ->> '{GRAPH_BYTES}')::numeric ELSE 0 END"
 )
 # The graph bytes of every build row that is ready, or has been and is catching up, of a
-# namespace whose method is `hnsw`, and of every build row that serves a graph beside a
-# build or a move to another method, summed over the deployment, the org $1 and its
-# namespace $2.
+# namespace whose graph is asked for (`domain.asks_graph`), and of every build row that
+# serves a graph beside a build or a move to another method, summed over the
+# deployment, the org $1 and its namespace $2.
 GRAPH_BYTES_HELD = (
     f"SELECT COALESCE(SUM({_RECORDED}), 0) AS deployment, "
     f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1), 0) AS org_bytes, "
@@ -253,9 +286,8 @@ GRAPH_BYTES_HELD = (
     "AS namespace_bytes FROM loom.chunk_vector_state b "
     f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}' "
     f"OR {_KEEPS_OLD_GRAPH}) "
-    f"AND ({_KEEPS_OLD_GRAPH} OR EXISTS (SELECT 1 FROM loom.chunk_vector_state m "
-    "WHERE m.org = b.org AND m.namespace = b.namespace "
-    f"AND m.slot = '{METHOD}' AND m.value = '{HNSW}'))"
+    f"AND ({_KEEPS_OLD_GRAPH} OR {_holds(f"m.slot = '{METHOD}' AND m.value = '{HNSW}'")} "
+    f"OR {_DEFAULT_GRAPH})"
 )
 # A namespace's `build` row alone: a `method` or a `reset` row written meanwhile stays.
 DELETE_BUILD = (
@@ -276,6 +308,11 @@ _SLOT_ROWS = (
 SLOT_ROWS = _SLOT_ROWS.replace("<of>", "")
 ORG_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3")
 NAMESPACE_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3 AND namespace = $4")
+# The rows of the slots `$1` with no detail.
+SLOT_AGES = (
+    f"SELECT org, namespace, slot, value, {_WRITTEN_MS}, {_NOW_MS} "
+    "FROM loom.chunk_vector_state WHERE slot = ANY($1::text[])"
+)
 # The org, namespace and detail's `model` of every row of slot $1 that holds value $2.
 MODELS_HOLDING = (
     "SELECT org, namespace, detail ->> 'model' AS model "
@@ -332,8 +369,9 @@ def _raw(records: Sequence[Any]) -> tuple[list[dict[str, Any]], int]:
 async def read_state(org: str) -> list[dict[str, Any]]:
     """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`,
     the `reason`, `model` and `total` of its detail, whether it keeps a graph serving,
-    the `by_upgrade` flag, and a move's `target` and `serving`): what a write and a
-    search plan read of an org, with no other detail."""
+    the `by_upgrade` and `graph_build` flags, a move's `target` and `serving`, and the
+    discovery's `waiting` and `over_budget` lists): what a write and a search plan read
+    of an org, with no other detail."""
     if pg.unstorable(org):
         return []
     return [dict(r) for r in await pg.fetch(STATE, org)]
@@ -399,7 +437,7 @@ async def fill_wait_seconds(
 
 async def graph_bytes_held(org: str, namespace: str) -> HeldBytes:
     """The graph bytes the builds recorded for every index a search may load (ready, or
-    ready once and catching up, of a namespace whose method is `hnsw`): of the
+    ready once and catching up, of a namespace whose graph is asked for): of the
     deployment, of `org` and of its `namespace`."""
     row = await pg.fetchrow(GRAPH_BYTES_HELD, org, namespace)
     return HeldBytes(int(row["deployment"]), int(row["org_bytes"]), int(row["namespace_bytes"]))
@@ -425,6 +463,23 @@ async def read_slots(
     if namespace is None:
         return _raw(await pg.fetch(ORG_SLOT_ROWS, list(slots), sample, org))
     return _raw(await pg.fetch(NAMESPACE_SLOT_ROWS, list(slots), sample, org, namespace))
+
+
+async def slot_ages(slots: Sequence[str]) -> tuple[list[dict[str, Any]], int]:
+    """The rows of these slots across the deployment as `read_slots` gives them but with
+    no detail, in no order, and Postgres's clock."""
+    records = await pg.fetch(SLOT_AGES, list(slots))
+    rows = [
+        {
+            "org": r["org"],
+            "namespace": r["namespace"],
+            "slot": r["slot"],
+            "value": r["value"],
+            "written_ms": int(r["written_ms"]),
+        }
+        for r in records
+    ]
+    return rows, int(records[0]["now_ms"]) if records else 0
 
 
 async def models_holding(slot: str, value: str) -> list[dict[str, Any]]:

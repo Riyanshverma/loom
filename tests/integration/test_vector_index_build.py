@@ -211,17 +211,12 @@ class _Namespace:
         """One turn of the namespace, as a pass gives it, under the memory budget of
         this ClickHouse. `other_graphs` is the loaded bytes of the graphs the pass read
         for another namespace's ready index."""
-        below_age_ms, below_live, staging_live = await instances.read_below_both(
-            get_client(), DOCUMENT_INDEX.migration, DOCUMENT_INDEX.staging_migration
-        )
         graphs = {("loom.chunk_vectors", self.org, "another"): other_graphs} if other_graphs else {}
         env = engine.Pass(
             plane=build.DOCUMENTS,
             model=MODEL,
             width=await index_state.declared_width(DOCUMENT_INDEX),
-            below_age_ms=below_age_ms,
-            below_live=below_live,
-            staging_live=staging_live,
+            fleet=await engine.read_fleet(DOCUMENT_INDEX),
             ready_graphs=graphs,
             limit=await budget.limit_bytes(),
             replicas=await warm.replicas(),

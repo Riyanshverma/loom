@@ -16,6 +16,7 @@ from server.memory.app.learnings import (
     handle_learnings_review,
     learnings_review_audit_subject,
 )
+from server.memory.app.read_receipts import records_receipts
 from server.operations.base import Operation, Role
 
 learnings_list = Operation(
@@ -23,7 +24,10 @@ learnings_list = Operation(
     maturity="experimental",
     input_model=LearningsListInput,
     output_model=LearningsListOutput,
-    handler=handle_learnings_list,
+    # The handler notes only the records whose values a proposed live operation lists as
+    # its golden parameters, and those are its receipts. No gate migration: an older
+    # release lists such a draft as stored, with no record's values to receipt.
+    handler=records_receipts()(handle_learnings_list),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -39,6 +43,9 @@ learnings_review = Operation(
     required_role=Role.ADMIN,
     audit=True,
     audit_subject=learnings_review_audit_subject,
+    # Promoting a proposed live operation runs its live source's golden check (up to 60 s)
+    # and the spec writes around it before the review's own claim.
+    client_timeout_s=120,
 )
 
 

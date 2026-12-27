@@ -12,6 +12,7 @@ from typing import Final
 # A citation's quote verifies only at this folded length: long enough to say something,
 # short enough to be a passage rather than a copy.
 QUOTE_MIN_CHARS: Final = 20
+# not a setting: the prompt, the correction message and the docs state it
 QUOTE_MAX_CHARS: Final = 600
 
 # An HTML tag, a run of Markdown emphasis, heading, quote or table marks, or a Markdown

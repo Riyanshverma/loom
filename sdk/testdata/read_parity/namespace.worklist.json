@@ -216,6 +216,12 @@
         "code": ""
       },
       {
+        "kind": "live_operation",
+        "cause": "role",
+        "listing_role": "admin",
+        "code": ""
+      },
+      {
         "kind": "skill_draft",
         "cause": "role",
         "listing_role": "writer",

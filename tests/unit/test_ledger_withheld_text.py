@@ -451,6 +451,7 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("blacklist.add", "pattern", "always"),
     ("blacklist.add", "reason", "always"),
     ("conflicts.resolve", "reason", "always"),
+    ("content.screen", "text", "always"),
     ("conversation.append", "content", "high"),
     ("conversation.create", "title", "high"),
     ("conversation.import", "content", "high"),

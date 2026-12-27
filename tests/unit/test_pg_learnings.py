@@ -38,7 +38,11 @@ from server.memory.app import (
 from server.memory.app import definition_drafts as drafts
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import curator as codes
-from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    LIVE_OPERATION_DRAFT_KIND,
+    PRIVATE_CANDIDATE_KINDS,
+)
 from server.memory.store import learnings as learnings_repo
 from server.memory.store import pg_learnings
 
@@ -239,6 +243,15 @@ async def test_a_private_persist_is_one_transaction_of_the_lock_the_ledger_and_t
     assert ledger[1][0] == ORG and ledger[1][3:] == (NS, None, 100)
     assert write[0] == pg_learnings.UPSERT
     assert write[1][2] == CID and write[1][-1] == ""  # the key, and the default evidence
+
+
+async def test_a_proposed_live_operation_s_write_counts_no_user_erasure(db: _DB) -> None:
+    """Fails when the ledger read of a proposed live operation's write counts a user's
+    erasure: the draft holds no literal, no writer and no supporter. The read names a
+    user no user scope holds."""
+    await definition_queue.persist(_draft(source_kind=LIVE_OPERATION_DRAFT_KIND))
+    ledger = next(s for s in db.sent if LEDGER in s[0])
+    assert ledger[1][3:] == (NS, "", 100)
 
 
 @pytest.mark.parametrize(
@@ -921,6 +934,37 @@ async def test_the_reminders_drafts_count_reads_the_private_drafts_that_hold_the
     assert args == (ORG, [NS])
 
 
+async def test_the_open_draft_reads_spell_their_kind_for_the_partial_index(db: _DB) -> None:
+    """Fails when the open drafts' count or list binds its kind, which a generic plan
+    cannot match to the partial index `learning_candidates_open_drafts` (it names
+    `curator_draft`), when the two filter apart, or when a kind no read lists is taken."""
+    await learnings_repo.open_drafts(ORG, NS, CURATOR_DRAFT_KIND, limit=21)
+    await learnings_repo.open_draft_rows(ORG, NS, CURATOR_DRAFT_KIND, limit=10)
+    await learnings_repo.open_draft_rows(ORG, NS, LIVE_OPERATION_DRAFT_KIND, limit=10)
+    (count, counted, _), (rows, listed, _), (operations, _, _) = db.sent
+    index = "source_kind = 'curator_draft' AND status = 'pending' AND proposed_value <> ''"
+    assert index in count and index in rows
+    assert (counted, listed) == ((ORG, NS, 21), (ORG, NS, 10))
+    assert rows.startswith("SELECT candidate_id::text AS candidate_id, memory_key, agent, ")
+    assert "source_kind = 'live_operation'" in operations
+    assert operations.startswith("SELECT candidate_id::text AS candidate_id, proposed_value, ")
+    with pytest.raises(ValueError):
+        await pg_learnings.open_drafts(ORG, NS, "memory_supporters", limit=1)
+
+
+@pytest.mark.parametrize("postgres", [True, False])
+async def test_the_open_draft_reads_refuse_a_kind_that_is_not_a_draft_s_in_either_store(
+    db: _DB, ch: _CH, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when one store reads the open drafts of a kind the worklist does not list
+    and the other refuses it."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    for read in (learnings_repo.open_drafts, learnings_repo.open_draft_rows):
+        with pytest.raises(ValueError, match="not a draft kind"):
+            await read(ORG, NS, "memory_supporters", limit=1)
+    assert db.sent == [] and ch.sent == []
+
+
 # --- ClickHouse-only ------------------------------------------------------------------------
 
 
@@ -937,7 +981,7 @@ async def test_clickhouse_only_sends_clickhouse_statements_and_opens_no_postgres
     await learnings_repo.list_by_status(ORG, NS, "pending")
     await learnings_repo.supporter_stats(ORG, NS, [CID])
     await learnings_repo.rule_promoted(ORG, NS, "bot", "k")
-    await learnings_repo.open_curator_drafts(ORG, NS, limit=20)
+    await learnings_repo.open_drafts(ORG, NS, CURATOR_DRAFT_KIND, limit=20)
     await learnings_repo.open_learnings(ORG, NS, excluded=("curator_draft",), limit=20)
     await learnings_repo.curator_draft_decisions(ORG, NS)
     await learnings_repo.insert_row(_draft())

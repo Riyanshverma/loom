@@ -922,7 +922,8 @@ flush never fails a request; a crash loses the queue.
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
   size, not corpus size. One table, `chunk_vectors`, declares such an index; writes and
-  the index build fill it for a namespace whose method is `hnsw`, and the vector leg of
+  the index build fill it for a namespace whose graph is asked for
+  ([the index row is written first](#the-index-row-is-written-first)), and the vector leg of
   an unfiltered document search reads it once the build has verified it
   ([a search through the index](#a-search-through-the-index)). Every other search scans.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
@@ -1163,7 +1164,7 @@ to the next, as on a read of a scope past 163,840 rows.
 
 An index is only as good as its completeness: a live chunk with no row in
 `chunk_vectors` is a chunk no index search can find, and nothing in an answer would say
-so. The rule is therefore on the write side. For a namespace whose method is `hnsw`,
+so. The rule is therefore on the write side. For a namespace whose graph is asked for,
 every statement that makes a chunk live writes the chunk's index row before it
 (`server/knowledge/app/chunk_writes.py`):
 
@@ -1372,8 +1373,8 @@ merges leave the graph out, so its TTL drops only a part whose every row expired
 (`ttl_only_drop_parts`): the rows that expire during a build move in with their part,
 and the index table's TTL merge removes them. A pass reads the state table once, one row
 per namespace with every age computed by ClickHouse from its own clock. With no
-namespace whose method is `hnsw` that read is the whole pass, and once an hour a read of
-the table's partition metadata.
+namespace whose graph is asked for that read is the whole pass, and once an hour a read
+of the table's partition metadata.
 
 The worker runs one index engine that any source table can use
 (`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
@@ -1386,8 +1387,17 @@ own rules: the rows of a fill statement, the spare keys of a search, the key's p
 and the dead-row bound.
 
 A `build` row says `queued`, `building`, `held`, `ready`, `failed` or `off`, and its
-`detail` names the `reset`, the model and the width it is of. A namespace whose method
-is `hnsw` is built
+`detail` names the `reset`, the model and the width it is of. Each row of a graph's
+build names `hnsw` too; a row that drops a graph, and `off`, name none. A namespace's
+graph is asked for when its `method` row says `hnsw`, or when it has no override (no
+`method` row, or `default`) and holds a reset and a `build` row of a graph's build
+(`domain.asks_graph`); the build builds the second kind only while the documents default
+is `hnsw`, and otherwise drops its graph and writes `off`. A set of `default` over
+another method writes that reset and a `queued` row naming `hnsw` while the documents
+default is `hnsw`, and so does the build's discovery
+([below](#graphs-of-the-class-default)). An erasure of the namespace's state deletes the
+reset with the build row, so a build row a pass wrote behind it asks for nothing, and the
+build drops what it left. A namespace whose graph is asked for is built
 from an empty staging table when it has no build, when its build names another reset than
 the newest, another model than the serving one or another width than the declared
 index's, when a process below the state table's migration beat since the build was last
@@ -1522,7 +1532,10 @@ at info when the row first names it:
    that holds a chunk every row that follows. No statement counts a whole partition.
    Every key is in the partition once (the walk's rows equal its distinct keys);
    otherwise the build starts again. Then the build writes `ready` with the index
-   serving, and the audit log records `vector_index.method_serving` with the recall.
+   serving, and the audit log records `vector_index.method_serving` with the recall
+   and why the build began, as `loom.vector_index.builds` counts it: a reset's reason
+   (`set`, or `auto` for a graph the discovery queued), or `worn`, `stale` or another
+   reason a build begins again for with no reset.
 
 A build that failed is left as it is until a newer `reset`: the index itself fell short.
 The graph a rebuild kept serving, under way, held or failed, serves for an audit period
@@ -1578,7 +1591,7 @@ that the index holds, and draws a new sample when one is gone.
 
 **The stamp.** A `ready` row is written again on every pass that verified the index, and
 a row written in the last ten minutes is what says the index is whole. It says so of the
-reset, the model and the width it names, for a namespace whose method is `hnsw`. A reset
+reset, the model and the width it names, for a namespace whose graph is asked for. A reset
 takes a version above every row of its slot, so one written while a pass counts or
 checks, before that pass's `ready` row or after it, is newer than the reset the row
 names: the row then vouches for nothing, and the next pass builds from an empty
@@ -1707,9 +1720,87 @@ does nothing, and a row two fills both inserted fails the uniqueness check.
 
 The constants are in `server/core/vectors/index/domain.py` and the build's module; the
 batch size, the spare keys and the dead-row bound are the document index's, in
-`server/knowledge/domain/vector_index.py`.
-The batch size, the rescoring bound and the recall floor are provisional until they are
-measured on a corpus of production size.
+`server/knowledge/domain/vector_index.py`. The batch size, the rescoring bound and the
+recall floor are provisional until they are measured on a corpus of production size.
+
+#### Graphs of the class default
+
+A document namespace with no `method` override follows the documents default. While that
+is `hnsw`, the index worker's discovery (`server/knowledge/app/vector_index_discovery.py`)
+asks for the graph of each namespace that a scan no longer serves as fast, with no admin
+step. It runs in each pass of the document index worker, after the upgrade step and
+before the build, at most once an hour for each org, and reads:
+
+1. `NAMESPACE_SIZES`: the org's namespaces, but access mirrors, code stores and derived
+   shadows, which take no graph, with at least
+   `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` chunk rows of the serving model, one
+   `GROUP BY` under a 30 s limit. A pass begins org turns for 20 s, so the count of its
+   last turn ends within the 50 s the build's pass plans for the work before it; the
+   turn's other statements run under the store's timeouts, so a large org's turn can
+   end later. It counts every version, so it can only overcount.
+2. The org's state, with sequential consistency: a namespace qualifies when it follows
+   the class default, no graph of it is asked for, and its `build` row is none, `off`
+   or a `queued` row that asks for nothing.
+3. `NAMESPACES_PAST`: of those, the namespaces with that many live visible chunks, each
+   with its count, the count the upgrade step uses.
+4. The sync state of each active source of those namespaces: a namespace whose every
+   source has recorded its first full listing (`first_full_at`) has settled, and so has
+   one with no source. A state that cannot be read settles none: the turn queues
+   nothing and writes no org row, so the org's earlier row keeps its lists, and the org
+   takes its turn again five minutes later, as one whose turn failed does.
+5. The memory budget, as a set of `hnsw` weighs it (`budget.weigh`: the graphs a search
+   may load, summed over the deployment and the org), and the org's state again, of
+   every index (`INDEX_SPECS`, `org_build_states`): each of its graphs asked for that
+   loads nothing yet, not ready, never ready before and keeping no graph serving, as a
+   graph queued in an earlier hour is until its build is ready, counts as a set of it is
+   priced: a document graph at the loaded bytes of its live chunks, which
+   `NAMESPACES_PAST` counts for those namespaces too, a memory graph and a graph of the
+   classes code, conversations, entities, tracker and other at the rows its build
+   copies. A build that failed its own check loads nothing until a newer reset, so it
+   counts nothing; a `held` one waits for room, and counts. Each settled namespace's
+   graph is priced as a document graph is, at the index table's declared width, the
+   largest namespace first, and one that fits counts against the budget for the next. A
+   graph that would pass the budget or the org's share is not queued, so the org's own
+   graphs leave none to fill a staging copy only to wait `held` at the build's
+   admission. Another org's graphs count once they load, so its build can still take the
+   room first, and the admission decides.
+
+For each settled namespace whose graph fits it writes a reset with the reason `auto`,
+then a `queued` `build` row that names `hnsw` and the scan that serves meanwhile, as a
+set of `hnsw` does; the build begins for the reset's reason, `auto`, and counts it, and
+the audit row of its first ready graph names it. Last it writes the org's
+`discovery/documents` row, whose age paces the next run and whose detail lists, up to
+1,000 each, the namespaces past the minimum still waiting for a source (`waiting`) and
+those whose graph does not fit (`over_budget`). The cached state reads those lists, so a
+status or a search of a namespace that follows the default costs no count: one the
+lists name reads phase `queued`, reason `backfill_pending` or `over_budget`, and every
+other one with no graph asked for reads `below_minimum`, reason `below_min_size`, which
+a search names in `vector_index_skipped`. An access mirror, a code store or a derived
+shadow gets no such graph and reads `queued`, reason `default_not_built`, which no
+search names.
+
+The discovery waits until every live server runs `domain.DEFAULT_GRAPH_MIGRATION`
+(`461_vector_default_graph_gate.sql`, which has no statement) and for the org's upgrade
+marker, which first keeps each namespace from before the staging build on its scan, and
+does nothing while the documents default is not `hnsw` or every index is turned off. The
+due orgs take their turns oldest row first, an org with no row before any other, and an
+org whose turn failed waits five minutes, then takes its turn after the others, so one
+whose count keeps failing never spends a pass before them. A server below that migration
+reads only a `method` row that says `hnsw` as asking for a graph, writes no index row of
+the graph of a namespace with no override and turns it off. A search reads such a graph
+only once its row vouches for it after the newest beat of a server below that migration
+(`state.Verified.below_ms`), as it reads any graph only after the beat of a server below
+the index's migration, so it reads none that misses that server's chunks once its cached
+beats are read again, and the build begins such a graph again once that beat is newer
+than its row (`build.Pass.below_ms`). While one is live, the build of a newer server
+turns such a graph off too (`build._default_asked`), and a set of `default` that queues
+or keeps one, or of another method over one, answers `rollout_incomplete`. The pass
+reads the processes once (`instances.read_below_both`): the newest beats below the
+index's migration and below the latest of its gates, and the lowest schema version of a
+live process below that gate, answer whether one below each gate is live. When the
+documents default moves off `hnsw`, the build turns off every graph of a namespace with
+no override through the drop of
+[the steps above](#the-index-row-is-written-first).
 
 ### The vector index memory budget
 
@@ -1828,9 +1919,9 @@ consistency, so a `building` row or a `reset` another replica took before the re
 in it, which is what the 35.25 s wait before a drop relies on. Under the Postgres
 authority the rows and their ages are Postgres's, and a read sees every write committed
 before it.
-The read is only for an org that has a namespace whose method is `hnsw`: any other
+The read is only for an org that has a namespace whose graph is asked for: any other
 search costs the state read a write already shares. The rule is one function,
-`IndexState.refusal` (`server/core/vectors/index/domain.py`): the method is `hnsw`; the
+`IndexState.refusal` (`server/core/vectors/index/domain.py`): the graph is asked for; the
 `build` row says `ready` and names the newest reset, the request's model and the query
 vector's width, with no erasure's drop to come; and the row was written in the last ten
 minutes and after that beat. The ages grow with the time since the read, so a stamp that
@@ -1959,6 +2050,13 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | a statement failed, or the page is not whole                                             | the scan  | `failed`               | note       |
 | this process saw such a failure or time-out in the last 30 s                             | the scan  | the same               | the same   |
 | both statements returned a whole page                                                    | the index | none                   | no         |
+
+A namespace with no `method` override that follows the documents default, `hnsw`, is
+ranked by its scan until its graph is asked for: `below_min_size` in
+`vector_index_skipped` while the build's discovery has not found it past
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, and no reason while it waits for a source's
+first full listing or for room in the memory budget. Once a reset and a `build` row that
+names `hnsw` ask for the graph (`domain.asks_graph`), the rows above apply.
 
 A `brute_force` request names every namespace `requested`, whatever its method. When the
 state read a write shares fails, no namespace's method can be read: the search ranks each

@@ -1234,6 +1234,14 @@ REDO: Final[Mapping[str, Redo]] = {
         NO_CONTROL,
         "a namespace admin sets it again in the namespace's settings (`namespace.register`)",
     ),
+    "namespace_label_settings": Redo(
+        "label settings widened",
+        NO_CONTROL,
+        "a namespace admin sets them again on the Governance tab of the namespace's settings "
+        "(`namespace.register`), a collection admin on the Governance tab of the collection's "
+        "settings (`collection.settings_set`); a change of `default_label` or `working_for` "
+        "takes an org admin and answers a dry run first",
+    ),
     "collections": Redo(
         "collection restored, or attached under a parent that widens its reach",
         "Documents",

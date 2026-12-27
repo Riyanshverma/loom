@@ -27,7 +27,13 @@ from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
+from server.memory.domain.trust import (
+    ACTOR_SUBJECT,
+    HUMAN_PREFIX,
+    PRINCIPAL_KINDS,
+    PROCESS_PREFIX,
+    fold_principal,
+)
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
@@ -358,16 +364,6 @@ CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 # scope's rewrite (`ns_list_predicate`) applies to it too.
 CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_roles))"
 
-
-# The kinds of principal that stand for a user, as `label_actors` lists them: a person,
-# an end user (`human:user:<id>`) and a service account; a pattern ClickHouse and
-# Postgres both read.
-PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
-
-
-# The principal a memory row's actor names, as the `actor_subject_bloom` index holds it:
-# the migration's expression, byte for byte (tests/unit/test_proven_query_migration.py).
-ACTOR_SUBJECT = f"lowerUTF8(replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', ''))"
 # A version of a shared proven-query record (`server.live.domain.proven`) the live plane
 # wrote for the user, under one of their spellings: its reserved trace, which no caller's
 # write carries and a revision drops. `IN`, the form the bloom index serves.

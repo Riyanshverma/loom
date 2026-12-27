@@ -21665,7 +21665,30 @@ in ClickHouse as before.
      `upgrade/documents` row. A build that knows no such detail reads the row as a set
      scan, which it serves the same, and a namespace any build created after the cutoff
      follows the class default. `tests/unit/test_vector_index_upgrade.py` checks that
-     nothing is written before the gate.
+     nothing is written before the gate. The graphs of the class default wait for a gate
+     of their own (`461_vector_default_graph_gate.sql`, which has no statement;
+     `domain.DEFAULT_GRAPH_MIGRATION`), so the rule holds for an N-1 that already runs
+     migration 444: N asks for the graph of a document namespace with no `method`
+     override by a reset and a `build` row naming `hnsw` (`domain.asks_graph`), which
+     N-1 reads as no graph and turns off, its writers copying no index row into it. So
+     while a live process runs below migration 461, N's discovery
+     (`vector_index_discovery`) queues no such graph, N's `knowledge.vector_search_set`
+     of `default` that would queue one, or keep the graph of an `hnsw` override it
+     clears, and one of another method over such a graph, whose `method` row would make
+     searches wait out only the beat below the index's migration, answer 503
+     `rollout_incomplete` (`methods.Switch.default_graph_gated`), and N's build turns
+     off such a graph as N-1 does (`build._default_asked`): N-1 accepts that clear with
+     no gate. Until that turn, N's searches read such a graph only once its row vouches
+     for it after N-1's newest beat (`state.Verified.below_ms`), so none reads it
+     without the chunks N-1 wrote once its cached beats are read again, and N's build
+     begins it again once N-1 beat after its row, an N-1 that came and went between two
+     passes included (`build.Pass.below_ms`).
+     `tests/unit/test_vector_index_discovery.py` checks that nothing is written before
+     the gate, `tests/unit/test_vector_index_worker.py` that the build turns such a graph
+     off below it and builds it again after N-1's beat,
+     `tests/unit/test_vector_index_read.py` that a search waits for N-1's beat,
+     `tests/unit/test_vector_search_option.py` that each such set waits for the gate,
+     and `tests/unit/test_vector_methods.py` ties the constant to the file.
 
 887. **A person erasure judges decisions version by version only once every process
      does** (`445_person_decision_versions_gate.sql`;
@@ -22407,16 +22430,25 @@ in ClickHouse as before.
      the statements it skipped before that. N-1 answers a refused statement with no
      `proven_queries` key in its rewrite, which a client reads as none offered, and reads
      a record as any memory row. N also takes the `live_operation` review candidate kind
-     as private, a later build's proposal of a named operation: N hides it from
-     everyone but the namespace's administrators, and refuses its promote 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`, a retry after 30 s), since the build that writes the
-     kind approves it. Postgres migration 177 builds the partial index of private
-     candidates over the four kinds online, and 178 drops the index of three: N-1's
-     statements, which spell three, imply the new index's predicate and read through it.
-     A rollback below migration 457 keeps the records and the indexes: an N-1 erasure
-     leaves a record its user wrote, which a later N's erasure of that user removes.
-     `tests/unit/test_live_proven_keep.py`, `tests/unit/test_erasure_proven_queries.py`
-     and `tests/unit/test_live_operation_draft.py` check N's side; the mixed-version gate
+     as private, the proposal of a named operation that the `live_promotion` worker
+     writes from the records: N hides it from everyone but the namespace's
+     administrators, and its worker proposes nothing until every live process runs
+     migration 457, so every live reader takes the kind as private before a proposal
+     exists. A build that takes the kind as private but cannot approve it refuses its
+     promote 503 `OVERLOADED` (`reason: "rollout_incomplete"`, a retry after 30 s), so an
+     approval that reaches such a process while the fleet rolls is retried, and N
+     approves it. A reject such a process serves does not withdraw a spec an approval
+     of the candidate on N left pending: an admin replaces it on the Live tab. Postgres
+     migration 177 builds the partial index of private candidates over the four kinds
+     online, and 178 drops the index of three: N-1's statements, which spell three,
+     imply the new index's predicate and read through it. A rollback below migration 457
+     keeps the records and the indexes: an N-1 erasure leaves a record its user wrote,
+     which a later N's erasure of that user removes. The rollback
+     removes every `live_operation` candidate before an N-1 reader starts, as for the
+     other private kinds ([definition drafts](definition-drafts.md#erasure-audit-and-upgrades)),
+     since N-1 lists one as an ordinary candidate. `tests/unit/test_live_proven_keep.py`,
+     `tests/unit/test_erasure_proven_queries.py`, `tests/unit/test_live_operation_draft.py`
+     and `tests/unit/test_live_promotion_pass.py` check N's side; the mixed-version gate
      does not check this rule.
 
 921. **A failed entry of a put batch answers the class of its error** (no migration; two

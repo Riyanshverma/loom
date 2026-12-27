@@ -51,7 +51,7 @@ from server.memory.api.models_upstream import (
     SuccessorRef,
     UpstreamChange,
 )
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND
 from server.memory.domain.worklist import GRADED_COVERS, KINDS, SERVED_COVERS, Kind
 from tests.unit import cli_commands
 from tests.unit.clock_fake import ManualClock
@@ -108,6 +108,10 @@ READS = {
     ),
     CURATOR_DRAFT_KIND: (
         f"learnings show REF --source-kind {CURATOR_DRAFT_KIND} --namespace team",
+        "",
+    ),
+    LIVE_OPERATION_DRAFT_KIND: (
+        f"learnings show REF --source-kind {LIVE_OPERATION_DRAFT_KIND} --namespace team",
         "",
     ),
     "skill_draft": ("skill show team/REF --revision N", "; N: its revision"),
@@ -786,8 +790,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Nineteen kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 19
+    # Twenty kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 20
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -798,9 +802,10 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         first, *rest = words.split()
         assert first != "knowledge" and "update" not in rest, words
         assert first != "call" or rest[0] not in settle_ops or "action=status" in rest, words
-    # The drafts are read among the curator's, not among every producer's candidates.
-    drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
-    assert drafts[drafts.index("--source-kind") + 1] == CURATOR_DRAFT_KIND
+    # The drafts are read among their own producer's, not among every producer's candidates.
+    for kind in (CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND):
+        drafts = cli_worklist.READ_COMMANDS[kind][0].split()
+        assert drafts[drafts.index("--source-kind") + 1] == kind
     # A kind this build has no command for names `loom call` on the op the server gave,
     # and a kind with no settling op names nothing.
     assert headers["later_kind"][2:] == [_settle("later.settle")]
@@ -937,6 +942,7 @@ def test_the_commands_it_prints_parse(
         "proposal": ("proposals", "show"),
         "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),
+        LIVE_OPERATION_DRAFT_KIND: ("learnings", "show"),
         "skill_draft": ("skill", "show"),
         "suite_draft": ("suites", "show"),
         "correction": ("corrections", "show"),

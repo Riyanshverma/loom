@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.knowledge.domain.drafts import OpenDraft
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND
 
 # The roles a kind may be listed at, lowest first; a caller lists a kind whose role is
 # not above its own.
@@ -65,7 +65,7 @@ DISCUSSION_DECISION = "discussion_decision"
 # The kind of the rows stored as a duplicate of another live row.
 DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
-# answers, which are a kind of their own.
+# answers and the proposed live operations, which are kinds of their own.
 LEARNING = "learning"
 # The kind of the pending link and kind suggestions the suggestion pass made
 # (`server.memory.app.link_suggestions`).
@@ -365,6 +365,19 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=LIVE_OPERATION_DRAFT_KIND,
+        reason=(
+            "People ran one statement shape on a live source often enough that Loom "
+            "proposes it as a named operation of the source. No reader can call it until "
+            "an admin approves it into the source's spec, which runs its golden check, or "
+            "rejects it."
+        ),
+        settle_op="learnings.review",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="skill_draft",
         reason=(
             "Writers can approve another person's skill draft. An administrator can publish it, "
@@ -653,9 +666,10 @@ class Entry:
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
-    # version; its key is `<source>/<id>@<version>`), `entity_kind` (its key is the
-    # kind), `answer` (an assistant answer; its key is the run id), or `labelled_rows` or
-    # `declared_complete` (its key is the target).
+    # version; its key is `<source>/<id>@<version>`), `live_source` (its key is the live
+    # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
+    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
+    # target).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.

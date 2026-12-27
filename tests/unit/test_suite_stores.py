@@ -678,11 +678,14 @@ def test_the_suites_with_pending_drafts_are_read_without_a_drafts_text() -> None
     assert args == ("o", "ns")
     assert sql.endswith(" ORDER BY s.oldest_at, s.suite LIMIT 10")
     # The `WHERE` compares `content` with ''; no select list names it.
-    lists = re.findall(r"SELECT (.*?) FROM", sql)
-    assert lists[:3] == [
+    lists = re.findall(r"SELECT (.*?) FROM", " ".join(sql.split()))
+    assert lists == [
         "s.suite, s.pending, s.oldest_at, count(*) OVER () AS total",
         "p.suite, count(*) AS pending, min(p.drafted_at) AS oldest_at",
-        "d.suite, d.case_id, d.drafted_at",
+        "suite, case_id, min(drafted_at) AS drafted_at",
+        "suite, case_id, drafted_at, true AS pending",
+        "suite, case_id, NULL, false",
+        'suite, unnest(case_ids) COLLATE "C", NULL, false',
     ]
     assert not [picked for picked in lists if "content" in picked]
 

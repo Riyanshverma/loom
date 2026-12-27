@@ -39,6 +39,7 @@ import { useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import { Alert, fieldError, LoadingSkeleton, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { focusInMain, ListState } from "../../components/ui/ListState";
+import { ProposedOperations } from "./ProposedOperations";
 import { queueReadSignal } from "./queueReadSignal";
 import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
@@ -1048,13 +1049,15 @@ function DisputesSection({
 }
 
 /**
- * Definitions: the names whose current definitions differ, then the namespace's shared
- * definitions, the most recently shared first, each with whether it is governed, why a lapsed
- * one lapsed and what brings it back, and the names another definition serves. A row or a
- * differing definition opens in the memory drawer, where an admin edits it, shares it or stops
- * sharing it; the panel's one write is what a differing definition applies to, which a writer
- * declares in a dialog. A row whose definition is deleted or past its expiry has no drawer to
- * open: its line says what brings it back.
+ * Definitions: for an admin, the operations proposed from proven queries
+ * (`ProposedOperations`), then the names whose current definitions differ, then the
+ * namespace's shared definitions, the most recently shared first, each with whether it is
+ * governed, why a lapsed one lapsed and what brings it back, and the names another definition
+ * serves. A row or a differing definition opens in the memory drawer, where an admin edits it,
+ * shares it or stops sharing it; besides an admin's review of a proposed operation, the
+ * panel's one write is what a differing definition applies to, which a writer declares in a
+ * dialog. A row whose definition is deleted or past its expiry has no drawer to open: its line
+ * says what brings it back.
  *
  * `listReason` is why the caller cannot read the list (the role it needs, or that the role is
  * not known yet); with one the list shows it and reads nothing. The differing names are a
@@ -1067,8 +1070,9 @@ function DisputesSection({
  * A caller who reads the list can read it as recorded at another time, kept in the address
  * (`?known_as_of=`) with the time the memory drawer's History reads at. The list is then
  * the one shared then and the panel takes no edit: each edit control stays in view with the
- * reason to return to today. The differing names stay today's and say so. An answer for a
- * time that carries no coverage is today's list: none of it is shown.
+ * reason to return to today. The differing names stay today's and say so, and no proposed
+ * operation is shown. An answer for a time that carries no coverage is today's list: none of
+ * it is shown.
  */
 export function DefinitionsPanel({
   listReason,
@@ -1096,6 +1100,8 @@ export function DefinitionsPanel({
   // Recording that two definitions both apply, or that they disagree, is an admin's decision.
   const allowReason = callReason("conflicts.resolve", roleRead, whoami, identity.namespace);
   const withdrawReason = callReason("conflicts.allowlist_remove", roleRead, whoami, identity.namespace);
+  // The operations proposed from proven queries are private drafts an admin approves.
+  const reviewReason = callReason("learnings.review", roleRead, whoami, identity.namespace);
   // The record time the list is read at; a caller who cannot read the list has none.
   const [time, setTime] = usePastTime();
   const at = listReason ? null : time.knownAsOf;
@@ -1225,6 +1231,10 @@ export function DefinitionsPanel({
         <p className="m-0 text-sm text-text-muted">{listReason}</p>
       ) : (
         <>
+          {/* Today's drafts: none is offered while the list is of another time. */}
+          {reviewReason === null && at === null && (
+            <ProposedOperations scope={{ org: identity.org, namespace: identity.namespace }} onDecided={onDecided} />
+          )}
           <DisputesSection
             reason={disputesReason}
             setReason={readOnly ?? setReason}

@@ -127,7 +127,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
             for ns, m in w.methods.items()
             if m.serving == "hnsw"
         }
-        return index_state.Verified(graphs, 10**12, time.monotonic())
+        return index_state.Verified(graphs, 10**12, 10**12, time.monotonic())
 
     async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
         return copy_freshness.Withheld()
@@ -279,23 +279,29 @@ async def test_a_graph_that_does_not_serve_names_why(world: _World) -> None:
     assert _paths(await _plan(_q("h"))) == {"h": (SCAN, "building")}
 
 
-async def test_a_namespace_whose_hnsw_is_the_default_alone_is_scanned_with_no_reason(
+async def test_a_namespace_whose_hnsw_is_the_default_alone_is_scanned_below_the_minimum(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Against the method state's rows: a namespace with no `method` row takes the
-    documents default, `hnsw`, for which no build begins, and is scanned with no reason;
-    one whose row says `hnsw` and whose build has not begun is `building`."""
+    documents default, `hnsw`, whose graph no build begins below the graph minimum, and
+    is scanned with `below_min_size`; one the discovery found past the minimum and
+    waiting for its back-fill is scanned with no reason; one whose row says `hnsw` and
+    whose build has not begun is `building`."""
     assert settings.vector_method_default_documents == "hnsw"
 
     async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
-        return index_state.SlotValues({("set", "method"): "hnsw"})
+        return index_state.SlotValues({("set", "method"): "hnsw"}, waiting={"past"})
 
     monkeypatch.setattr(methods, "method_from", _METHOD_FROM)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
 
-    plan = await _plan(_q("plain", "set"))
+    plan = await _plan(_q("plain", "past", "set"))
 
-    assert _paths(plan) == {"plain": (SCAN, None), "set": (SCAN, "building")}
+    assert _paths(plan) == {
+        "plain": (SCAN, vi.SKIP_BELOW_MIN),
+        "past": (SCAN, None),
+        "set": (SCAN, "building"),
+    }
 
 
 @pytest.mark.parametrize(("kept", "graph"), [(290, False), (300, True), (310, True)])

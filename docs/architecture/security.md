@@ -5287,9 +5287,9 @@ The outbound screen (`server/knowledge/app/outbound_screen.py`, its matcher in
 audience out of an answer that reaches one. With `outbound_screen_enabled`, the
 assistant runtime holds every text frame of an answer whose audience reaches past its
 asker, screens the whole text with the searches and names it lists, every field of text
-or names its citations show, their quotes included, the names its coverage shows and its
-charts' titles, columns and values, and sends the screened answer or none. An answer for
-the asker alone is not held.
+or names its citations show, their quotes included, the names its coverage shows, its
+charts' titles, columns and values and its clarification's question and choices, and
+sends the screened answer or none. An answer for the asker alone is not held.
 
 - **Citations.** The screen reads every field of a citation but its addresses and those
   that hold no text a source or a person wrote: its kind and verdict, its dates, digests,
@@ -5313,6 +5313,10 @@ the asker alone is not held.
   masked chart would plot values its result does not hold, and `charts_dropped` lists it
   with the reason `screened` and its title as screened. The titles of the charts the
   answer left out for other reasons are screened as text.
+- **Clarifications.** An answer that asks which reading is meant is left with no
+  `clarification` when the screen masked anything in its question or choices, since a
+  masked choice would ask a question nobody wrote; its text, the question and the
+  numbered choices, is sent as screened.
 - **Echoes.** `namespaces_read` and `audience` are not screened. A host compares them
   with what it asked for and does not show them, and a masked name would fail that
   check.

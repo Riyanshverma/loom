@@ -820,10 +820,19 @@ reads an index and the index builds drop every index's storage.
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`
 (1) the builds running at once ([the memory
 budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
-its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
-and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
-the oldest release Loom runs on.
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size from which a graph pays
+off. A documents namespace that follows the documents default, `hnsw`, gets its graph
+with no admin step: the index worker queues its build within an hour of the namespace
+passing that size, once each of its sources has completed its first full listing
+([automatic graph builds](../features/document-vector-search.md#automatic-graph-builds),
+[graphs of the class default](../architecture/vector-index-methods.md#graphs-of-the-class-default)).
+A graph that would not fit the memory budget or the org's share of it, beside the
+graphs loaded and the org's graphs still to load, is not queued, and the namespace
+stays on its scan with the status reason `over_budget`, so size
+`vector_similarity_index_cache_size` (or the budget) for the graphs of every namespace
+past the minimum. The index needs the `knowledge_vector_index` worker, and `hnsw` is
+refused while a replica runs a ClickHouse release older than 26.8.66.20, the oldest
+release Loom runs on.
 
 A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
 loaded them, and the build and the search read that list through `clusterAllReplicas`

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
@@ -88,7 +89,11 @@ from server.memory.app.provenance import acting_actor
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
 from server.memory.app.user_corrections_worklist import contradicted_by_users
 from server.memory.domain.definition_disputes import BOTH_STAND
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    LIVE_OPERATION_DRAFT_KIND,
+    PRIVATE_CANDIDATE_KINDS,
+)
 from server.memory.domain.lineage import DISCUSSION_ORIGINS, EXTRACTOR_AGENT
 from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.stewardship import WAITING_STATES
@@ -265,11 +270,13 @@ async def _curator_drafts(
     role already asked the caller for admin, the role that reads and decides a draft. An
     entry names the candidate, and the key and agent an accepted draft is written under;
     it holds no text of the draft, its question or its evidence."""
-    counted = await learnings.open_curator_drafts(org, namespace, limit=CANDIDATE_COUNT_CAP + 1)
+    counted = await learnings.open_drafts(
+        org, namespace, CURATOR_DRAFT_KIND, limit=CANDIDATE_COUNT_CAP + 1
+    )
     total, capped = min(counted, CANDIDATE_COUNT_CAP), counted > CANDIDATE_COUNT_CAP
     if limit == 0:
         return total, capped, []
-    rows = await learnings.open_curator_draft_rows(org, namespace, limit=limit)
+    rows = await learnings.open_draft_rows(org, namespace, CURATOR_DRAFT_KIND, limit=limit)
     entries = [
         Entry(
             kind=CURATOR_DRAFT_KIND,
@@ -288,17 +295,59 @@ async def _curator_drafts(
     return total, capped, entries
 
 
+async def _operation_drafts(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The named operations proposed from live sources' proven queries that wait for
+    review, the oldest proposed first: the count up to `CANDIDATE_COUNT_CAP`, and at most
+    `limit` of them. The kind's listing role already asked the caller for admin, the role
+    that reads and decides one. An entry names the candidate, its live source and the
+    operation it proposes (`<source>/<operation id>`); it holds no statement."""
+    counted = await learnings.open_drafts(
+        org, namespace, LIVE_OPERATION_DRAFT_KIND, limit=CANDIDATE_COUNT_CAP + 1
+    )
+    total, capped = min(counted, CANDIDATE_COUNT_CAP), counted > CANDIDATE_COUNT_CAP
+    if limit == 0:
+        return total, capped, []
+    entries = []
+    for r in await learnings.open_draft_rows(
+        org, namespace, LIVE_OPERATION_DRAFT_KIND, limit=limit
+    ):
+        value = json.loads(r["proposed_value"])
+        name = str(value["registration"]).rpartition("/")[2]
+        entries.append(
+            Entry(
+                kind=LIVE_OPERATION_DRAFT_KIND,
+                target_kind="live_source",
+                target_key=name,
+                agent=SENTINEL,
+                # The id the settling op takes.
+                ref=str(r["candidate_id"]),
+                revision=None,
+                state="pending",
+                label=f"{name}/{value['operation']['id']}",
+                waiting_since=r["proposed_at"],
+            )
+        )
+    return total, capped, entries
+
+
 async def _learnings(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The candidates the seeders proposed that wait for review, as `learnings.list` shows
-    them to the caller, the curator's drafted answers left out (a kind of their own): to
-    an admin every seeder's, below admin none of the drafted definitions, which only an
-    admin reads. The count up to `CANDIDATE_COUNT_CAP`, and at most `limit` of them, the
-    newest proposed first, as the op lists them: a listed one is among the newest of its
-    seeder, which `loom learnings show --source-kind` reads. An entry names the
-    candidate, its key and its seeder; it holds no proposed value or rationale."""
-    excluded = (CURATOR_DRAFT_KIND,) if caller.role == "admin" else PRIVATE_CANDIDATE_KINDS
+    them to the caller, the curator's drafted answers and the proposed live operations
+    left out (kinds of their own): to an admin every other seeder's, below admin none of
+    the drafted definitions, which only an admin reads. The count up to
+    `CANDIDATE_COUNT_CAP`, and at most `limit` of them, the newest proposed first, as the
+    op lists them: a listed one is among the newest of its seeder, which
+    `loom learnings show --source-kind` reads. An entry names the candidate, its key and
+    its seeder; it holds no proposed value or rationale."""
+    excluded = (
+        (CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND)
+        if caller.role == "admin"
+        else PRIVATE_CANDIDATE_KINDS
+    )
     counted = await learnings.open_learnings(
         org, namespace, excluded=excluded, limit=CANDIDATE_COUNT_CAP + 1
     )
@@ -388,6 +437,7 @@ LISTERS: dict[str, Lister] = {
     LABELLED_OUTPUT: labelled_outputs_waiting,
     LEARNING: _learnings,
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
+    LIVE_OPERATION_DRAFT_KIND: _operation_drafts,
     MISLEADING_MEMORY: misleading_memories,
     "question": open_questions_for,
     "report": open_reports,
@@ -420,6 +470,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         DOCUMENT_DRAFT,
         ENTITY_SUGGESTION,
         EXTRACTOR_AUDIT_DUE,
+        LIVE_OPERATION_DRAFT_KIND,
         "report",
         "review",
         "skill_draft",

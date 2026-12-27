@@ -43,6 +43,13 @@
           }
         },
         {
+          "field": "clarify",
+          "body": {
+            "question": "x",
+            "clarify": true
+          }
+        },
+        {
           "field": "effort",
           "body": {
             "question": "x",
@@ -358,6 +365,20 @@
             "reason": "unknown_receipt"
           }
         ],
+        "clarification": {
+          "choices": [
+            {
+              "label": "Production",
+              "value": "When do production deploys freeze?"
+            },
+            {
+              "label": "Staging",
+              "value": "When do staging deploys freeze?"
+            }
+          ],
+          "question": "Which deploys do you mean?",
+          "recommended": 0
+        },
         "completion": {
           "cost_usd": 1.0,
           "cost_status": "reported",

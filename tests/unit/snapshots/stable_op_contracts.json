@@ -41,6 +41,13 @@
       "boolean"
      ]
     },
+    "clarify": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "effort": {
      "default": "",
      "enum": [
@@ -445,6 +452,8 @@
      "enum": [
       "meeting",
       "chat",
+      "email",
+      "issue",
       "document",
       "recorded"
      ],
@@ -836,6 +845,59 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "clarification": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "clarification.choices": {
+     "maxItems": 3,
+     "minItems": 2,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "clarification.choices[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "clarification.choices[].label": {
+     "maxLength": 60,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.choices[].value": {
+     "maxLength": 300,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.question": {
+     "maxLength": 300,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.recommended": {
+     "maximum": 2,
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
      ]
     },
     "completion": {
@@ -37821,6 +37883,8 @@
      "enum": [
       "meeting",
       "chat",
+      "email",
+      "issue",
       "document",
       "recorded"
      ],
@@ -38212,6 +38276,59 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "clarification": {
+     "required": true,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "clarification.choices": {
+     "maxItems": 3,
+     "minItems": 2,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "clarification.choices[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "clarification.choices[].label": {
+     "maxLength": 60,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.choices[].value": {
+     "maxLength": 300,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.question": {
+     "maxLength": 300,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.recommended": {
+     "maximum": 2,
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
      ]
     },
     "coverage": {
@@ -39492,6 +39609,13 @@
       "boolean"
      ]
     },
+    "loom.clarify": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "loom.effort": {
      "default": "",
      "enum": [
@@ -39940,6 +40064,8 @@
      "enum": [
       "meeting",
       "chat",
+      "email",
+      "issue",
       "document",
       "recorded"
      ],
@@ -40331,6 +40457,59 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "clarification": {
+     "required": true,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "clarification.choices": {
+     "maxItems": 3,
+     "minItems": 2,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "clarification.choices[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "clarification.choices[].label": {
+     "maxLength": 60,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.choices[].value": {
+     "maxLength": 300,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.question": {
+     "maxLength": 300,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "clarification.recommended": {
+     "maximum": 2,
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
      ]
     },
     "completion": {

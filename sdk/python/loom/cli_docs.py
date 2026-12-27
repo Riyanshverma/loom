@@ -401,6 +401,8 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.search.skip.requested": "brute force requested",
     "cli.search.skip.unverified": "index not verified",
     "cli.search.skip.failed": "index failed",
+    "cli.search.skip.cold": "index not loaded",
+    "cli.search.skip.below_min_size": "below graph minimum",
     "cli.search.lexical": "lexical search {methods}",
     "cli.search.reranked": "reranked by {name}",
     "cli.search.tie": (

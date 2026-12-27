@@ -14,10 +14,12 @@ from server.memory.store import learnings as repository
 
 
 @pytest.mark.parametrize("admin", [False, True])
-@pytest.mark.parametrize("kind", ["knowledge_gap", "query_history"])
+@pytest.mark.parametrize("kind", ["knowledge_gap", "query_history", "live_operation"])
 async def test_private_drafts_are_filtered_before_the_list_limit(
     monkeypatch: pytest.MonkeyPatch, admin: bool, kind: str
 ) -> None:
+    """Fails when a caller who is not a namespace admin is listed a private draft, a
+    proposed live operation included."""
     from server.auth import context
     from server.auth.authz import CachedGate
     from server.auth.jwt import AuthInfo

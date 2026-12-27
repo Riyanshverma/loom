@@ -35,7 +35,9 @@ from tests.integration._archived import (  # noqa: F401 — fixture reuse
 from tests.integration._eventually import acl_change_adopted_async
 from tests.integration._resources import unique_org
 
-OWNER = "owner@example.com"
+# No owner: a server that requires a token takes its caller or a person of the org as
+# one, and no case reads the owner.
+OWNER = ""
 
 
 async def _search(client: Any, bearer: str, world: World, **options: Any) -> dict[str, Any]:
@@ -369,7 +371,12 @@ async def test_a_collections_archive_is_set_by_its_admin_and_listed_as_its_reade
         "archived_on": ARCHIVED_ON,
         "preferred_namespaces": [other],
         "archived_down_rank_factor": None,
+        "decision_categories": [],  # none stored: decisions are mined into the defaults
         "attribution_preview": None,  # the call changes no attribution opt-out list
+        # The call names no label setting: it previews and stores none.
+        "label_person_writes": None,
+        "label_preview": None,
+        "label_settings": None,
     }
     again = await post(served, owner, "collection.settings_set", body)
     assert again.json()["changed"] is False

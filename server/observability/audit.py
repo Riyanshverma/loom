@@ -33,7 +33,7 @@ from server.core.logging_config import request_id_var
 from server.core.repo_base import _CHClient
 from server.observability import pg_pipeline
 from server.observability.instance import stamp_row
-from server.operations.base import LedgerWithheld
+from server.operations.base import LedgerWithheld, Operation
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -571,6 +571,19 @@ def input_subject(input_obj: BaseModel) -> dict[str, Any]:
     `high` memory's text a writer searched for. A field named for a SHA-256
     (`names_a_hash`), which holds such a hash already, keeps its length alone too."""
     return _shape(type(input_obj), input_obj.model_dump(mode="json"))
+
+
+def op_subject(op: Operation, input_obj: Any, response_body: Any) -> dict[str, Any]:
+    """The subject of the audit row `op` writes once it answers: the op's `audit_subject`,
+    else the validated input with its text values as their length (`input_subject`); {}
+    when either fails (the row is still written)."""
+    try:
+        if op.audit_subject:
+            return op.audit_subject(input_obj, response_body)
+        subject = input_subject(input_obj)
+    except Exception:  # noqa: BLE001 — a subject that cannot be built still gets an audit row
+        return {}
+    return subject if isinstance(subject, dict) else {}
 
 
 def audit_row(

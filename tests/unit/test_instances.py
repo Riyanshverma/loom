@@ -21,6 +21,7 @@ from server.core.ch import _heartbeat_slot_var
 from server.core.election_fence import NO_TERM
 from server.core.ratelimit import Limit, Limiter
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 # The term `leader.leading_term()` gives an `auto` process that leads the deployment under
 # ClickHouse-only, as here: fenced, with no token, since only a Postgres take draws one.
@@ -975,6 +976,48 @@ def test_the_build_started_when_its_first_live_process_did(
     stale = time.monotonic() - instances.live_window_s() - 1
     monkeypatch.setattr(instances, "_live", (stale, rows))
     assert instances.build_started_s() is None
+
+
+class _Beats:
+    """`loom.instances` on clickhouse-local, its columns in a MergeTree, holding `rows`
+    (`VALUES` of its id, schema version, last beat and stopped flag)."""
+
+    def __init__(self, rows: str = "") -> None:
+        table = ddl("instances").replace(
+            "ENGINE = KeeperMap('/loom/instances')\nPRIMARY KEY instance_id",
+            "ENGINE = MergeTree ORDER BY instance_id",
+        )
+        self.setup = [table]
+        if rows:
+            columns = "(instance_id, schema_version, heartbeat_at, stopped)"
+            self.setup.append(f"INSERT INTO loom.instances {columns} VALUES {rows}")
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        [row] = run(self.setup, sql, params)
+        return row
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_one_read_of_the_processes_answers_every_migration_up_to_the_later_one() -> None:
+    """The read keeps the processes below the later migration: the newest beat below
+    each of the two, stopped processes included, and the lowest schema version of a live
+    one, which answers whether one below any migration up to the later one is live. With
+    no such process both beats are as old as the epoch and none is live."""
+    empty = await instances.read_below_both(_Beats(), 155, 457)
+    assert empty.lowest_live is None and empty.age_ms == empty.later_age_ms > 10**12
+    assert not empty.live(457)
+
+    beats = _Beats(
+        "('old', 100, now64(3) - INTERVAL 1 HOUR, 1), ('n1', 450, now64(3), 0), "
+        "('gone', 444, now64(3) - INTERVAL 1 MINUTE, 1), ('n', 457, now64(3), 0)"
+    )
+    below = await instances.read_below_both(beats, 155, 457)
+
+    assert 3_600_000 <= below.age_ms < 3_700_000 and below.later_age_ms < 60_000
+    assert below.lowest_live == 450
+    assert [below.live(m) for m in (155, 444, 450, 451, 457)] == [False] * 3 + [True] * 2
+    age_ms, live = await instances.read_below(beats, 445)
+    assert 60_000 <= age_ms < 3_600_000 and not live
 
 
 def test_two_migrations_named_out_of_order_are_refused_before_any_read() -> None:

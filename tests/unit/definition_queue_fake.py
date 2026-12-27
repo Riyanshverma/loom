@@ -11,7 +11,7 @@ from server.erasure.app import ledger_reads
 
 
 def install(monkeypatch: Any) -> SimpleNamespace:
-    state = SimpleNamespace(holders={}, reads=[], erasures=[], failure=None)
+    state = SimpleNamespace(holders={}, reads=[], read_kw=[], erasures=[], failure=None)
 
     async def take(name: str, **kw: Any) -> Any:
         if name in state.holders:
@@ -27,6 +27,7 @@ def install(monkeypatch: Any) -> SimpleNamespace:
 
     async def ledger(*args: Any, **kw: Any) -> Any:
         state.reads.append(args)
+        state.read_kw.append(kw)
         if state.failure:
             raise state.failure
         return state.erasures

@@ -1188,18 +1188,20 @@ async def _bulk_get_at(
     return MemoryBulkGetOutput(results=results, missing=missing, coverage=read.coverage)
 
 
-async def shared_rows(org: str, namespace: str, keys: Sequence[str]) -> list[MemoryRow]:
+async def shared_rows(
+    org: str, namespace: str, keys: Sequence[str], *, scope: ReadFilters | None = None
+) -> list[MemoryRow]:
     """The namespace-wide rows (agent, user and session `-`) at `keys`, as the request is
-    served them under either authority, tombstoned ones and those classed `high` left
-    out: another plane's read of the records it keeps as memory, which audits no read of
-    a `high` row."""
+    served them under either authority, or as `scope` reads them when given, tombstoned
+    ones and those classed `high` left out: another plane's read of the records it keeps
+    as memory, which audits no read of a `high` row."""
     import server.memory.store as memory_repo
 
     identity = memory_repo.Identity(
         org=org, namespace=namespace, agent="-", user_id="-", session_id="-"
     )
     return await memory_repo.get_many_by_keys(
-        identity, list(keys), scope=request_scope(), exclude_high_sensitivity=True
+        identity, list(keys), scope=scope or request_scope(), exclude_high_sensitivity=True
     )
 
 

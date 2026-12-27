@@ -11,7 +11,8 @@ named with the reason:
 
 - the request asks for brute force (`requested`: every namespace takes the exact scan),
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
-- the graph is not built (`building`);
+- the graph is not built (`building`), or is the class default of a namespace below the
+  graph minimum, for which none is built (`below_min_size`);
 - neither a `ready` row nor the `graph_verified_at` of a build, or of a move to another
   method, that keeps the graph serving vouches for it in the last ten minutes
   (`unverified`), a source of the namespace is withheld (`filtered`), or this process
@@ -30,10 +31,14 @@ named with the reason:
   process saw a read of it pass `vector_index_read_timeout_ms` in the last 30 s
   (`cold`). So `cold` names only a scan the graph's warm-up would have spared.
 
-A namespace whose `hnsw` or `ivf` is the class default, with no `method` row, is ranked
-by its scan with no reason: a build begins only for a namespace whose `method` row names
-the method (`state.indexed_namespaces` for `hnsw`), so no graph or clusters are planned
-for it.
+A namespace whose `ivf` is the class default, with no `method` row, is ranked by its
+scan with no reason: a build of clusters begins only for a namespace whose `method` row
+names `ivf`. One whose `hnsw` is the class default is read through its graph once the
+build's discovery or a set of the class default asked for it
+(`state.indexed_namespaces`); until then its scan ranks it, named `below_min_size` below
+the graph minimum (`knowledge_vector_index_min_chunks`), with no reason past it while
+its back-fill settles or its graph would pass the memory budget. A mirror, a code store
+or a derived shadow gets no such graph, and its scan ranks it with no reason.
 
 A graph read under filters, or under removals the count says hide rows, asks for
 `vector_filter_fetch_multiplier` times its candidates, at most the ceiling; a filtered

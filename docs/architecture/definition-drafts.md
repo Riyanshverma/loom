@@ -4,6 +4,8 @@ Needs `knowledge_gaps_enabled` for gap drafts or `knowledge_query_history_enable
 query history. Both paths put model-written definitions in the admin review queue.
 The model never publishes a definition. This page describes evidence, private candidates
 and review; [knowledge gaps](knowledge-gaps.md) describes recording and grouping searches.
+A third private kind, a [proposed live operation](#proposed-live-operations), is written
+without a model and approved into a live source's spec.
 
 ## Evidence and access
 
@@ -202,22 +204,93 @@ A registration for schema checks only waits for every live replica to hold the
 
 Rollback requires a maintenance window before any older reader starts:
 
-1. Disable both `knowledge_gaps_enabled` and `knowledge_query_history_enabled`. Stop new
-   private drafting, review and source-registration requests and query-history worker
-   turns. Quiesce their queued work and every admitted model call, review, registration
-   and removal. Disabling a flag does not cancel an existing request or review.
+1. Disable `knowledge_gaps_enabled`, `knowledge_query_history_enabled` and
+   `live_promotion_enabled`. Stop new private drafting, review and source-registration
+   requests and query-history and live-promotion worker turns. Quiesce their queued work
+   and every admitted model call, review, registration and removal. Disabling a flag does
+   not cancel an existing request or review.
 2. Let those operations finish or terminate, then settle their uncertain server sends
    and retained writer leases through their bounds. Do not clean the tables while an
    admitted operation can still write a candidate, decision or registration.
 3. With only a supporting build running for maintenance, remove every version of
-   `knowledge_gap` and `query_history` candidates from `loom.learnings_queue`, and all
-   `loom.query_history_sources` registrations. Wait for deletion to finish and verify
-   both are absent on every storage replica a reader can use. Preserve ordinary
-   candidates and published definitions. Only then start an older reader.
+   `knowledge_gap`, `query_history` and `live_operation` candidates from
+   `loom.learnings_queue`, and all `loom.query_history_sources` registrations. Wait for
+   deletion to finish and verify both are absent on every storage replica a reader can
+   use. Preserve ordinary candidates and published definitions. Only then start an
+   older reader.
 
 Keep private producers disabled throughout the downgrade. Enable them again only after
 all serving processes support the registration migration. Governed memory and shared
 rows retain their existing upgrade rules.
+
+## Proposed live operations
+
+The `live_promotion` worker writes a `live_operation` candidate for a statement shape
+whose proven queries on a ready ClickHouse live source passed `live_promotion_min_runs`
+runs by `live_promotion_min_principals` people within `live_promotion_window_days`
+([proposed operations](../features/live-queries.md#proposed-operations)). No model call is
+made: `propose_operation` stores the operation built from the shape's newest record, the
+source's registration and id, and the run and people counts. The candidate ID derives from
+the organization, namespace, kind and `<source id>/<12 hex of the shape>`, so a shape is
+proposed once; its claim and its write go through the same lease and private-candidate
+write as the other private kinds, and a write another pass made first is not counted. The
+candidate holds the parameterised statement and the parameters' names and types, never a
+record's values, and its `supporters` list is empty. A shape whose operation no spec takes
+is recorded once under the same ID by `record_unproposable`: a candidate decided
+`rejected` with the reason, holding no value, which a review answers as a missing
+candidate. The count leaves out by name, in its statement, the shapes whose operation is
+in the active spec and those with a candidate of any status, and it leaves out a shape
+none of whose records may be copied into a spec, so neither a decided shape nor one that
+can never be approved takes a new one's place among the shapes one pass reads.
+
+Promoting one is not a definition write. `learnings.list` serves a pending candidate to
+an admin with the golden parameters its approval would add, the values of the shape's
+newest record that survives and that the admin's own request reads, and a
+`content_sha256` over the candidate with them; the request's read receipts name that
+record. Only a record of the live source as registered now, not classed `high`, that
+carries no label set and no removal gives them: the spec they are copied into carries no
+label column, so a record served to fewer readers than the namespace's never gives them
+(`label_scope.copy_widens`), and the same holds for the record the candidate's statement
+is built from. The review takes that hash as `approved_sha256` and computes it again from
+the same read, so the values written are the values the admin was shown; a record written
+since that changes them answers 409. Before the private claim and the writer fence, the
+review takes a claim of its own on the candidate, sized from the golden check's bound, and
+calls the live source's `set_spec` with the active spec plus the operation, then its
+`approve`, which runs the golden check. Each writes the audit row its op writes on the
+Live tab, with the admin as the actor. The record is read through the namespace's
+ordinary memory read. The approval is refused while an erasure of the record's writer is
+unfinished or has finished since that read: it asks before `set_spec` and again once the
+spec is stored. On a refusal the candidate's own pending spec, one this approval set
+included, is withdrawn rather than approved: its rows are retired with the operation's
+golden parameters emptied, and a `live.source.spec_withdrawn` audit row names its digest
+and the reason, with the admin as the actor. So the review approves a spec only with
+values stored before any erasure of their writer began; from then on they are spec
+content, which no user erasure reaches. A spec pending under another digest refuses
+rather than being replaced. The candidate's own pending spec is approved without a
+second `set_spec` while the newest record still gives its values; when a newer record
+changed them it is withdrawn the same way before the spec is set again, and when no
+record remains, before the refusal. Rejecting the candidate withdraws it too. The audit
+row's reason says which: `ERASURE_RUNNING` for an erasure's refusal, `REPLACED` when a
+newer record changed the values, `NO_RECORD` when no record remains and `REJECTED` for a
+reject. An operation already active needs no write. The review then marks the candidate promoted
+only while the active spec still holds the operation. Any refusal leaves the candidate
+pending. `destination` is refused.
+
+A spec the candidate left pending, after a failed golden check or a withdrawal that
+could not be written (which answers its own retryable refusal), keeps its values until
+the candidate is approved or rejected again, also after their writer's erasure finishes:
+once that writer's records are gone, an approval takes another record's values or finds
+none, and withdraws it. Approved or replaced on the Live tab before that, it is approved
+with the values, or retired with them, as any spec there.
+
+After approval the operation is spec content the approving admin read and approved, in
+`loom.live_specs`, its golden parameters included; the candidate follows the learnings
+queue's erasure coverage, and a user erasure finds nothing of the person in it. So the
+erasure fence of the candidate's write and review counts the erasures that reach its
+namespace but no user's erasure. A definition draft's fence counts every user's erasure.
+The worker proposes only once every live process runs the migration that indexes proven
+queries by writer, which also makes every live process hide the kind from all but the
+namespace's admins.
 
 ## Source entry points
 
@@ -227,6 +300,8 @@ rows retain their existing upgrade rules.
 - `server/knowledge/app/query_history_sources.py`: registration and credential checks.
 - `server/knowledge/store/query_history_remote.py`: read-only grouped query-log reads.
 - `server/knowledge/workers/query_history.py`: bounded source rotation.
+- `server/live/workers/promotion.py`: proposed live operations.
+- `server/live/app/proven.py`: a proposed operation's approval into its source's spec.
 
 ## Invariants
 

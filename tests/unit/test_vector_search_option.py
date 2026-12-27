@@ -301,30 +301,174 @@ async def test_default_clears_the_override_and_follows_the_class_default(
 ) -> None:
     """`default` stores the word `default`, names the class default in `applied`, and the
     scope reads the class default from then on, a later change of it included."""
-    world.indexed(vi.READY)
+    world.indexed(vi.READY, method=vi.HNSW)
 
     answer = await _set(vi.DEFAULT, vector_class="documents")
 
-    # The default is `hnsw`, the method configured: the row alone is written.
+    # The default is `hnsw`, the method configured: the row alone is written, and the
+    # graph, whose build row names `hnsw`, stays asked for.
     assert world.wrote() == [(NS, vi.METHOD, "default")]
     assert [(a.requested, a.served) for a in answer.applied] == [("default", "hnsw")]
     scope = _scope(answer)
     assert (scope.configured, scope.source) == ("hnsw", "default")
-    # No build reads a cleared override yet: the dry run prices the scan, and says so.
+    assert vi.index_state(world.row).asks_graph()
+    # The documents default's graph is built: the dry run prices it as a set of `hnsw`.
     dry = answer.dry_run
-    assert dry is not None and (dry.method, dry.memory_bytes, dry.build_seconds) == ("hnsw", 0, 0)
-    assert (dry.parts, dry.cold_load_seconds, dry.dead_row_rebuild_seconds) == (0, 0, None)
-    assert dry.warnings[0].code == "default_not_built" and "HNSW" in dry.warnings[0].text
+    assert dry is not None and dry.method == "hnsw" and dry.memory_bytes > 0
+    assert "default_not_built" not in [w.code for w in dry.warnings]
     monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
     later = await methods.method_for(ORG, NS, "documents", spec=DOCUMENT_INDEX)
     assert (later.configured, later.source) == ("exact", "default")
 
 
-async def test_default_over_another_method_queues_the_default(world: World) -> None:
-    world.row.update(method="exact", build="", build_detail="{}")
+async def test_default_over_a_ready_hnsw_override_waits_for_the_gate_of_its_graph(
+    world: World,
+) -> None:
+    """Clearing an `hnsw` override whose graph is ready queues no build but keeps that
+    graph asked for, which a server below the gate of the graphs of the class default
+    reads as none and turns off: the set waits for every server to run that gate, and
+    writes nothing until then. A dry run is not refused."""
+    world.indexed(vi.READY, method=vi.HNSW)
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+
+    with pytest.raises(OverloadedError) as waits:
+        await _set(vi.DEFAULT)
+
+    assert waits.value.extra["reason"] == "rollout_incomplete" and world.written == []
+    assert (await _set(vi.DEFAULT, dry_run=True)).changed is False
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION
+    assert (await _set(vi.DEFAULT)).changed is True
+    assert world.wrote() == [(NS, vi.METHOD, "default")]
+    assert vi.index_state(world.row).asks_graph()
+
+
+async def test_default_over_a_scan_queues_the_graph_of_the_documents_default(
+    world: World,
+) -> None:
+    """Clearing a scan's override queues the documents default's graph at once, below
+    the graph minimum too: a reset, then a `queued` row naming `hnsw`, which ask for it
+    with no `method` override, then the `method` row."""
+    world.row.update(method=vi.EXACT, build="", build_detail="{}")
+    world.chunks = 1_000
+
+    answer = await _set(vi.DEFAULT)
+
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, "default"),
+    ]
+    assert world.written[0][4] == {"reason": vi.RESET_SET}
+    # What serves until the graph is built: the scan the namespace read before.
+    assert world.written[1][4] == {"method": "hnsw", "serving": vi.EXACT}
+    assert vi.index_state(world.row).asks_graph()
+    assert answer.changed is True
+    scope = _scope(answer)
+    assert (scope.configured, scope.source, scope.phase) == ("hnsw", "default", "queued")
+    dry = answer.dry_run
+    assert dry is not None and dry.method == "hnsw" and dry.memory_bytes > 0
+    assert "below_min_size" in [w.code for w in dry.warnings]
+    # Asked for: `default` again writes nothing.
+    world.written.clear()
+    assert (await _set(vi.DEFAULT)).changed is False and world.written == []
+
+
+@pytest.mark.parametrize("stored", ["", vi.DEFAULT])
+@pytest.mark.parametrize("waiting", [False, True])
+async def test_default_over_the_documents_default_leaves_its_graph_to_the_discovery(
+    world: World, stored: str, waiting: bool
+) -> None:
+    """`default` on a namespace that follows the documents default with no graph asked
+    for, below the graph minimum or past it while its back-fill settles, queues no
+    build, whatever the budget and the gate of the graphs of the class default: it
+    writes the `method` row where it changes, the namespace stays on its scan for the
+    discovery to queue its graph past the minimum, and the dry run prices that scan."""
+    world.row.update(method=stored, build="", build_detail="{}")
+    world.chunks = 1_000
+    world.waiting = {NS} if waiting else set()
+    world.weight = budget.Weight(limit=GIB, deployment=GIB - MIB, org=0, own=0)
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+
+    answer = await _set(vi.DEFAULT)
+
+    assert world.wrote() == ([] if stored else [(NS, vi.METHOD, "default")])
+    assert not vi.index_state(world.row).asks_graph()
+    assert answer.changed is (stored == "")
+    scope = _scope(answer)
+    reason = "backfill_pending" if waiting else "below_min_size"
+    assert (scope.configured, scope.source, scope.reason) == ("hnsw", "default", reason)
+    dry = answer.dry_run
+    assert dry is not None and dry.method == "hnsw" and dry.memory_bytes == 0
+    codes = [w.code for w in dry.warnings]
+    assert codes[0] == "default_not_built" and "below_min_size" not in codes, codes
+
+
+async def test_default_that_queues_a_graph_is_refused_as_hnsw_and_waits_for_its_gate(
+    world: World,
+) -> None:
+    """A set of `default` that queues the documents default's graph is weighed against
+    the budget and refused as a set of `hnsw`, and waits for every server to run the
+    gate of the graphs of the class default, below which a server turns the graph off."""
+    world.row.update(method=vi.EXACT, build="", build_detail="{}")
+    world.weight = budget.Weight(limit=GIB, deployment=GIB - MIB, org=0, own=0)
+    refused = await _refused(world, ValidationError, "budget_exceeded", method=vi.DEFAULT)
+    assert VECTOR_BUDGET_SETTING in refused.message
+    world.weight = budget.Weight(100 * GIB, 0, 0, 0)
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    with pytest.raises(OverloadedError) as waits:
+        await _set(vi.DEFAULT)
+    assert waits.value.extra["reason"] == "rollout_incomplete" and world.written == []
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION
     await _set(vi.DEFAULT)
-    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "default")]
-    assert world.written[0][4]["method"] == "hnsw"
+    assert vi.index_state(world.row).asks_graph()
+
+
+@pytest.mark.parametrize("build", [vi.QUEUED, vi.BUILDING, vi.HELD, vi.READY])
+async def test_hnsw_over_the_documents_defaults_graph_writes_the_method_row_alone(
+    world: World, build: str
+) -> None:
+    """An explicit `hnsw` on a namespace whose documents default's graph is asked for,
+    queued, building, held or ready, writes no reset and no queued row: the build goes on
+    over the same reset, and a ready graph keeps serving. The budget is not weighed."""
+    world.indexed(build, method=vi.HNSW)
+    world.row.update(method="")
+    world.weight = budget.Weight(limit=GIB, deployment=GIB, org=0, own=0)
+
+    answer = await _set(vi.HNSW)
+
+    assert world.wrote() == [(NS, vi.METHOD, "hnsw")]
+    assert answer.changed is True
+    state = vi.index_state(world.row)
+    assert (state.build, state.reset, state.asks_graph()) == (build, 7, True)
+    now = await methods.method_for(ORG, NS, "documents", spec=DOCUMENT_INDEX)
+    serving = vi.HNSW if build == vi.READY else vi.CODES_FIRST
+    assert (now.configured, now.source, now.serving) == ("hnsw", "override", serving)
+
+
+@pytest.mark.parametrize("method", [vi.HNSW, vi.EXACT])
+async def test_a_set_over_the_documents_defaults_graph_waits_for_its_gate(
+    world: World, method: str
+) -> None:
+    """From a `method` row of `hnsw` over a ready graph of the documents default, or of a
+    scan whose move keeps it serving, searches and the build wait out only the beat below
+    the index's migration for that graph. A server below the gate of the graphs of the
+    class default reads the graph as none and copies no index row into it, so the set
+    waits for every server to run that gate, and writes nothing until then. A dry run is
+    not refused."""
+    world.indexed(vi.READY, method=vi.HNSW)
+    world.row.update(method="")
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    assert DOCUMENT_INDEX.migration <= world.fleet_runs
+
+    with pytest.raises(OverloadedError) as waits:
+        await _set(method)
+
+    assert waits.value.extra["reason"] == "rollout_incomplete" and world.written == []
+    assert (await _set(method, dry_run=True)).changed is False
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION
+    assert (await _set(method)).changed is True
+    assert world.wrote()[-1] == (NS, vi.METHOD, method)
 
 
 # --- A namespace the upgrade kept on its scan ---
@@ -359,7 +503,11 @@ async def test_a_kept_namespace_past_the_minimum_warns_until_the_default_is_set(
 
     answer = await _set(vi.DEFAULT)
 
-    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "default")]
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, "default"),
+    ]
     scope = _scope(answer)
     assert (scope.configured, scope.source, scope.warnings) == ("hnsw", "default", [])
 
@@ -1140,25 +1288,37 @@ async def test_the_status_has_no_flat_field(world: World) -> None:
 # --- The documents namespace-wide scope's reasons ---
 
 
-async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
+async def test_a_graph_that_follows_the_class_default_waits_for_the_graph_minimum(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The documents default is `hnsw`, which no build reads: the status of a namespace
-    that follows it says a set begins its graph, never that one is coming or ready, with
-    no phase, progress, build time, verification or recall from a build row an earlier
-    graph left."""
+    """The documents default is `hnsw`: a namespace that follows it with no graph asked
+    for says its graph is built on its own past the graph minimum, or once its sources'
+    first full listings end while the discovery's row lists it waiting, never that one is
+    coming or ready, with no progress, build time, verification or recall from a build
+    row an earlier graph left. Once a reset and a build row naming `hnsw` ask for it, the
+    graph reports as a set one does."""
     scope = _scope(await _status())
     assert (scope.configured, scope.serving, scope.source, scope.phase) == (
         "hnsw",
         "codes_first",
         "default",
-        "queued",
+        "below_minimum",
     )
-    assert scope.reason == rules.REASON_DEFAULT_NOT_BUILT and scope.progress is None
+    assert scope.reason == rules.REASON_BELOW_MIN and scope.progress is None
     assert scope.detail == (
-        "No build begins for a scope that follows the class default, HNSW; compressed scan "
-        "serves until HNSW is set for it."
+        "This namespace holds fewer chunks than a graph pays off from "
+        "(knowledge_vector_index_min_chunks); compressed scan serves, and the graph is "
+        "built on its own once the namespace passes that size."
     )
+    world.waiting.add(NS)
+    scope = _scope(await _status())
+    assert (scope.reason, scope.phase) == (rules.REASON_BACKFILL_PENDING, "queued")
+    assert scope.detail == (
+        "This namespace is past the graph minimum (knowledge_vector_index_min_chunks); "
+        "compressed scan serves until each of its sources has completed its first full "
+        "listing, and the graph is built on its own then."
+    )
+    world.waiting.clear()
     world.parts = {**world.parts, "n": 123_456}
     for build in (vi.BUILDING, vi.READY):
         world.indexed(
@@ -1167,16 +1327,29 @@ async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
         world.row.update(method=vi.DEFAULT, build_written_at=datetime(2031, 3, 4, 6, 0, 0))
         scope = _scope(await _status())
         assert (scope.reason, scope.serving, scope.phase, scope.progress) == (
-            rules.REASON_DEFAULT_NOT_BUILT,
+            rules.REASON_BELOW_MIN,
             "codes_first",
-            "queued",
+            "below_minimum",
             None,
         ), build
         assert (scope.recall, scope.built_at, scope.verified_at) == (None, None, None), build
+    # Asked for: the graph's own build row says what serves.
+    world.indexed(vi.READY, method=vi.HNSW, checked_recall=0.99)
+    world.row.update(method="")
+    scope = _scope(await _status())
+    assert (scope.configured, scope.source, scope.serving, scope.phase, scope.reason) == (
+        "hnsw",
+        "default",
+        "hnsw",
+        "ready",
+        "",
+    )
+    assert scope.recall == 0.99
     # With every index switched off, that is what the status says.
+    world.row.update(build_detail="{}")
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     scope = _scope(await _status())
-    assert (scope.reason, scope.phase) == (rules.REASON_DISABLED, "queued")
+    assert (scope.reason, scope.phase) == (rules.REASON_DISABLED, "below_minimum")
 
 
 @pytest.mark.parametrize("method", ["", vi.DEFAULT])

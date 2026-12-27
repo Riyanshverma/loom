@@ -2058,13 +2058,14 @@ class ErasureRunningError(LoomServerError):
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
     request began; so is an answer report's close while one that deletes its label is,
-    and a live source's add, rotate or remove while an erasure of its namespace is.
-    `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
-    sampled item's namespace or of the person who drew the items is unfinished or
-    finished after the request began, when the action would pin an item again or mark it
-    drifted: that row copies the item row the erasure may have taken. A content shard's
-    writer answers it while its namespace's directory row is `dropping`
-    (docs/architecture/content-directory.md)."""
+    a live source's add, rotate or remove while an erasure of its namespace is, and a
+    proposed live operation's approval while an erasure of the person who wrote the kept
+    run its golden parameters come from is. `knowledge.suites.decision_label` answers it
+    while an erasure of the namespace, of a sampled item's namespace or of the person who
+    drew the items is unfinished or finished after the request began, when the action
+    would pin an item again or mark it drifted: that row copies the item row the erasure
+    may have taken. A content shard's writer answers it while its namespace's directory
+    row is `dropping` (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2519,8 +2520,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.export_ontology` answers it the same way when such a read failed and the
     export would leave a code ref out: no document was written; resend the call.
     `namespace.apply_ontology` answers it with `reason: "files_unrecorded"` when its terms
-    were written but the file's record was not: resend the call, which writes nothing more
-    and records the file.
+    were written but the file's record was not: resend it with a `base` or without
+    `prune`, which records the file and writes nothing more; a prune with no `base` sent
+    again with the same `expect` is refused and records nothing, and planned again it steps
+    its seed relations again.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s
