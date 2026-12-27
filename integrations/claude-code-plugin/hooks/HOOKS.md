@@ -2225,7 +2225,12 @@ in.
   line is sent (**What a prompt gets, compact code pointers**, above). With
   no pick asked for, a bug report's bound is `LOOM_PROMPT_PACK_TIMEOUT_MS`,
   as any other prompt's.
-  Per prompt in an indexed checkout, one code.search for the request (a
+  The hook skips a standalone status question such as "Which pull requests
+  are open?" or "Did the tests pass?" before looking up the checkout.
+  A request to fix a failure in the same message still qualifies for code
+  lookup. Memory recall keeps its own rules.
+
+  For a search in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
   agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,
   only when the index is not abstaining and labels its own answer low-risk

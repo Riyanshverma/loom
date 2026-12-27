@@ -52,6 +52,24 @@ const CHAT_RE = /^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good mo
 const CONTINUATION_RE =
   /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
 
+// Match the whole request before searchQuery can discard a second instruction.
+// Code cannot report on the current conversation, pull request or test run.
+const STATUS_ONLY = [
+  /^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|left(?: to do)?)|what remains|is (?:it|this|everything) (?:done|complete|finished)(?: yet)?)$/,
+  /^(?:which|how many) (?:prs|pull requests) are (?:still )?(?:open|left|pending|merged|closed)$/,
+  /^show (?:me )?the (?:pr|pull request) (?:link|url)$/,
+  /^check (?:the )?ci status(?: of (?:this|the) (?:pr|pull request))?$/,
+  /^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$/,
+  /^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$/,
+  /^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull request))? (?:passed|have passed)$/,
+];
+
+function statusOnly(text) {
+  if (text.length > 128) return false;
+  const line = text.toLowerCase().replace(/^please /, "").replace("’", "'").replace(/[.?!]$/, "");
+  return STATUS_ONLY.some((pattern) => pattern.test(line));
+}
+
 /** A local code task can still need saved context; supplied-only tasks cannot. */
 export function shouldRecall(prompt, asksMemory) {
   if (!asksMemory) return shouldAsk(prompt);
@@ -177,7 +195,8 @@ export function codeLookup(prompt, token, { compact = false } = {}) {
     return null;
   }
   // searchQuery can strip a second sentence that names the next task.
-  if (CONTINUATION_RE.test(oneLine(prompt))) return null;
+  const whole = oneLine(prompt);
+  if (CONTINUATION_RE.test(whole) || statusOnly(whole)) return null;
   const text = searchQuery(prompt);
   const query = text.slice(0, 2000);
   if (compact) {
