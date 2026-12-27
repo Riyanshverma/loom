@@ -26,7 +26,7 @@ def _receipt(op: str, result: dict[str, Any], **arguments: Any) -> Receipt:
 
 def _match(text: str, receipts: list[Receipt], *, require_quotes: bool = False) -> evidence.Match:
     (citation,) = parse(text)
-    return evidence.match(citation, receipts, require_quotes=require_quotes)
+    return evidence.match(citation, evidence.Pool.of(receipts), require_quotes=require_quotes)
 
 
 def _search(*hits: dict[str, Any]) -> Receipt:
@@ -262,7 +262,9 @@ def test_cited_items_read_the_version_and_the_node_of_a_quoted_marker():
         holding.result["results"][0],
     ]
     (doc,) = [c for c in parse(text) if c.kind == "doc"]
-    assert evidence.match(doc, [other], require_quotes=False).failure == "quote_not_found"
+    assert evidence.match(doc, evidence.Pool.of([other]), require_quotes=False).failure == (
+        "quote_not_found"
+    )
 
 
 def test_a_check_lists_failures_and_counts_each_quote_by_result(monkeypatch):

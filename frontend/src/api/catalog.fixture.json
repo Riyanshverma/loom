@@ -1207,7 +1207,7 @@
     "cost_30d": null,
     "live": null,
     "composite": {
-      "digest": "c122e1712d68da12ce1c78673daadce90b62c673870bc3624e73b34f21b32792",
+      "digest": "0bf1e9883e2a3c57c8540a3676cc660fd9cfe900d04f5212d89bd0a4b756036d",
       "params": {
         "type": "object",
         "properties": {

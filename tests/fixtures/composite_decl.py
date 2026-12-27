@@ -41,7 +41,7 @@ BLOCKER_FIXES: dict[str, Any] = {
             "id": "branches",
             "kind": "query",
             "request": {
-                "datasets": [{"kind": "facets", "kinds": ["change"], "fields": ["target_branch"]}],
+                "datasets": [{"kind": "facets", "fields": ["target_branch"]}],
                 "group_by": [{"column": {"column": "target_branch"}}],
                 "aggregates": [{"fn": "count", "name": "changes"}],
             },

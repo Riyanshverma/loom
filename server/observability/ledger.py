@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Container, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -294,30 +294,55 @@ def _live_query_measures(result: Any) -> dict[str, str]:
 def _composite_measures(calls: list[Any]) -> dict[str, str]:
     """The parts of an answer's composite calls, in call order: `out_composite_parts`,
     `<status>:<milliseconds>` of each of the first `_COMPOSITE_PARTS_MAX`, joined by `,`;
-    `out_composite_part_states`, `<status>=<count>` over every part, sorted. A status
-    outside `CALL_STATUSES` reads `other`. A part's id and its composite's name stay off
-    the row, as a call's address does. Nothing when no call has parts."""
-    parts = [
+    `out_composite_part_states` (`_part_states`). A status outside `CALL_STATUSES` reads
+    `other`. A part's id and its composite's name stay off the row, as a call's address
+    does. Nothing when no call has parts."""
+    parts = _composite_parts(calls)
+    if not parts:
+        return {}
+    shown = [
+        f"{_part_status(part)}:{ms if is_count(ms := _read(part, 'elapsed_ms')) else 0}"
+        for part in parts[:_COMPOSITE_PARTS_MAX]
+    ]
+    return {
+        "out_composite_parts": ",".join(shown),
+        "out_composite_part_states": _part_states(parts),
+    }
+
+
+def composite_part_states(results: Iterable[Any]) -> str:
+    """`out_composite_part_states` over the composite calls of the `live.query` answers
+    `results` (`_part_states`); '' when they ran none: a `live.query` row's, and an
+    answer's over its requests."""
+    return _part_states(
+        part
+        for result in results
+        if isinstance(calls := _read(result, "calls"), list)
+        for part in _composite_parts(calls)
+    )
+
+
+def _composite_parts(calls: list[Any]) -> list[Any]:
+    """Every part of the composite calls among `calls`, in call order."""
+    return [
         part
         for call in calls
         if isinstance(listed := _read(call, "parts"), list)
         for part in listed
     ]
-    if not parts:
-        return {}
-    shown: list[str] = []
-    states: Counter[str] = Counter()
-    for part in parts:
-        status = _read(part, "status")
-        status = status if isinstance(status, str) and status in CALL_STATUSES else "other"
-        states[status] += 1
-        if len(shown) < _COMPOSITE_PARTS_MAX:
-            ms = _read(part, "elapsed_ms")
-            shown.append(f"{status}:{ms if is_count(ms) else 0}")
-    return {
-        "out_composite_parts": ",".join(shown),
-        "out_composite_part_states": ",".join(f"{s}={n}" for s, n in sorted(states.items())),
-    }
+
+
+def _part_status(part: Any) -> str:
+    """A part's status, `other` for one outside `CALL_STATUSES`."""
+    status = _read(part, "status")
+    return status if isinstance(status, str) and status in CALL_STATUSES else "other"
+
+
+def _part_states(parts: Iterable[Any]) -> str:
+    """`<status>=<count>` over `parts` (`_part_status`), sorted by status and joined by
+    `,`."""
+    states = Counter(map(_part_status, parts))
+    return ",".join(f"{s}={n}" for s, n in sorted(states.items()))
 
 
 def _rows_format(rows: Any) -> str:
