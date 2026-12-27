@@ -4,7 +4,9 @@ parameters, so a statement the guard refuses can offer the ones that ran over th
 tables.
 
 A record binds what ran, never what was asked: a request's text is kept only when its
-digest equals the digest the live plane answered for the call. Pure.
+digest equals the digest the live plane answered for the call. A statement shape run often
+enough by enough people is proposed as a named operation of its live source
+(`proposed_operation`). Pure.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.live.domain import digests
+from server.live.domain.spec import LiveOperationIn
 from server.live.domain.sqltext import PARAMS_MAX
 
 # The migration that adds the actor index the user erasure's proven-query step reads:
@@ -41,6 +44,18 @@ _ANSWERED: Final = ("ok", "partial")
 _READ_ROWS: Final = (*_ANSWERED, "cut_off")
 # The hex digits of a run's tag, and of a shape's in a record's key.
 _TAG_HEX: Final = 12
+# A proposed operation's id is this and the 12 hex of its shape, and it carries the tag.
+OPERATION_PREFIX: Final = "proven_"
+OPERATION_TAG: Final = "origin:proven-query"
+# The operation parameter type of each record parameter's ClickHouse type.
+_PARAM_TYPES: Final[Mapping[str, str]] = {
+    "String": "string",
+    "Int64": "int",
+    "UInt64": "int",
+    "Float64": "float",
+}
+# not a setting: an operation title's characters (`LiveOperationIn.title`)
+_TITLE_MAX: Final = 120
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +150,11 @@ def record_key(source_name: str, shape: str, run_id: str) -> str:
     return f"{key_prefix(source_name)}{shape[:_TAG_HEX]}:{run_tag(run_id)}"
 
 
+def key_shape(memory_key: str) -> str:
+    """The 12 hex of the statement shape a record's key names (`record_key`)."""
+    return memory_key.split(":")[2]
+
+
 def table_tags(tables: Iterable[str]) -> list[str]:
     """`live-table:<db.table>` of each table, lower-cased and sorted, at most
     `TABLE_TAGS_MAX`."""
@@ -187,3 +207,54 @@ def proven_tables(tables: Iterable[str], objects: Sequence[str]) -> list[str]:
     them) that are the live source's `objects`, sorted."""
     allowed = {o.lower() for o in objects}
     return sorted({t for t in tables if t in allowed})
+
+
+def operation_id(shape12: str) -> str:
+    """The id of the operation a statement shape is proposed as, by the shape's 12 hex."""
+    return f"{OPERATION_PREFIX}{shape12}"
+
+
+def operation_shape(op_id: str) -> str:
+    """The 12 hex of the statement shape the operation `op_id` was proposed as
+    (`operation_id`); "" for an operation of another origin."""
+    return op_id[len(OPERATION_PREFIX) :] if op_id.startswith(OPERATION_PREFIX) else ""
+
+
+def _times(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _ran(runs: int, principals: int) -> str:
+    return f"run {_times(runs, 'time', 'times')} by {_times(principals, 'person', 'people')}"
+
+
+def draft_rationale(runs: int, principals: int, window_days: int) -> str:
+    """What a proposed operation's draft says of the runs it rests on."""
+    return f"{_ran(runs, principals).capitalize()} in {_times(window_days, 'day', 'days')}."
+
+
+def proposed_operation(
+    value: ProvenValue, shape12: str, *, runs: int, principals: int
+) -> dict[str, Any]:
+    """The named operation a statement shape is proposed as, from one of its records
+    `value`, in `LiveOperationIn`'s shape without golden parameters: the record's
+    statement, each of its parameters required, and its columns. It holds none of the
+    record's literals: an approval takes the golden parameters from the shape's newest
+    record. Raises pydantic's ValidationError when no spec takes the operation."""
+    title = f"Proven query over {', '.join(value.tables)}"
+    if len(title) > _TITLE_MAX:
+        title = f"{title[: _TITLE_MAX - 1]}…"
+    operation: dict[str, Any] = {
+        "id": operation_id(shape12),
+        "kind": "query",
+        "title": title,
+        "description": f"A statement shape kept from cited answers, {_ran(runs, principals)}.",
+        "tags": [OPERATION_TAG],
+        "sql": value.statement,
+        "params": [
+            {"name": p.name, "type": _PARAM_TYPES[p.type], "required": True} for p in value.params
+        ],
+        "columns": [{"name": name, "type": type_} for name, type_ in value.columns],
+    }
+    LiveOperationIn.model_validate({**operation, "golden_params": {}})
+    return operation

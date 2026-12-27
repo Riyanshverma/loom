@@ -133,6 +133,8 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "definition_dispute": ("definitions disputes --term REF --namespace {ns}", ""),
     # Among the curator's drafts, not the newest candidates of every producer.
     "curator_draft": ("learnings show REF --source-kind curator_draft --namespace {ns}", ""),
+    # Among the proposed operations, with the golden parameters an approval would add.
+    "live_operation": ("learnings show REF --source-kind live_operation --namespace {ns}", ""),
     "review": (
         "stewardship show --kind KIND REF --namespace {ns}",
         "; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`,"

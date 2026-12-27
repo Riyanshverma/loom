@@ -8,7 +8,6 @@ from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import Any, Literal
 
-from server.auth import machines
 from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
@@ -68,6 +67,7 @@ async def handle_learnings_list(
         exclude_source_kinds=exclude,
     )
     support = await _assistant_turn_support(input.org, input.namespace, rows)
+    operations = await _served_operations(input.org, input.namespace, rows)
     entries = []
     for r in rows:
         r = {**r, **support.get(str(r["candidate_id"]), {})}
@@ -75,8 +75,12 @@ async def handle_learnings_list(
         # comes from the decode its hash is taken over.
         draft = r.get("source_kind") == CURATOR_DRAFT_KIND
         decision, fact_id = curator_draft_review.decided(r)
+        sha = ""
         if draft:
             proposed_value = curator_draft_review.value(r)
+            sha = curator_draft_review.content_sha256(r)
+        elif (operation := operations.get(str(r["candidate_id"]))) is not None:
+            proposed_value, sha = operation
         else:
             try:
                 proposed_value = json.loads(r["proposed_value"]) if r["proposed_value"] else None
@@ -96,7 +100,7 @@ async def handle_learnings_list(
                 rationale=r["rationale"],
                 source_kind=r.get("source_kind", "memory_supporters"),
                 source_resource_id=str(r.get("source_resource_id") or ""),
-                content_sha256=curator_draft_review.content_sha256(r) if draft else "",
+                content_sha256=sha,
                 evidence=curator_draft_review.pointer(r) if draft else None,
                 agent=str(r.get("agent") or ""),
                 status=r["status"],
@@ -109,6 +113,18 @@ async def handle_learnings_list(
             )
         )
     return LearningsListOutput(rows=entries)
+
+
+async def _served_operations(
+    org: str, namespace: str, rows: list[dict[str, Any]]
+) -> dict[str, tuple[dict[str, Any], str]]:
+    """The value and hash served for each pending `live_operation` draft of `rows` whose
+    golden parameters can be read (`proven.served_drafts`), by candidate id."""
+    if not any(r.get("source_kind") == LIVE_OPERATION_DRAFT_KIND for r in rows):
+        return {}
+    from server.live.app.proven import served_drafts
+
+    return await served_drafts(org, namespace, rows)
 
 
 async def _assistant_turn_support(
@@ -289,6 +305,14 @@ async def handle_learnings_review(
     the draft's citation, and the draft is closed as `rejected` with the fact's id
     in its reason. The draft's text is never served. The answer's `decision` says
     which of the three was made.
+
+    A `live_operation` draft, a named operation proposed from a live source's proven
+    queries, is read and decided by the namespace's administrators only. Promoting one
+    needs `approved_sha256`, the `content_sha256` `learnings.list` served with the golden
+    parameters it showed, and adds its operation with those parameters to the live
+    source's approved spec, then approves the new spec, its golden check included, before
+    the draft is marked promoted; it takes no `destination`. A refused approval leaves the
+    draft pending. Rejecting one first withdraws the spec an approval of it left pending.
     """
     from fastapi import HTTPException
 
@@ -318,6 +342,12 @@ async def handle_learnings_review(
         # Past the caller's reach on the candidate and before its claim: the candidate
         # stays pending, whatever the destination.
         await refuse_non_person(input.org, input.namespace)
+    if (
+        row is not None
+        and row.get("source_kind") == LIVE_OPERATION_DRAFT_KIND
+        and input.decision in ("promote", "reject")
+    ):
+        await _settle_operation(input)
     if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         from server.core import leases
         from server.core.errors import OverloadedError
@@ -342,6 +372,36 @@ async def handle_learnings_review(
                     return await _review(input, row, uncertain=uncertain)
             return await _review(input, row)
     return await _review(input, row)
+
+
+async def _settle_operation(input: LearningsReviewInput) -> None:
+    """Settle a proposed live operation's place in its live source's spec before the
+    review's private claim and writer fence, under a claim of its own sized from the
+    golden check's bound: a promote approves the operation into the spec, its golden check
+    included, which outlasts both; a reject withdraws the spec an approval of the draft
+    left pending (`proven.withdraw_draft`). A draft removed or blanked meanwhile is left to
+    the review, which answers for it; a promote skips one already promoted."""
+    from server.core import leases
+    from server.core.errors import OverloadedError
+    from server.live.app.proven import approve_draft, draft_claim_ttl_s, withdraw_draft
+
+    promote = input.decision == "promote"
+    if promote and input.destination is not None:
+        raise ValidationError("a proposed live operation is approved into its live source's spec")
+    note_budget_shape("live_operation" if promote else "live_operation_reject")
+    claim = f"live.draft/{input.org}/{input.namespace}/{input.candidate_id}"
+    async with leases.holding(claim, ttl_s=draft_claim_ttl_s()) as held:
+        if not held:
+            raise OverloadedError("another reviewer is deciding this draft", retry_after_s=1)
+        row = await learnings_repo.find_candidate(input.org, input.namespace, input.candidate_id)
+        if row is None or not row.get("proposed_value"):
+            return
+        if not promote:
+            await withdraw_draft(input.org, input.namespace, row)
+        elif row.get("status") != "promoted":
+            await approve_draft(
+                input.org, input.namespace, row, approved_sha256=input.approved_sha256
+            )
 
 
 async def _review(
@@ -631,10 +691,13 @@ async def _promote(
 ) -> tuple[bool, str | None]:
     """Write a promoted candidate to memory, knowledge, or both. Returns whether memory
     was written and the knowledge document's `source_uri` (None when none was written).
-    A proposed live operation is approved by a later build, which also wrote it: this one
-    refuses its promote as a rolling upgrade's (503 `rollout_incomplete`)."""
+    A proposed live operation writes neither: `_settle_operation` added it to its live
+    source's spec, which this confirms."""
     if row.get("source_kind") == LIVE_OPERATION_DRAFT_KIND:
-        raise machines.rollout_refusal()
+        from server.live.app.proven import require_promoted
+
+        await require_promoted(input.org, input.namespace, row)
+        return False, None
     private_definition = row.get("source_kind") in DEFINITION_DRAFT_KINDS
     curator_draft = row.get("source_kind") == CURATOR_DRAFT_KIND
     # A bot rule is promoted with the confidence the reviewer saw: the mean over

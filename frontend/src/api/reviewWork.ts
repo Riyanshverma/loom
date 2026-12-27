@@ -28,6 +28,7 @@ export const REVIEW_KINDS = [
   "duplicate",
   "learning",
   "curator_draft",
+  "live_operation",
   "skill_draft",
   "document_draft",
   "suite_draft",
@@ -107,13 +108,13 @@ export async function readReviewWork(
     for (const k of answer.kinds ?? [])
       counts[k.kind] = {
         n: k.open_conflicts ?? k.groups_total ?? k.total,
-        capped: k.capped === true,
+        capped: !!k.capped,
         settleRole: k.settle_role ?? "",
       };
     for (const k of answer.not_listed ?? []) (k.cause === "role" ? hidden : unknown).push(k.kind);
   }
-  for (const answer of answers) unknown.push(...(answer.unknown_kinds ?? []));
-  return { counts, hidden, unknown };
+  // Then the kinds a server does not know, after every kind whose read failed.
+  return { counts, hidden, unknown: [...unknown, ...answers.flatMap((a) => a.unknown_kinds ?? [])] };
 }
 
 /** Whether `role` settles a kind whose settling role is `settleRole`. */

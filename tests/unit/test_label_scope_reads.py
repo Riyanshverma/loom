@@ -806,6 +806,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:turns_to_embed",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
+            # the promotion pass's count of a live source's statement shapes
+            "server.live.store.proven:shapes_past",
             "server.memory.app.session_outcomes:distil_contrasts",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.entities:find_unentitied_keys",

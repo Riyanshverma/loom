@@ -5160,6 +5160,22 @@ settings:
   # column with more is left out of the index. Zero turns the value index off. [live]
   # live_value_index_max_values: 1000
 
+  # Run the live_promotion worker, which proposes the statement shapes past the
+  # live_promotion_* thresholds as named operations. Off, no shape is proposed; the
+  # drafts already proposed can still be reviewed. [restart]
+  # live_promotion_enabled: true
+
+  # Proven-query runs of one statement shape on a live source, within
+  # live_promotion_window_days, before Loom proposes the shape as a named operation for
+  # a namespace admin to approve. [live]
+  # live_promotion_min_runs: 10
+
+  # Distinct people among those runs before the shape is proposed. [live]
+  # live_promotion_min_principals: 3
+
+  # Days of proven queries the live_promotion worker counts. [live]
+  # live_promotion_window_days: 14
+
   # The operator's settings profile a live ClickHouse registration's user must have
   # enabled, else its checklist refuses it. Empty = none. [restart]
   # ch_profile_live: ""

@@ -1,6 +1,8 @@
-"""`loom definitions`: list the names whose definitions in a namespace differ, and record
-by hash that two both apply or that they disagree, or withdraw that record.
+"""`loom definitions`: list the namespace's pending definition drafts, list the names whose
+definitions in a namespace differ, and record by hash that two both apply or that they
+disagree, or withdraw that record.
 
+  loom definitions list --namespace team
   loom definitions disputes --namespace team
   loom definitions disputes --namespace team --term "refund window"
   loom definitions allow "refund window" --namespace team --reason "Each region has its own."
@@ -52,17 +54,28 @@ the admin role on the namespace, and a person's token where the namespace requir
 independent review. `withdraw` needs the admin role on the namespace. The three writes
 are audited.
 
-There is no `list`. `loom call memory.definitions.list --namespace NS` prints the
-namespace's shared definitions as they are now (an admin's call), and
+`list` prints the namespace's pending drafts, one a line: its candidate id, what proposed
+it and its term or title. A draft from a knowledge gap or from query history proposes a
+definition; one proposed from proven queries proposes a named operation of a live source:
+a second line names the live source, how many times the statement shape ran and how many
+people ran it, and a third the golden parameters its approval adds, from the newest kept
+run. It reads the newest 500 drafts of each kind, and says on standard error when a kind
+holds more. Only a namespace admin reads drafts: for anyone else it prints "no
+definition drafts". `loom learnings show ID --namespace NS` reads a draft whole, and
+`loom learnings accept` or `reject` decides it.
+
+`loom call memory.definitions.list --namespace NS` prints the namespace's shared
+definitions as they are now (an admin's call), and
 `loom history list --definitions --namespace NS --known-as-of <time>` as they were known
 at that time. `loom worklist --kind definition_dispute --namespace NS` lists the names
 that wait for a decision, and `loom reports show <report_id> --namespace NS` opens a
 report a definition lists.
 
-`--json` prints the operation's answer: the dispute read's for `disputes` and for a run
-without `--apply`, and the write's with `--apply`.
+`--json` prints the operation's answer: the drafts `list` prints, as `learnings.list`
+answers them; the dispute read's for `disputes` and for a run without `--apply`; and the
+write's with `--apply`.
 
-Exit 0 when the disputes were printed, also when none differ, when a run without
+Exit 0 when the drafts or the disputes were printed, also when none differ, when a run without
 `--apply` printed what it would send, and when the write was recorded. Exit 1 when the
 server refused the call or the call failed, when no dispute holds the name, when no
 record is there to withdraw, when the server recorded or removed nothing, and when a
@@ -87,9 +100,19 @@ from loom.cli_output import notes
 from loom.cli_proposals import _age
 from loom.errors import PreconditionFailed
 
+LIST_OP = "learnings.list"
 DISPUTES_OP = "memory.definitions.disputes"
 RESOLVE_OP = "conflicts.resolve"
 REMOVE_OP = "conflicts.allowlist_remove"
+
+# The candidates `list` prints, by `source_kind`, with what proposed each.
+_DRAFTS = {
+    "knowledge_gap": "drafted from a knowledge gap",
+    "query_history": "drafted from query history",
+    "live_operation": "proposed from proven queries",
+}
+# The most candidates of one kind `list` reads: one `learnings.list` answer.
+_LIST_LIMIT = 500
 
 # The keys of `applies_to` that tell two definitions apart, with the word each prints as.
 _SCOPE = (
@@ -151,6 +174,14 @@ def _action(actions: Any, name: str, help: str) -> argparse.ArgumentParser:
     return p
 
 
+def _list_parser(actions: Any) -> None:
+    _action(
+        actions,
+        "list",
+        "the pending definition drafts, with the live source of each proposed operation",
+    )
+
+
 def _disputes_parser(actions: Any) -> None:
     p = _action(actions, "disputes", "the names whose definitions differ, with each definition")
     p.add_argument(
@@ -199,7 +230,8 @@ def _decision_parser(actions: Any, name: str, help: str) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "definitions",
-        help="list the names whose definitions differ, and allow, confirm or withdraw a decision",
+        help="list the definition drafts and the names whose definitions differ, and allow, "
+        "confirm or withdraw a decision",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -207,6 +239,7 @@ def add_parser(sub: Any) -> None:
     # the commands the output prints. Every action's namespace holds it.
     p.set_defaults(command=p.prog)
     actions = p.add_subparsers(dest="action", required=True)
+    _list_parser(actions)
     _disputes_parser(actions)
     _decision_parser(
         actions, "allow", "record that two definitions both apply; a dry run without --apply"
@@ -373,6 +406,48 @@ def _closing(
     return lines
 
 
+def drafts(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The definition drafts of a `learnings.list` answer."""
+    return [row for row in _rows(answer.get("rows")) if row.get("source_kind") in _DRAFTS]
+
+
+def _golden(row: Mapping[str, Any], value: Mapping[str, Any]) -> str:
+    """The golden parameters a proposed operation's approval adds, as the server served
+    them with their hash, each as JSON; what stands in when none was served."""
+    golden = value.get("golden_params")
+    if not row.get("content_sha256") or not isinstance(golden, Mapping):
+        return (
+            "golden parameters: none can be read (the live source is gone, or no kept run "
+            "you can read remains)"
+        )
+    pairs = "  ".join(f"{name}={json.dumps(v, ensure_ascii=False)}" for name, v in golden.items())
+    return f"golden parameters: {pairs or 'none'}"
+
+
+def _draft_lines(row: Mapping[str, Any]) -> list[str]:
+    """One draft: its id, what proposed it and its term or title, then, for a proposed
+    operation, its live source and the runs it rests on, and the golden parameters its
+    approval adds."""
+    kind, value = str(row["source_kind"]), row.get("proposed_value")
+    value = value if isinstance(value, Mapping) else {}
+    operation = value.get("operation") if kind == "live_operation" else None
+    named = operation.get("title") if isinstance(operation, Mapping) else value.get("term")
+    head = "  ".join(_line(part) for part in (row.get("candidate_id"), _DRAFTS[kind], named or ""))
+    if kind != "live_operation":
+        return [head.rstrip()]
+    counts = (
+        f"live source: {value.get('registration', '')}",
+        f"runs: {value.get('runs', '')}",
+        f"people: {value.get('principals', '')}",
+    )
+    return [head.rstrip(), "  " + _line("   ".join(counts)), "  " + _line(_golden(row, value))]
+
+
+def render_drafts(rows: Sequence[Mapping[str, Any]]) -> str:
+    """The definition drafts `rows` as lines; one line saying there are none."""
+    return "\n".join(line for row in rows for line in _draft_lines(row)) or "no definition drafts"
+
+
 def render_disputes(answer: Mapping[str, Any], term: str | None, session: Sequence[str]) -> str:
     """The dispute read as lines: each dispute, with its definitions' texts when the
     answer is the one of `term`, then the closing lines. `session` is the `--org`,
@@ -407,6 +482,31 @@ def _command(
     given, and the arguments in `after`."""
     named = [*args.command.split(), action, *words]
     return cli_output.printed_command(named, cli_output.session_words(args), after)
+
+
+def _list(args: argparse.Namespace, base_url: str | None) -> int:
+    async def read() -> list[dict[str, Any]]:
+        # One read per kind: the newest of every producer would leave drafts out of a page
+        # full of other candidates.
+        async with _session(args, base_url) as agent:
+            return [
+                await agent.call(
+                    LIST_OP, {"status": "pending", "limit": _LIST_LIMIT, "source_kind": kind}
+                )
+                for kind in _DRAFTS
+            ]
+
+    answers = asyncio.run(read())
+    rows = [row for answer in answers for row in drafts(answer)]
+    if args.json:
+        print(_dump({"rows": rows}))
+        return 0
+    print(render_drafts(rows))
+    for kind, answer in zip(_DRAFTS, answers, strict=True):
+        _print_notes(answer)
+        if len(_rows(answer.get("rows"))) >= _LIST_LIMIT:
+            print(f"{kind}: only the newest {_LIST_LIMIT} drafts were read", file=sys.stderr)
+    return 0
 
 
 def _disputes(args: argparse.Namespace, base_url: str | None) -> int:
@@ -700,6 +800,7 @@ def _withdraw(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 _RUNNERS: Mapping[str, Callable[[argparse.Namespace, str | None], int]] = {
+    "list": _list,
     "disputes": _disputes,
     "allow": _decide,
     "confirm": _decide,

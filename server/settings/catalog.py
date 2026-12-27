@@ -4645,6 +4645,18 @@ class LiveSettings(BaseModel):
     # Distinct values of one admin-selected column that join its table's schema card. A
     # column with more is left out of the index. Zero turns the value index off.
     live_value_index_max_values: Annotated[int, LIVE] = Field(default=1000, ge=0, le=100_000)
+    # Run the live_promotion worker, which proposes the statement shapes past the
+    # live_promotion_* thresholds as named operations. Off, no shape is proposed; the drafts
+    # already proposed can still be reviewed.
+    live_promotion_enabled: bool = True
+    # Proven-query runs of one statement shape on a live source, within
+    # live_promotion_window_days, before Loom proposes the shape as a named operation for
+    # a namespace admin to approve.
+    live_promotion_min_runs: Annotated[int, LIVE] = Field(default=10, ge=1, le=1_000_000)
+    # Distinct people among those runs before the shape is proposed.
+    live_promotion_min_principals: Annotated[int, LIVE] = Field(default=3, ge=1, le=100_000)
+    # Days of proven queries the live_promotion worker counts.
+    live_promotion_window_days: Annotated[int, LIVE] = Field(default=14, ge=1, le=365)
     # The operator's settings profile a live ClickHouse registration's user must have
     # enabled, else its checklist refuses it. Empty = none.
     ch_profile_live: OperatorProfile = ""
@@ -11537,6 +11549,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "publish": the draft text embedded and written through knowledge.upsert's path, with
     # its anchors and marks; skill.decide's figure. Not measured.
     "knowledge.draft_decide": {"publish": 600},
+    # "live_operation": a page holding pending proposed live operations, whose golden
+    # parameters are read four live sources at a time (`proven.SERVED_SOURCES_AT_ONCE`):
+    # for each, up to four reads (its registration, the label scope, the newest keys of
+    # the drafts' statement shapes and those records), about memory.get's 25 ms each.
+    # Priced as two such rounds on the list's 80 ms, so it assumes the page's drafts name
+    # at most eight live sources; each four more add a round. Not measured.
+    "learnings.list": {"live_operation": 300},
     # "org_wide": an org admin's rollup under the Postgres authority: one aggregate over
     # the org's candidates of the kinds it counts, an index-only scan (of
     # `learning_candidates_org_kind` for one kind, `learning_candidates_by_kind` for
@@ -11546,8 +11565,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 365 ms after 10,000 counter updates and decisions with autovacuum off.
     "learnings.quality": {"org_wide": 400},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
-    # text: that op's 250 ms on the review's 150 ms. Not measured.
-    "learnings.review": {"rewrite": 400},
+    # text: that op's 250 ms on the review's 150 ms. "live_operation": a proposed live
+    # operation's promote, which holds `live.source.set_spec` and `live.source.approve`, its
+    # golden check included: those ops' 1,000 ms and 65,000 ms on the review's 150 ms.
+    # "live_operation_reject": its reject, which reads its live source's registration and
+    # two specs and may withdraw the pending spec under the registration lease: about ten
+    # statements of memory.get's 25 ms on the review's 150 ms. Not measured.
+    "learnings.review": {"live_operation": 66150, "live_operation_reject": 400, "rewrite": 400},
     # "code_links": a served row names an indexed repository, so the code links of the rows
     # were read last, within 250 ms (`code_state.WITHIN_S`). Priced as that wait on top of
     # the op's largest shape it can follow: "audited" here, the base budget for memory.list,

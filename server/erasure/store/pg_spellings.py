@@ -14,15 +14,13 @@ one of the spellings, so it matches no other person.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Container, Iterable, Mapping, Sequence
 from typing import Any
 
 from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS, WRITER
-from server.erasure.store.predicates import PRINCIPAL_KINDS
+from server.memory.domain.trust import principal_subject
 
-_KINDS = re.compile(PRINCIPAL_KINDS)
 _HEADS, _OWED = "loom.knowledge_heads", "loom.knowledge_deliveries"
 _DOCUMENT = ("user_id", *(f"row->>'{k}'" for k in PERSON_COLUMNS))
 # A memory head's writer.
@@ -44,11 +42,6 @@ MEMORY_PEOPLE: Mapping[str, Sequence[str]] = {
 PEOPLE: Mapping[str, Sequence[str]] = {**DOCUMENT_PEOPLE, **MEMORY_PEOPLE}
 
 
-def subject(principal: str) -> str:
-    """The principal `principal` (`kind:subject`) without its kind."""
-    return _KINDS.sub("", principal, count=1)
-
-
 def lowers_to(value: str, wanted: Container[str]) -> bool:
     """Whether `value` lowers to one of `wanted` as lowerUTF8 lowers it."""
     return value.lower() in wanted
@@ -61,7 +54,7 @@ def widened(spellings: Iterable[str], values: Iterable[str]) -> list[str]:
     wanted = set(spellings)
     out = set(wanted)
     for value in values:
-        for name in (value, subject(value)):
+        for name in (value, principal_subject(value)):
             if lowers_to(name, wanted):
                 out.add(ascii_lower(name))
     return sorted(out)

@@ -16,6 +16,8 @@ import {
   type DefinitionEntry,
   type DefinitionList,
 } from "../../api/definitions";
+import { LONG_CALL_MS } from "../../api";
+import { listLearnings, reviewLearning, type LearningEntry } from "../../api/conversations";
 import { removeAllowlist } from "../../api/review";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
@@ -33,6 +35,7 @@ import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { DefinitionsPanel } from "./Definitions";
+import { APPROVE_CHECKING, GOLDEN_LINE, MAY_STILL_RUN, NO_GOLDEN } from "./ProposedOperations";
 
 // The five calls are stand-ins; the limit and the error class are the module's own.
 vi.mock("../../api/definitions", async (original) => ({
@@ -46,6 +49,11 @@ vi.mock("../../api/definitions", async (original) => ({
 vi.mock("../../api/review", async (original) => ({
   ...(await original<typeof import("../../api/review")>()),
   removeAllowlist: vi.fn(),
+}));
+vi.mock("../../api/conversations", async (original) => ({
+  ...(await original<typeof import("../../api/conversations")>()),
+  listLearnings: vi.fn(),
+  reviewLearning: vi.fn(),
 }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 // A table of 120 rows drawn three times outlasts the default on a busy runner.
@@ -136,6 +144,7 @@ beforeEach(() => {
     myNamespaces: null,
   });
   vi.mocked(listDefinitionDisputes).mockResolvedValue(differing());
+  vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
 });
 afterEach(() => {
   cleanup();
@@ -2160,6 +2169,223 @@ describe("DefinitionsPanel at a record time", () => {
     const withheld = entry("definition/margin", null, { verdict: null });
     const { container } = await show(then([ARR, CHURN, withheld]));
     await within(section()).findByText(TODAYS_NAMES);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel: operations proposed from proven queries", () => {
+  const DRAFT_ID = "6f1c2a9e-0b7d-5e7a-9c51-3d2f8e4b1a60";
+  const OP = "proven_0a1b2c3d4e5f";
+  const SHA = "5e".repeat(32);
+  const draft = (over: Partial<LearningEntry> = {}): LearningEntry => ({
+    candidate_id: DRAFT_ID,
+    memory_key: "live_operation/src-1/0a1b2c3d4e5f",
+    memory_type: "live_operation",
+    proposed_value: {
+      registration: "team/orders",
+      source_id: "src-1",
+      operation: {
+        id: OP,
+        kind: "query",
+        title: "Proven query over shop.orders",
+        description: "A statement shape kept from cited answers, run 12 times by 4 people.",
+        tags: ["origin:proven-query"],
+        sql: "SELECT count() FROM shop.orders WHERE region = {p0:String}",
+        params: [{ name: "p0", type: "string", required: true }],
+        columns: [{ name: "count()", type: "UInt64" }],
+      },
+      runs: 12,
+      principals: 4,
+      window_days: 14,
+      golden_params: { p0: "emea" },
+    },
+    content_sha256: SHA,
+    supporter_count: 4,
+    confidence_avg: 0,
+    supporters: [],
+    rationale: "Run 12 times by 4 people in 14 days.",
+    source_kind: "live_operation",
+    source_resource_id: "src-1/0a1b2c3d4e5f",
+    status: "pending",
+    proposed_at: "2000-01-01 00:00:00",
+    decided_at: null,
+    decided_by: "",
+    decision_reason: "",
+    ...over,
+  });
+  const REVIEWED = {
+    candidate_id: DRAFT_ID,
+    new_status: "promoted" as const,
+    promoted_to_shared: false,
+    decided_at: "2000-01-02 00:00:00",
+  };
+  const proposed = () => screen.getByRole("region", { name: "Proposed operations" });
+  const card = () => within(proposed()).getByRole("region", { name: OP });
+
+  async function showDrafts(rows: LearningEntry[] = [draft()], onDecided = vi.fn()) {
+    vi.mocked(listLearnings).mockResolvedValue({ rows });
+    vi.mocked(listDefinitions).mockResolvedValue(answer([]));
+    const view = render(<DefinitionsPanel listReason={null} onDecided={onDecided} />);
+    await screen.findByRole("region", { name: "Proposed operations" });
+    return view;
+  }
+
+  it("reads the pending live_operation drafts and shows each one's source, audience, parameters and runs", async () => {
+    await showDrafts();
+    expect(listLearnings).toHaveBeenCalledTimes(1);
+    const [scope, status, limit, sourceKind] = vi.mocked(listLearnings).mock.calls[0];
+    expect([scope, status, limit, sourceKind]).toEqual([
+      { org: "acme", namespace: "team" },
+      "pending",
+      50,
+      "live_operation",
+    ]);
+    expect(within(card()).getByText("team/orders")).toBeInTheDocument();
+    expect(within(card()).getByText("Proven query over shop.orders")).toBeInTheDocument();
+    expect(within(card()).getByText("Every reader of this namespace can run it.")).toBeInTheDocument();
+    expect(within(card()).getByText("p0: string, required")).toBeInTheDocument();
+    expect(within(card()).getByText(GOLDEN_LINE)).toBeInTheDocument();
+    const golden = within(card()).getByRole("list", { name: `Golden parameters of ${OP}` });
+    expect(
+      within(golden)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(['p0 = "emea"']);
+    expect(within(card()).getByText("Run 12 times by 4 people in 14 days.")).toBeInTheDocument();
+    expect(within(card()).getByText("SELECT count() FROM shop.orders WHERE region = {p0:String}")).toBeInTheDocument();
+    // The status region is there, empty, before any call.
+    expect(within(card()).getByRole("status")).toHaveTextContent("");
+  });
+
+  it("approves under the long bound, keeping the focus on Approve and ignoring Reject while the check runs", async () => {
+    const onDecided = vi.fn();
+    render(<ToastViewport />);
+    await showDrafts([draft()], onDecided);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    let land: (v: typeof REVIEWED) => void = () => {};
+    vi.mocked(reviewLearning).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    const approve = within(card()).getByRole("button", { name: "Approve" });
+    await userEvent.click(approve);
+    expect(timeout).toHaveBeenCalledWith(LONG_CALL_MS);
+    const [scope, id, decision, , approvedSha256, , opts] = vi.mocked(reviewLearning).mock.calls[0];
+    // By the hash listed with the golden parameters shown.
+    expect([scope, id, decision, approvedSha256]).toEqual([
+      { org: "acme", namespace: "team" },
+      DRAFT_ID,
+      "promote",
+      SHA,
+    ]);
+    expect(opts?.signal).toBe(timeout.mock.results.at(-1)?.value);
+    expect(approve).toHaveFocus();
+    expect(approve).toHaveAttribute("aria-busy", "true");
+    expect(within(card()).getByRole("status")).toHaveTextContent(APPROVE_CHECKING);
+    await userEvent.click(within(card()).getByRole("button", { name: "Reject" }));
+    expect(reviewLearning).toHaveBeenCalledTimes(1);
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
+    await act(async () => land(REVIEWED));
+    expect(await screen.findByText(`Approved ${OP}`)).toBeInTheDocument();
+    expect(onDecided).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Proposed operations" })).toBeNull());
+    expect(listLearnings).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the drafts again when the approval ends unanswered, and says it may still be running", async () => {
+    await showDrafts();
+    vi.mocked(reviewLearning).mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"));
+    await userEvent.click(within(card()).getByRole("button", { name: "Approve" }));
+    expect(await within(card()).findByRole("alert")).toHaveTextContent(MAY_STILL_RUN);
+    expect(listLearnings).toHaveBeenCalledTimes(2);
+  });
+
+  it("says a draft gone from the drafts read again after an unanswered approval is no longer pending", async () => {
+    // Another admin's rejection also takes it out of the pending drafts: not called approved.
+    const onDecided = vi.fn();
+    render(<ToastViewport />);
+    await showDrafts([draft()], onDecided);
+    vi.mocked(reviewLearning).mockRejectedValueOnce(new DOMException("aborted", "AbortError"));
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
+    await userEvent.click(within(card()).getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(`${OP} is no longer pending`)).toBeInTheDocument();
+    expect(screen.queryByText(`Approved ${OP}`)).toBeNull();
+    expect(onDecided).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(MAY_STILL_RUN)).toBeNull();
+  });
+
+  it("shows the server's refusal as it is worded and keeps the draft", async () => {
+    await showDrafts();
+    const refusal = "another reviewer is deciding this draft";
+    vi.mocked(reviewLearning).mockRejectedValueOnce(new ApiError({ status: 503, message: refusal }));
+    await userEvent.click(within(card()).getByRole("button", { name: "Approve" }));
+    expect(await within(card()).findByRole("alert")).toHaveTextContent(`${refusal}.`);
+    expect(listLearnings).toHaveBeenCalledTimes(1);
+    expect(card()).toBeInTheDocument();
+  });
+
+  it("reads the drafts again on a 409, so the next approval sends the hash of the golden parameters shown", async () => {
+    await showDrafts();
+    const newerSha = "7a".repeat(32);
+    const value = { ...(draft().proposed_value as Record<string, unknown>), golden_params: { p0: "apac" } };
+    const refusal = "list it again and approve what it holds";
+    vi.mocked(reviewLearning).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: refusal }),
+    );
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [draft({ proposed_value: value, content_sha256: newerSha })] });
+    await userEvent.click(within(card()).getByRole("button", { name: "Approve" }));
+    expect(await within(card()).findByRole("alert")).toHaveTextContent(refusal);
+    expect(listLearnings).toHaveBeenCalledTimes(2);
+    const golden = within(card()).getByRole("list", { name: `Golden parameters of ${OP}` });
+    expect(within(golden).getByRole("listitem")).toHaveTextContent('p0 = "apac"');
+    vi.mocked(reviewLearning).mockResolvedValueOnce(REVIEWED);
+    await userEvent.click(within(card()).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(reviewLearning).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(reviewLearning).mock.calls[1][4]).toBe(newerSha);
+  });
+
+  it("rejects with the reason typed, under the default bound", async () => {
+    const onDecided = vi.fn();
+    await showDrafts([draft()], onDecided);
+    vi.mocked(reviewLearning).mockResolvedValueOnce({ ...REVIEWED, new_status: "rejected" });
+    await userEvent.type(within(card()).getByRole("textbox", { name: "Reason for a rejection" }), "one-off report");
+    await userEvent.click(within(card()).getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(reviewLearning).mock.calls[0]).toEqual([
+      { org: "acme", namespace: "team" },
+      DRAFT_ID,
+      "reject",
+      "one-off report",
+    ]);
+  });
+
+  it("says no golden parameters remain and does not send the approval when the server listed no hash", async () => {
+    const { golden_params: _, ...value } = draft().proposed_value as Record<string, unknown>;
+    await showDrafts([draft({ proposed_value: value, content_sha256: "" })]);
+    expect(within(card()).queryByText(GOLDEN_LINE)).toBeNull();
+    expect(within(card()).queryByRole("list", { name: `Golden parameters of ${OP}` })).toBeNull();
+    const approve = within(card()).getByRole("button", { name: "Approve" });
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    expect(approve).toHaveAccessibleDescription(NO_GOLDEN);
+    await userEvent.click(approve);
+    expect(reviewLearning).not.toHaveBeenCalled();
+  });
+
+  it("shows no section to a viewer and reads no drafts", async () => {
+    signIn("viewer");
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [draft()] });
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    await screen.findByRole("region", { name: "Names with definitions that differ" });
+    await act(async () => {});
+    expect(listLearnings).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Proposed operations" })).toBeNull();
+  });
+
+  it("shows no section when no draft is pending", async () => {
+    await show(answer([ARR]));
+    expect(listLearnings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Proposed operations" })).toBeNull();
+  });
+
+  it("has no axe violation", async () => {
+    const { container } = await showDrafts();
     expect(await axeViolations(container)).toEqual([]);
   });
 });

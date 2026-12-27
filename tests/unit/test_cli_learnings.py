@@ -62,7 +62,10 @@ MORE = (
     "a status holds more than 500: name the candidate's producer with --source-kind "
     "(curator_draft for a drafted answer)"
 )
-NO_HASH = "none: the server serves a hash only for a curator's draft that holds its text"
+NO_HASH = (
+    "none: the server serves a hash only for a curator's draft that holds its text and for "
+    "a proposed operation with the golden parameters its approval adds"
+)
 DECIDED = {"promote": "promoted", "reject": "rejected", "rewrite": "rewritten"}
 
 
@@ -559,6 +562,68 @@ def test_the_printed_command_accepts_the_draft(
     ]
 
 
+def _operation(**more: Any) -> dict[str, Any]:
+    """A proposed live operation as `learnings.list` serves it: with the golden parameters
+    its approval adds, and their hash."""
+    proposed = {
+        "registration": "team/events",
+        "operation": {"id": "proven_0a1b2c3d4e5f"},
+        "golden_params": {"p1": "checkout"},
+    }
+    fields = {
+        "memory_key": "live_operation/src-1/0a1b2c3d4e5f",
+        "source_kind": "live_operation",
+        "proposed_value": proposed,
+        "content_sha256": SHA,
+        **more,
+    }
+    return _row(SEED_ID, **fields)
+
+
+def test_accepting_a_proposed_operation_names_its_live_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server([_operation()]))
+    server.outcome = {}
+    code, out, _ = _run(capsys, "accept", SEED_ID, "--sha256", SHA, "--apply")
+    assert server.reviews() == [
+        {**SCOPE, "candidate_id": SEED_ID, "decision": "promote", "approved_sha256": SHA}
+    ]
+    assert (code, out.split("\n")) == (
+        0,
+        [
+            f"accepted {SEED_ID}  live_operation/src-1/0a1b2c3d4e5f",
+            "  live source team/events",
+            "  its approved spec holds the operation",
+            "",
+        ],
+    )
+
+
+def test_a_proposed_operation_is_accepted_by_the_hash_of_its_golden_parameters(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a proposed operation is accepted without the hash it was served with
+    the golden parameters it adds, when the printed command leaves the hash out, or when
+    it can be rewritten like a curator's draft."""
+    server = _wired(monkeypatch, tmp_path, _Server([_operation()]))
+    code, out, _ = _run(capsys, "show", SEED_ID)
+    lines = out.split("\n")
+    assert code == 0 and f"  sha256      {SHA}" in lines
+    assert lines[-3:-1] == [
+        "To accept it with these golden parameters, run:",
+        f"  {' '.join(PROGRAM)} learnings accept {SEED_ID} --namespace team --org acme "
+        f"--sha256 {SHA} --apply",
+    ]
+    code, out, err = _run(capsys, "accept", SEED_ID, "--apply")
+    assert (code, out) == (2, "") and "--apply needs --sha256" in err
+    own = tmp_path / "op.txt"
+    own.write_text("SELECT 1\n")
+    code, _, err = _run(capsys, "rewrite", SEED_ID, "--from", str(own), "--sha256", SHA)
+    assert code == 2 and "cannot be rewritten: only a curator's draft" in err
+    assert server.reviews() == []
+
+
 def test_accept_of_a_draft_with_apply_and_no_hash_is_a_usage_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -567,7 +632,7 @@ def test_accept_of_a_draft_with_apply_and_no_hash_is_a_usage_error(
     assert (code, out) == (2, "")
     assert err == (
         "loom learnings accept: --apply needs --sha256: the server serves a hash of this "
-        "candidate's text and accepts it only by that hash; run the command without "
+        "candidate and accepts it only by that hash; run the command without "
         "--apply to print it\n"
     )
     # The hash the read served is never sent in the run that read it.
@@ -951,7 +1016,8 @@ def test_the_help_says_how_a_draft_is_accepted(capsys: pytest.CaptureFixture[str
     documented = " ".join((cli_learnings.__doc__ or "").split())
     for sentence in (
         "A curator's draft is accepted and rewritten by the hash the server serves for its "
-        "text, which `show` prints.",
+        "text, and a proposed operation is accepted by the hash of the draft with its golden "
+        "parameters; `show` prints either.",
         "a person who administers the namespace, signed in under their own name",
         "`--source-kind` narrows that read to one producer",
     ):

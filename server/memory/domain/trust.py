@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from server.core.hashing import hash_text, sha256_value_json
+from server.core.principals import USER
 from server.memory.domain.provenance import is_pipeline_actor
 
 VerificationState = Literal["human", "process", "stale", "none"]
@@ -33,6 +34,15 @@ CONFIRMED_STATES: frozenset[VerificationState] = frozenset({"human", "process"})
 
 HUMAN_PREFIX = "human:"
 PROCESS_PREFIX = "process:"
+
+# The kinds of principal that stand for a user, as `label_actors` lists them: a person,
+# an end user (`human:user:<id>`) and a service account; a pattern ClickHouse and
+# Postgres both read.
+PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
+# The principal a memory row's actor names, as the `actor_subject_bloom` index holds it:
+# the migration's expression, byte for byte (tests/unit/test_proven_query_migration.py).
+ACTOR_SUBJECT = f"lowerUTF8(replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', ''))"
+_PRINCIPAL_KIND = re.compile(PRINCIPAL_KINDS)
 
 _ACTOR_RE = re.compile(r"^(human|process):\S+$")
 
@@ -70,6 +80,18 @@ def subject_of(actor: str) -> str:
         if actor.startswith(prefix):
             return actor[len(prefix) :]
     return ""
+
+
+def principal_subject(principal: str) -> str:
+    """The principal `principal` (`kind:subject`) without its kind (`PRINCIPAL_KINDS`), in
+    its own case."""
+    return _PRINCIPAL_KIND.sub("", principal, count=1)
+
+
+def actor_subject(actor: str) -> str:
+    """The principal `ACTOR_SUBJECT` reads from a memory row's `actor`, as a user erasure
+    matches the row's writer: `principal_subject`, lower-cased."""
+    return principal_subject(actor).lower()
 
 
 def hash_is_set(sha: str | None) -> bool:

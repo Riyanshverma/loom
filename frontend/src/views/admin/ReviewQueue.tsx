@@ -401,7 +401,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece", own: "skill.review" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
-  { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
+  { tab: "definitions", kinds: ["definition_dispute", "live_operation"], icon: "book" },
   { tab: "reports", kinds: ["report", "correction", "answer_report"], icon: "flag" },
   { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
   { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
@@ -3452,6 +3452,9 @@ const isDefinitionDraft = (r: LearningEntry) => r.source_kind === "query_history
 // An answer the curator drafted from a shared document: only an admin lists one.
 const isCuratorDraft = (r: LearningEntry) => r.source_kind === "curator_draft";
 
+// A named live operation proposed from proven queries: the Definitions tab reviews it.
+const isLiveOperationDraft = (r: LearningEntry) => r.source_kind === "live_operation";
+
 function DefinitionDraftValue({ value }: { value: unknown }) {
   const [expanded, setExpanded] = useState(false);
   const text = formatValue(value);
@@ -3478,6 +3481,9 @@ function LearningsPanel({
   const reviewReason = useOpReason("learnings.review", identity.namespace);
   const [status, setStatus] = useState<LearningStatus>("pending");
   const [rows, setRows] = useState<LearningEntry[] | null>(null);
+  // Whether the server answered a full read, counted before the proposed operations are left
+  // out: such a read may not hold every learning.
+  const [fullRead, setFullRead] = useState(false);
   const [reason, setReason] = useState<Record<string, string>>({});
   const [reload, setReload] = useState(0);
   // What the curator's report holds of each pending draft in the list: the question it
@@ -3513,9 +3519,14 @@ function LearningsPanel({
     (signal, live) => {
       setRefreshing(true);
       setError(null);
-      listLearnings({ org: identity.org, namespace: identity.namespace }, status, LEARNINGS_READ, { signal })
+      listLearnings({ org: identity.org, namespace: identity.namespace }, status, LEARNINGS_READ, undefined, {
+        signal,
+      })
         .then((r) => {
-          if (live()) setRows(r.rows || []);
+          if (!live()) return;
+          const read = r.rows || [];
+          setFullRead(read.length >= LEARNINGS_READ);
+          setRows(read.filter((row) => !isLiveOperationDraft(row)));
         })
         .catch((e) => {
           if (live()) setError(e);
@@ -3601,7 +3612,7 @@ function LearningsPanel({
         // A full read may not be every learning: it says it holds the newest.
         count={
           !error && rows !== null
-            ? `${rows.length >= LEARNINGS_READ ? "the newest " : ""}${rows.length} ${rows.length === 1 ? "learning" : "learnings"}`
+            ? `${fullRead ? "the newest " : ""}${rows.length} ${rows.length === 1 ? "learning" : "learnings"}`
             : undefined
         }
       >

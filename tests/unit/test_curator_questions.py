@@ -40,6 +40,7 @@ from server.memory.app import (
 from server.memory.app import curator_gates as gates
 from server.memory.domain import curator as codes
 from server.memory.domain import curator_prompts as prompts
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.workers import curator as worker
 from server.settings import settings
 from server.tasks.app import run
@@ -609,7 +610,8 @@ def drafting(asked: _Questions, monkeypatch: pytest.MonkeyPatch) -> _Drafting:
     async def yes(*_: Any, **__: Any) -> bool:
         return True
 
-    async def open_curator_drafts(org: str, namespace: str, *, limit: int) -> int:
+    async def open_drafts(org: str, namespace: str, kind: str, *, limit: int) -> int:
+        assert kind == CURATOR_DRAFT_KIND
         return min(limit, d.open_drafts + len(d.queue))
 
     async def resolve_or_off(org: str, namespace: str) -> str:
@@ -651,7 +653,7 @@ def drafting(asked: _Questions, monkeypatch: pytest.MonkeyPatch) -> _Drafting:
     monkeypatch.setattr(worker, "_memory_room", yes)
     monkeypatch.setattr(gates, "no_model_error", lambda: "")
     monkeypatch.setattr(curator_draft_review, "fleet_ready", yes)
-    monkeypatch.setattr(gates.learnings, "open_curator_drafts", open_curator_drafts)
+    monkeypatch.setattr(gates.learnings, "open_drafts", open_drafts)
     monkeypatch.setattr(step.capture_consent, "resolve_or_off", resolve_or_off)
     monkeypatch.setattr(step.llm_client, "get_llm_client", Model)
     monkeypatch.setattr(step, "check_citations", check_citations)

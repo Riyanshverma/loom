@@ -25,9 +25,9 @@ from server.core import pg
 from server.core.pg_registry import folded, folded_or_wide
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
-from server.erasure.store.pg_spellings import HEAD_WRITER, lowers_to, subject
+from server.erasure.store.pg_spellings import HEAD_WRITER, lowers_to
 from server.erasure.store.predicates import names_user, pg_names_user
-from server.memory.domain.trust import PROCESS_PREFIX
+from server.memory.domain.trust import PROCESS_PREFIX, principal_subject
 
 # The `process:` actor of every token in the org made by one of the spellings, directly or
 # below a token of theirs (`service_accounts._MADE_BY`, lower-cased).
@@ -125,7 +125,7 @@ async def _pg_counts(
 def _wrote(actor: str, spellings: set[str], tokens: set[str]) -> bool:
     """Whether the writer `actor` is one of `spellings` or `tokens`, lowered as lowerUTF8
     lowers it."""
-    return lowers_to(subject(actor), spellings) or lowers_to(actor, tokens)
+    return lowers_to(principal_subject(actor), spellings) or lowers_to(actor, tokens)
 
 
 async def tokens_made(

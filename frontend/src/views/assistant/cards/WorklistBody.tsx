@@ -277,6 +277,17 @@ const KINDS: Record<string, KindSpec> = {
     // The state is the producer, in the Learnings tab's words.
     stateWords: learningSource,
   },
+  live_operation: {
+    label: "Proposed operations",
+    // The Definitions tab, whose Proposed operations section shows each one with the
+    // golden parameters its approval adds.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "definitions" },
+      name: `Open the proposed operation ${e.label} in the Review queue`,
+    }),
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
   names_replaced: {
     label: "Names something from a replaced decision",
     // The list under the upstream changes, whose rows open the memory where a person settles it.

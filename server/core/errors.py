@@ -2058,13 +2058,14 @@ class ErasureRunningError(LoomServerError):
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
     request began; so is an answer report's close while one that deletes its label is,
-    and a live source's add, rotate or remove while an erasure of its namespace is.
-    `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
-    sampled item's namespace or of the person who drew the items is unfinished or
-    finished after the request began, when the action would pin an item again or mark it
-    drifted: that row copies the item row the erasure may have taken. A content shard's
-    writer answers it while its namespace's directory row is `dropping`
-    (docs/architecture/content-directory.md)."""
+    a live source's add, rotate or remove while an erasure of its namespace is, and a
+    proposed live operation's approval while an erasure of the person who wrote the kept
+    run its golden parameters come from is. `knowledge.suites.decision_label` answers it
+    while an erasure of the namespace, of a sampled item's namespace or of the person who
+    drew the items is unfinished or finished after the request began, when the action
+    would pin an item again or mark it drifted: that row copies the item row the erasure
+    may have taken. A content shard's writer answers it while its namespace's directory
+    row is `dropping` (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409

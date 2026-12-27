@@ -201,6 +201,20 @@ def retired_rows(
     return [{**r, "state": "retired", "actor": actor, "updated_at": now} for r in stored]
 
 
+def withdrawn_rows(
+    stored: Sequence[Mapping[str, Any]], operation: str, *, actor: str, now: datetime
+) -> list[dict[str, Any]]:
+    """The stored rows of a pending spec retired before any approval, the golden
+    parameters of `operation` emptied: the spec keeps none of the values it was set
+    with."""
+    rows = retired_rows(stored, actor=actor, now=now)
+    for r in rows:
+        if r["operation"] == operation:
+            definition = {**json.loads(r["definition"]), "golden_params": {}}
+            r["definition"] = json.dumps(definition, ensure_ascii=False, sort_keys=True)
+    return rows
+
+
 def probe_row(
     stored: Mapping[str, Any], outcome: probes.ProbeOutcome, *, actor: str, now: datetime
 ) -> dict[str, Any]:

@@ -60,7 +60,7 @@ LONG_PASSAGE = PASSAGE + " Each parcel is weighed, photographed and logged on ar
 QUOTE = "Returns are accepted within thirty days of delivery."
 VALUE = "A customer may return an order within thirty days of delivery."
 # The store's count of open drafts, kept here because `world` replaces it on its module.
-_open_drafts = learnings_store.open_curator_drafts
+_open_drafts = learnings_store.open_drafts
 
 
 def _gap(n: int = 1) -> BuiltGap:
@@ -178,8 +178,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def under_cap(org: str, namespace: str) -> bool:
         return w.under_cap
 
-    async def open_curator_drafts(org: str, namespace: str, *, limit: int) -> int:
-        assert (org, namespace, limit) == (ORG, NS, 21)
+    async def open_drafts(org: str, namespace: str, kind: str, *, limit: int) -> int:
+        assert (org, namespace, kind, limit) == (ORG, NS, CURATOR_DRAFT_KIND, 21)
         # A draft the step wrote waits for review too.
         return min(limit, w.open_drafts + len(w.queue))
 
@@ -265,7 +265,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(curator_opinions.store, "pass_mode", pass_mode)
     monkeypatch.setattr(gates, "model_on", model_on)
     monkeypatch.setattr(curator_opinions, "_under_cap", under_cap)
-    monkeypatch.setattr(gates.learnings, "open_curator_drafts", open_curator_drafts)
+    monkeypatch.setattr(gates.learnings, "open_drafts", open_drafts)
     monkeypatch.setattr(d.run, "pass_rows", pass_rows)
     monkeypatch.setattr(d.capture_consent, "resolve_or_off", resolve_or_off)
     w.model = Model
@@ -869,15 +869,15 @@ async def test_decided_drafts_do_not_count_toward_the_cap(world: _World) -> None
     decided = [row(n, "rejected") for n in range(20)] + [row(n, "promoted") for n in range(20, 25)]
     others = [row(30, "pending", value=""), row(31, "pending", kind="knowledge_gap")]
     ch = LocalCH(ddl("learnings_queue"), *decided, *others)
-    assert await _open_drafts(ORG, NS, limit=21, ch=ch) == 0
+    assert await _open_drafts(ORG, NS, CURATOR_DRAFT_KIND, limit=21, ch=ch) == 0
     # A pending draft is open, and the read stops at its limit.
     ch = LocalCH(ddl("learnings_queue"), *decided, *[row(n, "pending") for n in range(40, 65)])
-    assert await _open_drafts(ORG, NS, limit=21, ch=ch) == 21
+    assert await _open_drafts(ORG, NS, CURATOR_DRAFT_KIND, limit=21, ch=ch) == 21
     # A candidate rejected after it was pending is read at its newest version.
     ch = LocalCH(
         ddl("learnings_queue"), row(1, "pending"), row(1, "rejected").replace(", 2)", ", 9)")
     )
-    assert await _open_drafts(ORG, NS, limit=21, ch=ch) == 0
+    assert await _open_drafts(ORG, NS, CURATOR_DRAFT_KIND, limit=21, ch=ch) == 0
 
     # With none open the step is not stopped.
     world.open_drafts = 0

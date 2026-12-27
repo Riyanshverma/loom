@@ -98,6 +98,9 @@ RECEIPTED_BEFORE = {
     # them as unknown ops.
     "governance.declassify",
     "governance.labelled_list",
+    # An older release lists a proposed live operation as stored, with no golden
+    # parameters copied from a record.
+    "learnings.list",
 }
 # The reads receipted from the coverage migration on (`RECEIPT_COVERAGE_MIGRATION`), which
 # an older release serves with no receipt.
@@ -1169,6 +1172,7 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page
         "run.get",
         "governance.declassify",
         "governance.labelled_list",
+        "learnings.list",
         *_CODE_READS,
     }
     assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query", *_CODE_READS}
@@ -2816,6 +2820,7 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
         GovernanceLabelledListInput,
     )
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
+    from server.memory.api.models_learnings import LearningsListInput
     from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput
     from server.memory.api.models_loom_search import SearchInput, SearchOutput
     from server.memory.api.models_procedure import ProcedureMatchInput, ProcedureMatchOutput
@@ -3016,6 +3021,9 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             note_both,
             row + document,
         ),
+        # The record whose values a proposed live operation lists as golden parameters,
+        # which the list notes and nothing else.
+        "learnings.list": (LearningsListInput(org="o", namespace="n"), object(), note_row, row),
         # Each version the page lists, at its version: the history read notes no hash.
         "memory.history": (
             MemoryHistoryInput(**ident, memory_key="k"),
@@ -3367,9 +3375,14 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
     ops = OPERATIONS_BY_NAME
-    # MCP keeps the extractor audit and a person's labelled output review off, so no
-    # session calls them.
-    hidden = {"knowledge.links.audit", "governance.declassify", "governance.labelled_list"}
+    # MCP keeps the extractor audit, a person's labelled output review and the learnings
+    # queue off, so no session calls them.
+    hidden = {
+        "knowledge.links.audit",
+        "governance.declassify",
+        "governance.labelled_list",
+        "learnings.list",
+    }
     assert all(is_hidden(name) for name in hidden)
     served = RECEIPTED - hidden
     assert {name for name in served if not takes_run(ops[name])} == set()
@@ -3423,6 +3436,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
             "knowledge.links.audit",
             "governance.declassify",
             "governance.labelled_list",
+            "learnings.list",
         }
         if name not in lookups:
             rr.note_memory("n", "not_served", version=2, sha256=OTHER_SHA)

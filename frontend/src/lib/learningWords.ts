@@ -5,6 +5,7 @@ const SOURCE: Record<string, string> = {
   conversation_seeder: "Seen in conversations",
   curator_draft: "Drafted by the curator from a shared document",
   knowledge_gap: "Drafted from a knowledge gap",
+  live_operation: "Proposed from proven queries",
   memory_supporters: "Backed by several writers",
   query_history: "Drafted from query history",
 };

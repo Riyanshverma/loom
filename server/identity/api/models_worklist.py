@@ -162,9 +162,10 @@ class WorklistEntry(BaseModel):
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
-    # vocabulary term; its key is `<kind>/<name>`), `entity_kind` (its key is the kind),
-    # `answer` (an assistant answer; its key is the run id), or `labelled_rows` or
-    # `declared_complete` (its key is the target, its ref the run).
+    # vocabulary term; its key is `<kind>/<name>`), `live_source` (its key is the live
+    # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
+    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
+    # target, its ref the run).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

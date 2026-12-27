@@ -1499,6 +1499,10 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
 | `LOOM_LIVE_VALUE_INDEX_MAX_VALUES` | `int` | `1000` | live | Distinct values of one admin-selected column that join its table's schema card. A column with more is left out of the index. Zero turns the value index off. |
+| `LOOM_LIVE_PROMOTION_ENABLED` | `bool` | `True` |  | Run the live_promotion worker, which proposes the statement shapes past the live_promotion_* thresholds as named operations. Off, no shape is proposed; the drafts already proposed can still be reviewed. |
+| `LOOM_LIVE_PROMOTION_MIN_RUNS` | `int` | `10` | live | Proven-query runs of one statement shape on a live source, within live_promotion_window_days, before Loom proposes the shape as a named operation for a namespace admin to approve. |
+| `LOOM_LIVE_PROMOTION_MIN_PRINCIPALS` | `int` | `3` | live | Distinct people among those runs before the shape is proposed. |
+| `LOOM_LIVE_PROMOTION_WINDOW_DAYS` | `int` | `14` | live | Days of proven queries the live_promotion worker counts. |
 | `LOOM_CH_PROFILE_LIVE` | `str` | `''` |  | The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none. |
 
 ## Mcp

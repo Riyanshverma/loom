@@ -364,8 +364,8 @@ async def test_every_draft_statement_runs_on_the_queue(admin: Any) -> None:
     assert await definition_queue.rewrite_null_draft(text, 1) is True
     assert await definition_queue.rewrite_null_draft({**text, "version": 3}, 1) is False
 
-    assert await learnings_repo.open_curator_drafts(org, NS, limit=10) == 3
-    rows = await learnings_repo.open_curator_draft_rows(org, NS, limit=10)
+    assert await learnings_repo.open_drafts(org, NS, CURATOR_DRAFT_KIND, limit=10) == 3
+    rows = await learnings_repo.open_draft_rows(org, NS, CURATOR_DRAFT_KIND, limit=10)
     assert {r["candidate_id"] for r in rows} == {str(first), str(second), str(null)}
     # The worklist's other learnings leave the curator's drafts out.
     drafted = (CURATOR_DRAFT_KIND,)
@@ -438,7 +438,7 @@ async def test_an_erasure_registered_before_a_private_write_refuses_it(admin: An
     )
     with pytest.raises(definition_queue.EvidenceErased):
         await definition_queue.insert_first(_draft(org, uuid.uuid4()))
-    assert await learnings_repo.open_curator_drafts(org, NS, limit=10) == 0
+    assert await learnings_repo.open_drafts(org, NS, CURATOR_DRAFT_KIND, limit=10) == 0
 
 
 _RULE = "I always escalate any refund over $500 to a human."

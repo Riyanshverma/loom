@@ -2038,11 +2038,13 @@ def _init_live_instruments(meter: Any) -> None:
     # their answers read live results not every reader of the namespace reads, their
     # askers may not write the namespace or the labels of their writes name a person or
     # a namespace, their sources are gone or not ClickHouse, or their records cannot be
-    # stored.
+    # stored. A rising `unproposable` says shapes past the promotion thresholds hold no
+    # operation a spec takes.
     _live_proven = meter.create_counter(
         name="loom.live.proven",
         description="Proven queries, by result: a cited statement kept as a record (kept) or "
-        "not (skipped), or a record a refused statement was offered (returned)",
+        "not (skipped), a record a refused statement was offered (returned), or a statement "
+        "shape proposed as a named operation (proposed) or not (unproposable)",
         unit="1",
     )
     # Every `fresh.verify` outside private work. A rising share of `unavailable` or
@@ -3448,8 +3450,9 @@ def record_live_owner_notice(*, kind: str) -> None:
 
 @public_only
 def record_live_proven(*, result: str, n: int = 1) -> None:
-    """`n` ticks of `loom.live.proven`: `kept`, `skipped` or `returned`, outside private
-    work, such as a refusal inside a mirrored answer. Never raises."""
+    """`n` ticks of `loom.live.proven`: `kept`, `skipped`, `returned`, `proposed` or
+    `unproposable`, outside private work, such as a refusal inside a mirrored answer.
+    Never raises."""
     if _live_proven is None:
         return
     try:

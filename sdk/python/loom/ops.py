@@ -5217,6 +5217,7 @@ OPS: dict[str, OpSpec] = {
         150,
         True,
         False,
+        client_timeout_s=120,
     ),
     "live.catalogue.confirm": OpSpec(
         "live.catalogue.confirm",

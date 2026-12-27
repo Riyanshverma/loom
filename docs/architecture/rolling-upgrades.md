@@ -22430,16 +22430,25 @@ in ClickHouse as before.
      the statements it skipped before that. N-1 answers a refused statement with no
      `proven_queries` key in its rewrite, which a client reads as none offered, and reads
      a record as any memory row. N also takes the `live_operation` review candidate kind
-     as private, a later build's proposal of a named operation: N hides it from
-     everyone but the namespace's administrators, and refuses its promote 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`, a retry after 30 s), since the build that writes the
-     kind approves it. Postgres migration 177 builds the partial index of private
-     candidates over the four kinds online, and 178 drops the index of three: N-1's
-     statements, which spell three, imply the new index's predicate and read through it.
-     A rollback below migration 457 keeps the records and the indexes: an N-1 erasure
-     leaves a record its user wrote, which a later N's erasure of that user removes.
-     `tests/unit/test_live_proven_keep.py`, `tests/unit/test_erasure_proven_queries.py`
-     and `tests/unit/test_live_operation_draft.py` check N's side; the mixed-version gate
+     as private, the proposal of a named operation that the `live_promotion` worker
+     writes from the records: N hides it from everyone but the namespace's
+     administrators, and its worker proposes nothing until every live process runs
+     migration 457, so every live reader takes the kind as private before a proposal
+     exists. A build that takes the kind as private but cannot approve it refuses its
+     promote 503 `OVERLOADED` (`reason: "rollout_incomplete"`, a retry after 30 s), so an
+     approval that reaches such a process while the fleet rolls is retried, and N
+     approves it. A reject such a process serves does not withdraw a spec an approval
+     of the candidate on N left pending: an admin replaces it on the Live tab. Postgres
+     migration 177 builds the partial index of private candidates over the four kinds
+     online, and 178 drops the index of three: N-1's statements, which spell three,
+     imply the new index's predicate and read through it. A rollback below migration 457
+     keeps the records and the indexes: an N-1 erasure leaves a record its user wrote,
+     which a later N's erasure of that user removes. The rollback
+     removes every `live_operation` candidate before an N-1 reader starts, as for the
+     other private kinds ([definition drafts](definition-drafts.md#erasure-audit-and-upgrades)),
+     since N-1 lists one as an ordinary candidate. `tests/unit/test_live_proven_keep.py`,
+     `tests/unit/test_erasure_proven_queries.py`, `tests/unit/test_live_operation_draft.py`
+     and `tests/unit/test_live_promotion_pass.py` check N's side; the mixed-version gate
      does not check this rule.
 
 921. **A failed entry of a put batch answers the class of its error** (no migration; two

@@ -48,11 +48,14 @@ class _LearningEntry(BaseModel):
     supporters: list[str]
     rationale: Annotated[str, CONTENT]
     source_kind: str = "memory_supporters"
-    # The gap id or query-history group that produced a definition draft, or the gap a
-    # `curator_draft` answers; empty otherwise.
+    # The gap id or query-history group that produced a definition draft, the gap a
+    # `curator_draft` answers, or `<live source id>/<12 hex of the statement shape>` for a
+    # `live_operation`; empty otherwise.
     source_resource_id: str = ""
-    # `curator_draft` only ('' otherwise): the server's hash of `proposed_value`. Echo
-    # it as `approved_sha256` to `learnings.review`; never compute it.
+    # The server's hash of `proposed_value` for a `curator_draft`, and for a pending
+    # `live_operation` whose `proposed_value` carries the `golden_params` its approval
+    # would add, read from the newest kept run; '' otherwise. Echo it as
+    # `approved_sha256` to `learnings.review`; never compute it.
     content_sha256: str = ""
     # `curator_draft` only (null otherwise): where the draft's text comes from, as a
     # pointer: the `kind`, `key`, `version` and `sha256` of the shared document it
@@ -102,17 +105,19 @@ class LearningsReviewInput(BaseModel):
     # written as a `memory.set` value is, so the ledger row keeps only its length.
     value: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history,
-    # knowledge_gap and curator_draft candidates allow only 'memory'; unset is
-    # 'knowledge' for an assistant_turn rule and 'memory' otherwise.
+    # knowledge_gap and curator_draft candidates allow only 'memory', and a live_operation,
+    # approved into its live source's spec, takes none (422); unset is 'knowledge' for an
+    # assistant_turn rule and 'memory' otherwise.
     destination: PromotionDestination | None = None
     # Promotion label for other candidates (default 'learnings-reviewer'); query_history,
-    # knowledge_gap and curator_draft use the authenticated actor instead, and the audit
-    # subject always records the authenticated actor.
+    # knowledge_gap, curator_draft and live_operation use the authenticated actor instead,
+    # and the audit subject always records the authenticated actor.
     approver: str = "learnings-reviewer"
-    # To promote or rewrite a `curator_draft`: the `content_sha256` `learnings.list`
-    # served for it, so the text decided on is the text read. Empty or another hash
-    # answers 409 PRECONDITION_FAILED and changes nothing; ignored for every other
-    # candidate and on `reject`.
+    # To promote or rewrite a `curator_draft`, or to promote a `live_operation`: the
+    # `content_sha256` `learnings.list` served for it, so the text or the golden
+    # parameters decided on are the ones read. Empty or another hash answers 409
+    # PRECONDITION_FAILED and changes nothing; ignored for every other candidate and on
+    # `reject`.
     approved_sha256: str = ""
 
 

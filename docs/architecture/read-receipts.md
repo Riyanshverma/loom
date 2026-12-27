@@ -80,6 +80,7 @@ one branch of an op that answers item text: the dry run of a source's profile ch
 | `memory.inspect`                                                          | the newest rows each view lists                                                                                                                            | none: each row carries its version                                                              |
 | `governance.declassify`                                                   | each row whose title its dry run lists                                                                                                                     | the handler                                                                                     |
 | `governance.labelled_list`                                                | each row whose title it lists                                                                                                                              | the handler                                                                                     |
+| `learnings.list`                                                          | each proven-query record whose values a pending proposed live operation lists as golden parameters                                                         | the read of the shape's newest records                                                          |
 | `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included, and the earlier memories `memory.set` lists as `older`                          | the read by key, for `older`; none for `peers`: the check reads no version                      |
 | `decision.record`                                                         | each document its answer names as resting on a decision the call changed (`resting_documents`)                                                             | the listing, as it reads each document's title (`resting_documents`)                            |
 
@@ -539,20 +540,21 @@ other receipt, the identity the transport recorded for its request included: pri
 work keeps what a read held out of logs, spans and metrics, and its receipt goes to
 [the private store](#the-private-store).
 
-Twenty-three ops have no session field in their input: `knowledge.search`,
+Twenty-four ops have no session field in their input: `knowledge.search`,
 `knowledge.get`, `knowledge.list`, `knowledge.grep`, `knowledge.links.audit`,
 `search.query`, `memory.get_by_id`, `memory.for_file`, `skill.get`, `live.query`,
 `decision.pr_block`, `memory.inspect`, `run.get`, `governance.declassify`,
-`governance.labelled_list`, and the code reads `code.search`, `code.symbol`,
-`code.edit_context`, `code.trace`, `code.ask`, `code.why`, `code.catch_up` and
-`code.review_brief`. The eight code reads have a user field and an agent field; the
-fifteen others have no user field, and all but `search.query` have no agent field. A
-read through one of them is filed under the agent, user and session the request names:
-in its body over HTTP, and in the op's arguments over MCP (under `loom_op`, the inner
-`arguments`; `_span_identity` in `server/transport/mcp_outcome.py`), which serves all
-but `knowledge.links.audit`, `governance.declassify` and `governance.labelled_list`. An
-MCP request to one of the other eleven with no agent field that names no agent is filed
-under the agent of its connection, the one its op ledger row carries ([sessions and
+`governance.labelled_list`, `learnings.list`, and the code reads `code.search`,
+`code.symbol`, `code.edit_context`, `code.trace`, `code.ask`, `code.why`,
+`code.catch_up` and `code.review_brief`. The eight code reads have a user field and an
+agent field; the sixteen others have no user field, and all but `search.query` have no
+agent field. A read through one of them is filed under the agent, user and session the
+request names: in its body over HTTP, and in the op's arguments over MCP (under
+`loom_op`, the inner `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`),
+which serves all but `knowledge.links.audit`, `governance.declassify`,
+`governance.labelled_list` and `learnings.list`. An MCP request to one of the other
+eleven with no agent field that names no agent is filed under the agent of its
+connection, the one its op ledger row carries ([sessions and
 identity](../reference/mcp.md#sessions-and-identity)).
 A read through an op whose input declares `agent` is filed under the agent its handler
 receives, or, where that agent is `*` or `-` and the request names a consumer, under the

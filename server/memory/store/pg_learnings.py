@@ -28,7 +28,12 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.errors import OverloadedError, ValidationError
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    OPEN_DRAFT_COLUMNS,
+    PRIVATE_CANDIDATE_KINDS,
+    require_draft_kind,
+)
 
 # The private kinds the partial index `learning_candidates_private_kinds` names.
 PRIVATE_KINDS_SQL = ", ".join(f"'{k}'" for k in PRIVATE_CANDIDATE_KINDS)
@@ -84,12 +89,17 @@ _CANDIDATE = (
     "supporter_count, confidence_avg, proposed_at, agent, evidence, decision_reason"
 )
 
-# What an open drafted answer is (`learnings._OPEN_DRAFT_SQL`): the predicate of the
-# partial index `learning_candidates_open_drafts`.
-_OPEN_DRAFT = (
-    f"org = $1 AND namespace = $2 AND source_kind = '{CURATOR_DRAFT_KIND}' "
-    "AND status = 'pending' AND proposed_value <> ''"
-)
+
+def _open_draft(kind: str) -> str:
+    """What an open draft of `kind` is (`learnings._OPEN_DRAFT_SQL`), its kind spelled as a
+    literal: a drafted answer's is the predicate of the partial index
+    `learning_candidates_open_drafts`."""
+    require_draft_kind(kind)
+    return (
+        f"org = $1 AND namespace = $2 AND source_kind = '{kind}' "
+        "AND status = 'pending' AND proposed_value <> ''"
+    )
+
 
 _SUPPORTER_COLUMNS = (
     "org",
@@ -422,10 +432,10 @@ async def list_by_status(
     )
 
 
-async def open_curator_drafts(org: str, namespace: str, *, limit: int) -> int:
+async def open_drafts(org: str, namespace: str, kind: str, *, limit: int) -> int:
     n = await pg.fetchval(
-        f"SELECT count(*) FROM (SELECT 1 FROM loom.learning_candidates WHERE {_OPEN_DRAFT} "
-        "LIMIT $3) d",
+        "SELECT count(*) FROM (SELECT 1 FROM loom.learning_candidates "
+        f"WHERE {_open_draft(kind)} LIMIT $3) d",
         org,
         namespace,
         int(limit),
@@ -433,11 +443,14 @@ async def open_curator_drafts(org: str, namespace: str, *, limit: int) -> int:
     return int(n or 0)
 
 
-async def open_curator_draft_rows(org: str, namespace: str, *, limit: int) -> list[dict[str, Any]]:
+async def open_draft_rows(
+    org: str, namespace: str, kind: str, *, limit: int
+) -> list[dict[str, Any]]:
+    where = _open_draft(kind)
     return await _fetch(
         None,
-        "SELECT candidate_id::text AS candidate_id, memory_key, agent, proposed_at "
-        f"FROM loom.learning_candidates WHERE {_OPEN_DRAFT} "
+        f"SELECT candidate_id::text AS candidate_id, {OPEN_DRAFT_COLUMNS[kind]}, proposed_at "
+        f"FROM loom.learning_candidates WHERE {where} "
         "ORDER BY proposed_at, candidate_id LIMIT $3",
         org,
         namespace,
@@ -489,7 +502,7 @@ async def pending_curator_drafts(
     return await _fetch(
         None,
         "SELECT candidate_id, memory_key, proposed_value, source_resource_id, evidence "
-        f"FROM loom.learning_candidates WHERE {_OPEN_DRAFT}{narrowed} "
+        f"FROM loom.learning_candidates WHERE {_open_draft(CURATOR_DRAFT_KIND)}{narrowed} "
         "ORDER BY proposed_at DESC, candidate_id LIMIT $3",
         *args,
     )
@@ -530,6 +543,23 @@ async def candidate_kinds(org: str, namespace: str, candidate_ids: list[str]) ->
         ids,
     )
     return {str(r["cid"]): str(r["source_kind"] or "") for r in rows}
+
+
+async def resource_ids(
+    org: str, namespace: str, kind: str, prefix: str, *, limit: int
+) -> list[str]:
+    rows = await _fetch(
+        None,
+        "SELECT source_resource_id FROM loom.learning_candidates WHERE org = $1 "
+        "AND namespace = $2 AND source_kind = $3 AND starts_with(source_resource_id, $4) "
+        "LIMIT $5",
+        org,
+        namespace,
+        kind,
+        prefix,
+        int(limit),
+    )
+    return [str(r["source_resource_id"]) for r in rows]
 
 
 async def supporter_exists(

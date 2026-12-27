@@ -1485,6 +1485,8 @@ kind the open [problem reports](../architecture/knowledge-reports.md)
 with a note on an assistant answer ([below](#answer-reports-in-the-worklist)), the
 `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
+`live_operation` kind the operations proposed from a live source's proven queries that
+wait for an admin ([below](#proposed-operations-in-the-worklist)), the
 `skill_draft` kind the skill drafts that wait for an admin
 ([below](#skill-drafts-in-the-worklist)), the `document_draft` kind the agents' document
 drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
@@ -1566,8 +1568,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
 `entity_suggestion`, `stale_term`, `report`, `answer_report`, `duplicate`,
-`curator_draft`, `suite_draft`, `extractor_audit_due`, `channel_pending_notice` and
-`channel_proposed`, which are listed to an admin.
+`curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
+`channel_pending_notice` and `channel_proposed`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit,
 read scope and label scope (two under the Postgres memory authority, where a call that
@@ -2064,7 +2066,9 @@ decision takes.
 The `learning` kind lists the
 [learning candidates](memory/procedures-and-learnings.md#learnings-review-queue) that
 wait for review, of every seeder but the curator's drafted answers, which wait as
-`curator_draft` ([below](#drafted-answers-in-the-worklist)): a fact several memories
+`curator_draft` ([below](#drafted-answers-in-the-worklist)), and the proposed live
+operations, which wait as `live_operation`
+([below](#proposed-operations-in-the-worklist)): a fact several memories
 support (`memory_supporters`), a rule people told an assistant (`assistant_turn`), or a
 definition drafted from the query history or a knowledge gap. A candidate is no fact,
 and no reader is served it until an admin promotes or rejects it (`settle_op:
@@ -2103,6 +2107,27 @@ open drafts up to 1,000; past that the kind is `capped` and its total a floor.
 A draft leaves the kind when an admin accepts or rejects it (`settle_op:
 learnings.review`, `settle_role: admin`). An admin reads its text with `curator.status`
 or `learnings.list`.
+
+#### Proposed operations in the worklist
+
+The `live_operation` kind lists the
+[operations proposed](live-queries.md#proposed-operations) from a live source's proven
+queries that still wait for review: a candidate that is pending and holds its value. A
+decided draft is not listed, and neither is one an erasure blanked. It is listed to an
+admin of the namespace (`listing_role: admin`), the role that reads a draft. A writer or
+a viewer gets the kind in `not_listed` with `cause: role`, and learns neither a draft nor
+a count.
+
+Each one is an entry: `target_kind` is `live_source`, `target_key` the live source's
+name, `label` `<live source>/<operation id>`, `ref` the candidate's id, which
+`learnings.review` takes, `agent` `-`, `state` `pending` and `revision` null.
+`waiting_since` is when the draft was proposed, and the entries are ordered by it, oldest
+first. An entry carries no statement and no golden parameter. `total` counts the open
+drafts up to 1,000; past that the kind is `capped` and its total a floor.
+
+A draft leaves the kind when an admin approves or rejects it (`settle_op:
+learnings.review`, `settle_role: admin`). An admin reads it, with the golden parameters
+its approval adds, in Review queue → Definitions or with `learnings.list`.
 
 #### Skill drafts in the worklist
 
@@ -2368,6 +2393,7 @@ loom worklist --namespace <ns> --upstream <key>            # the memories restin
 loom worklist --namespace <ns> --kind names_replaced       # the memories that name something of a replaced decision
 loom worklist --namespace <ns> --kind stale_section        # the document sections that may be stale
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
+loom call namespace.worklist namespace=<ns> kinds:='["live_operation"]'  # the proposed live operations, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
 loom worklist --namespace <ns> --kind extractor_audit_due  # the source extractors whose links serve as leads, for an admin

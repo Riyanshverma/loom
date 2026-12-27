@@ -62,19 +62,6 @@ def _audit_namespace(op: Operation, input_obj: Any, response_body: Any, gated: s
         return gated
 
 
-def _audit_subject(op: Operation, input_obj: Any, response_body: Any) -> dict[str, Any]:
-    """The audit row's subject: the op's `audit_subject`, else the validated
-    input with its text values as their length (`audit.input_subject`); {} when
-    either fails (the row is still written)."""
-    try:
-        if op.audit_subject:
-            return op.audit_subject(input_obj, response_body)
-        subject = audit.input_subject(input_obj)
-    except Exception:  # noqa: BLE001 — a subject that cannot be built still gets an audit row
-        return {}
-    return subject if isinstance(subject, dict) else {}
-
-
 def _recorded_namespace(op: Operation, org: str) -> str | None:
     """What the stored answer of a served call to `op`, admitted in `org`, records for the
     check of the row's namespace a repeat of its key is served on
@@ -189,7 +176,7 @@ async def post_handler_rows(
                     org=org,
                     namespace=_audit_namespace(op, input_obj, response_body, namespace),
                     actor=actor,
-                    subject=_audit_subject(op, input_obj, response_body),
+                    subject=audit.op_subject(op, input_obj, response_body),
                 ),
             )
         )

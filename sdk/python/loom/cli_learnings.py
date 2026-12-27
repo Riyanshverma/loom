@@ -18,9 +18,14 @@ a document only when a reviewer accepts it. Its producer is its source kind:
   knowledge_gap        a definition drafted for a name searches did not find
   query_history        a definition drafted from a source's query history
   curator_draft        an answer the curator drafted from one shared document
+  live_operation       a named operation proposed from a live source's proven queries
 
-`list` and `show` need the viewer role; a curator's draft and a definition draft
-(`knowledge_gap`, `query_history`) are served to an admin of the namespace only.
+`list` and `show` need the viewer role; a curator's draft, a definition draft
+(`knowledge_gap`, `query_history`) and a proposed operation (`live_operation`) are served
+to an admin of the namespace only. Accepting a proposed operation adds it to its live
+source's approved spec, after its golden check, with the golden parameters `show` prints
+from the newest kept run: it takes `--sha256`, the hash printed with them, and no
+`--destination`.
 `accept`, `reject` and `rewrite` need the admin role and are audited. A draft's
 acceptance and rewrite are taken only from a person who administers the namespace,
 signed in under their own name; a service account may reject a draft.
@@ -35,10 +40,11 @@ given again. `show` prints one candidate whole, with its hash and, while it wait
 command that accepts it. It prints no supporter: `--json` holds them.
 
 A curator's draft is accepted and rewritten by the hash the server serves for its text,
-which `show` prints. No other candidate has a hash, and the command computes none.
-`--apply` sends the hash `--sha256` names and never one the same run read, so the text
-decided on is the text you read. When the draft changed since, or was decided another
-way, nothing is recorded and the command says: read it again.
+and a proposed operation is accepted by the hash of the draft with its golden
+parameters; `show` prints either. No other candidate has a hash, and the command
+computes none. `--apply` sends the hash `--sha256` names and never one the same run read,
+so what is decided on is what you read. When the draft changed since, or was decided
+another way, nothing is recorded and the command says: read it again.
 
 `accept` stores the candidate. `--destination` chooses where: `memory`, `knowledge` (a
 document) or `both`. Unset, the server chooses `knowledge` for an agent's rule about
@@ -164,7 +170,9 @@ def _one(actions: Any, family: argparse.ArgumentParser, name: str, help: str) ->
 def _accept_parser(actions: Any, family: argparse.ArgumentParser) -> None:
     p = _one(actions, family, "accept", "store a pending candidate as a memory or a document")
     p.add_argument(
-        "--sha256", metavar="H", help="for a curator's draft: the hash `show` printed for its text"
+        "--sha256",
+        metavar="H",
+        help="for a curator's draft or a proposed operation: the hash `show` printed for it",
     )
     p.add_argument(
         "--destination", choices=DESTINATIONS, help="where it is stored (default: the server's)"
@@ -336,7 +344,10 @@ def render_candidate(row: Mapping[str, Any]) -> list[str]:
     if cites := _cites(row):
         lines.append(_field("cites", cites))
     lines += _decided(row)
-    no_hash = "none: the server serves a hash only for a curator's draft that holds its text"
+    no_hash = (
+        "none: the server serves a hash only for a curator's draft that holds its text and "
+        "for a proposed operation with the golden parameters its approval adds"
+    )
     lines.append(_field("sha256", row.get("content_sha256") or no_hash))
     if row.get("rationale"):
         lines.append("  rationale")
@@ -473,8 +484,7 @@ async def _show(args: argparse.Namespace, base_url: str | None) -> int:
     after: list[str] = []
     # With `--json` the candidate is the whole output: no command follows it.
     if row.get("status") == STATUSES[0] and not args.json:
-        what = "this text" if row.get("content_sha256") else "it"
-        after = [f"To accept {what}, run:", f"  {_write_command(args, 'accept', row)}"]
+        after = [f"To accept {_accepted(row)}, run:", f"  {_write_command(args, 'accept', row)}"]
     block = render_candidate(row)
     return _print(args, row, [*block, ""] if after else block, after, found.answer)
 
@@ -494,11 +504,20 @@ def _own_text(args: argparse.Namespace) -> str:
     return text
 
 
+def _accepted(row: Mapping[str, Any]) -> str:
+    """What an acceptance by the served hash decides on."""
+    if not row.get("content_sha256"):
+        return "it"
+    if row.get("source_kind") == "live_operation":
+        return "it with these golden parameters"
+    return "this text"
+
+
 def _check_fit(args: argparse.Namespace, row: Mapping[str, Any]) -> None:
     """Raise `_Usage` for flags that do not fit the candidate read: the server compares
     a hash only for a candidate it serves one for, and only such a one is rewritten."""
     by_hash = bool(row.get("content_sha256"))
-    if args.action == "rewrite" and not by_hash:
+    if args.action == "rewrite" and not (by_hash and row.get("source_kind") == "curator_draft"):
         raise _Usage(
             f"{_line(row.get('candidate_id'))} cannot be rewritten: only a curator's draft "
             f"that holds its text is, and this is a {_line(row.get('source_kind') or '-')} "
@@ -508,7 +527,7 @@ def _check_fit(args: argparse.Namespace, row: Mapping[str, Any]) -> None:
         return
     if by_hash and not args.dry_run and not args.sha256:
         raise _Usage(
-            "--apply needs --sha256: the server serves a hash of this candidate's text and "
+            "--apply needs --sha256: the server serves a hash of this candidate and "
             "accepts it only by that hash; run the command without --apply to print it"
         )
     if args.sha256 and not by_hash:
@@ -539,7 +558,7 @@ def _dry_run(
             after.append(_OWN_TEXT)
         after.append("nothing was sent. To store your text in place of the draft's, run:")
     elif row.get("content_sha256"):
-        after.append("nothing was sent. To accept this text, run:")
+        after.append(f"nothing was sent. To accept {_accepted(row)}, run:")
     else:
         return _print(args, row, lines, [APPLY_HINT], read)
     after.append(f"  {_write_command(args, args.action, row)}")
@@ -576,7 +595,15 @@ def _outcome(args: argparse.Namespace, row: Mapping[str, Any], answer: Mapping[s
             lines.append(_stored(row))
         if answer.get("promoted_to_knowledge"):
             lines.append(_field("document", answer.get("knowledge_source_uri")))
-        if len(lines) == 1:
+        if row.get("source_kind") == "live_operation":
+            # Written to no memory: the operation is in its live source's approved spec.
+            value = row.get("proposed_value")
+            source = value.get("registration") if isinstance(value, Mapping) else None
+            lines += [
+                _field("live source", source or ""),
+                "  its approved spec holds the operation",
+            ]
+        elif len(lines) == 1:
             lines.append("  nothing was written by this call: the candidate was already promoted")
     elif args.action == "rewrite":
         lines.append(f"{_stored(row)}, id {_line(answer.get('memory_id'))}")

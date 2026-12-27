@@ -9,9 +9,10 @@ that composes, as in Greek), so `SAT`, `Sat` and `sat ` are one name.
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
+from typing import Any, Final
 
 from server.core.hashing import query_text
 
@@ -31,6 +32,20 @@ LIVE_OPERATION_DRAFT_KIND = "live_operation"
 # The review candidates only a namespace administrator reads; every visibility filter,
 # the erasure fence and the redaction scrub take this tuple.
 PRIVATE_CANDIDATE_KINDS = (*DEFINITION_DRAFT_KINDS, CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND)
+# The kinds of the drafts the worklist counts and lists, each with the columns it lists of
+# one beside its candidate id and the time it was proposed, in either store: a drafted
+# answer's key and agent, never its text, and a proposed operation's value, which holds no
+# literal.
+OPEN_DRAFT_COLUMNS: Final[Mapping[str, str]] = {
+    CURATOR_DRAFT_KIND: "memory_key, agent",
+    LIVE_OPERATION_DRAFT_KIND: "proposed_value",
+}
+
+
+def require_draft_kind(kind: str) -> None:
+    """Refuse (ValueError) a kind `OPEN_DRAFT_COLUMNS` does not name."""
+    if kind not in OPEN_DRAFT_COLUMNS:
+        raise ValueError(f"not a draft kind: {kind!r}")
 
 
 def writer_fence(org: str, namespace: str | None = None) -> str:
