@@ -200,6 +200,7 @@ class _File:
     path: str
     lines: list[str]
     hits: list[tuple[int, int]]
+    tree: ast.Module
     import_line: int | None
     imports: list[ast.Import | ast.ImportFrom]
 
@@ -703,6 +704,134 @@ def _display_import(path: list[_Method], query: _Question) -> int | None:
     return match or usual
 
 
+def _branch_call(caller: _Method, terms: set[str], names: set[str]) -> tuple[str, str] | None:
+    """Match one visible equality guard that directly delegates its entire branch."""
+    hit = caller.file.hits[0][1]
+    header = hit in caller.declarations or (
+        hit == caller.fn.body[0].lineno and ast.get_docstring(caller.fn) is not None
+    )
+    visible = set(caller.body)
+    target = None
+    guards: dict[ast.If, str] = {}
+    for node in _nodes(caller.fn):
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            test = test.values[0]
+        if not isinstance(test, ast.Compare) or not isinstance(test.left, ast.Name):
+            continue
+        key = test.left.id
+        short = node.lineno == node.test.end_lineno and node.lineno in visible
+        # A membership test can introduce an elif chain on the same key.
+        if hit == node.lineno and short and isinstance(test.ops[0], ast.In):
+            arm = node
+            while len(arm.orelse) == 1 and isinstance(arm.orelse[0], ast.If):
+                arm = arm.orelse[0]
+                guards[arm] = key
+        tag = test.comparators[0]
+        if not isinstance(test.ops[0], ast.Eq) or not isinstance(tag, ast.Constant):
+            continue
+        if not isinstance(tag.value, str) or not tag.value.isalpha():
+            continue
+        word = _singular(tag.value.lower())
+        if word not in terms:
+            continue
+        if target or not short or len(test.ops) != 1 or not (header or guards.get(node) == key):
+            return None
+        if any(
+            isinstance(n, ast.Name)
+            and n.id.lower() in names
+            or isinstance(n, ast.Attribute)
+            and n.attr.lower() in names
+            for n in ast.walk(node.test)
+        ):
+            return None
+        stmt = node.body[0]
+        if len(node.body) != 1 or stmt.lineno not in visible or stmt.lineno != stmt.end_lineno:
+            return None
+        if not isinstance(stmt, (ast.Return, ast.Assign, ast.AnnAssign)):
+            return None
+        if not isinstance(stmt.value, ast.Call) or not isinstance(stmt.value.func, ast.Name):
+            return None
+        target = stmt.value.func.id, word
+    # A reversed comparison or a membership list can consume the same
+    # tag before the apparent destination. Require one literal in this scope.
+    if (
+        target
+        and sum(
+            isinstance(n, ast.Constant)
+            and isinstance(n.value, str)
+            and _singular(n.value.lower()) == target[1]
+            for n in _nodes(caller.fn)
+        )
+        != 1
+    ):
+        return None
+    return target
+
+
+def _branch_helper(
+    caller: _Method, other: _Method, ranked: list[_Method], query: _Question, text: str
+) -> _Method | None:
+    if caller.owner or len(caller.file.hits) != 1 or caller.file is not other.file:
+        return None
+    if query.qualified or query.explicit or query.specific - {"A", "I"}:
+        return None
+    names = {word.lower() for word in query.names}
+    if not _calls_method(caller, other):
+        return None
+    # An exclusion may repeat the field to leave alone. A guard edit
+    # needs its caller even when its field and helper are unambiguous.
+    if re.search(
+        r"\b(?:no|not|never|without|avoid|except|unless|untouched|unchanged|intact)\b"
+        r"|n['’]t\b|\b(?:if|elif|else|guards?|conditions?|branch(?:es)?|dispatch(?:er)?|checks?|routing)\b",
+        text,
+        re.I,
+    ):
+        return None
+    if any(m.fn.name.lower() in names or _identified(m, query) for m in (caller, other)):
+        return None
+    match = _branch_call(caller, {word for word in query.repeated if len(word) >= 4}, names)
+    if not match:
+        return None
+    name, word = match
+    for clause in re.split(r"[.!?;,\n]", text):
+        if word in _tokens(clause) and re.search(
+            r"\b(?:preserv(?:es?|ed|ing)|keep(?:s|ing)?|kept|leav(?:es?|ing)|left|retain(?:s|ed|ing)?)\b",
+            clause,
+            re.I,
+        ):
+            return None
+    matches = [m for m in ranked if m.file is caller.file and not m.owner and m.fn.name == name]
+    if len(matches) != 1 or matches[0] in (caller, other) or word not in _tokens(name):
+        return None
+    helper = matches[0]
+    fn = helper.fn
+    if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or helper.line_count > 8:
+        return None
+    # A second binding or call can make the handoff ambiguous.
+    if len(caller.calls["", name]) != 1 or any(
+        (n is not fn and getattr(n, "name", None) == name)
+        or (isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load))
+        or (isinstance(n, ast.arg) and n.arg == name)
+        or (isinstance(n, ast.alias) and _bound(n) in (name, "*"))
+        or (isinstance(n, ast.MatchMapping) and n.rest == name)
+        for n in ast.walk(caller.file.tree)
+    ):
+        return None
+    lines = helper.file.lines[fn.lineno : (fn.end_lineno or fn.lineno) + 1]
+    if any(
+        line.strip() and not _visible(line) for line in lines if not line.lstrip().startswith("#")
+    ):
+        return None
+    if word in _tokens(ast.get_docstring(fn, clean=False) or "") or any(
+        isinstance(n, ast.Name) and word in _tokens(n.id) for n in _nodes(fn)
+    ):
+        return helper
+    return None
+
+
 def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
     selected = _seeds(ranked, query)
     if not selected:
@@ -1102,7 +1231,9 @@ def python_edit_excerpt(
         if "\r" in source or not source or any(n >= len(lines) for _, n in positions):
             raise ValueError("Hit does not identify a physical source line")
         tree, continuations = _parse(source)
-        file = _File(path, lines, positions, *_imports(tree, lines, rendering=question.rendering))
+        file = _File(
+            path, lines, positions, tree, *_imports(tree, lines, rendering=question.rendering)
+        )
         ranked.extend(_methods(file, tree, continuations, question))
     # On a named type, break ties in favor of complete logic over one-line accessors.
     ranked.sort(
@@ -1114,4 +1245,13 @@ def python_edit_excerpt(
             m.file.path,
         )
     )
-    return _render(_select(ranked, question), question, compress_callers)
+    selected = _select(ranked, question)
+    if len(selected) == 2 and compact and question.repeated:
+        helper = _branch_helper(selected[0], selected[1], ranked, question, query)
+        if helper:
+            pair = [selected[0], helper]
+            if compress_callers:
+                selected = [helper]
+            elif helper in _allocate(pair, {})[0]:
+                selected = pair
+    return _render(selected, question, compress_callers)
